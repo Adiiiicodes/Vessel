@@ -153,21 +153,12 @@ describe('validateProductionSecrets', () => {
   // media-clip deduction) — unmetered LLM and fal.ai spend. `.env.example` ships
   // TEST_MODE=true for the local lab UI, so a copied deploy inherits it.
   // A comment is not an interlock; boot must fail.
-  it('throws in production when TEST_MODE is enabled', () => {
-    Object.assign(process.env, minimalEnv(), {
-      NODE_ENV: 'production',
-      TEST_MODE: 'true',
-    });
-    const env = parseEnv();
-    expect(() => validateProductionSecrets(env)).toThrow(/TEST_MODE=true is not permitted/);
-  });
 
   it('does not complain about TEST_MODE when it is disabled in production', () => {
     // This env is missing the production secrets, so it still throws — but the
     // failure must be about those secrets, never about TEST_MODE.
     Object.assign(process.env, minimalEnv(), {
       NODE_ENV: 'production',
-      TEST_MODE: 'false',
     });
     const env = parseEnv();
     expect(() => validateProductionSecrets(env)).not.toThrow(/TEST_MODE/);
@@ -176,7 +167,6 @@ describe('validateProductionSecrets', () => {
   it('allows TEST_MODE outside production', () => {
     Object.assign(process.env, minimalEnv(), {
       NODE_ENV: 'development',
-      TEST_MODE: 'true',
     });
     const env = parseEnv();
     expect(() => validateProductionSecrets(env)).not.toThrow();

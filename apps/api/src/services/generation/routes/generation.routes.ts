@@ -263,21 +263,6 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
   > {
     try {
       // Lab test mode: bypass wallet check so the test user can generate freely.
-      if (process.env.TEST_MODE === 'true' && request.headers['x-lab-token']) {
-        return {
-          allowed: true,
-          check: {
-            has_enough_balance: true,
-            estimated_credits: 0,
-            estimated_cost_cents: 0,
-            estimate_source: 'lab_bypass',
-            sample_size: 0,
-            wallet_total_credits: 0,
-            payg_enabled: false,
-            classifier_cost_cents: 0,
-          },
-        };
-      }
       const check = await billingSvc.estimateAndCheckWallet({
         userId: request.userId!,
         projectId,
@@ -394,7 +379,6 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
     generationId?: string | null;
   }): void {
     // Lab test mode: skip credit deduction (llm_call_events are still written by Anton).
-    if (process.env.TEST_MODE === 'true' && args.request.headers['x-lab-token']) return;
 
     const runDeduction = async (): Promise<void> => {
       if (args.generationId) {
@@ -483,7 +467,6 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
     generationId: string;
   }): void {
     // Lab test mode: same skip as deductInBackground.
-    if (process.env.TEST_MODE === 'true' && args.request.headers['x-lab-token']) return;
 
     const runDeduction = async (): Promise<void> => {
       let alreadyDeducted = false;

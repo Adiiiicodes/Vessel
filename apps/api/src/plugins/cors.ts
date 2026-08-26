@@ -38,7 +38,7 @@ const ALLOWED_ORIGINS = new Set(
 // `Cache-Control` is allowed for the same family of clients (EventSource
 // polyfills and some fetch wrappers send `Cache-Control: no-cache` on SSE GETs).
 const ALLOWED_HEADERS =
-  'Origin, X-Requested-With, Content-Type, Accept, Authorization, Cache-Control, Last-Event-ID, X-Request-Id, X-Lab-Token';
+  'Origin, X-Requested-With, Content-Type, Accept, Authorization, Cache-Control, Last-Event-ID, X-Request-Id';
 const EXPOSED_HEADERS = 'X-Request-Id, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset';
 const ALLOWED_METHODS = 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
 

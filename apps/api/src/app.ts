@@ -43,7 +43,6 @@ import { registerDbViewerRoutes } from './services/dbviewer/routes/index.js';
 import { registerAdminPanelRoutes } from './services/admin-panel/routes/index.js';
 import { registerStatusRoutes } from './services/status/routes/index.js';
 import { registerPaymentsRoutes } from './services/payments/routes/index.js';
-import { labRoutes } from './services/lab/lab.routes.js';
 
 // Sandbox services
 import { StorageService } from './services/sandbox/storage.service.js';
@@ -141,7 +140,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   const attachmentService = new AttachmentService(app.db, storageService, app.docker, app.log);
 
   // Per-call LLM usage ledger — the pipeline writes each Astra turn's per-call
-  // token/cost rows here so the frontend Tokens tab (/lab/usage/llm-calls) is
+  // token/cost rows here so the usage surface is
   // populated (Anton used to ship these on code.generated; Astra meters them).
   const llmUsageRepository = new LlmUsageRepository(app.db);
 
@@ -281,7 +280,6 @@ export async function buildApp(): Promise<FastifyInstance> {
   // Public status page — poller writes snapshots to Redis; routes read from it.
   await app.register(registerStatusRoutes);
   // Lab routes — test-mode only; the plugin self-guards with 404 in production.
-  await app.register(labRoutes, { prefix: '/lab' });
 
   return app;
 }

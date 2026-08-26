@@ -800,9 +800,6 @@ const EnvSchema = Type.Object({
 
   // Lab / test mode — expose /lab/* routes and bypass billing for the test user.
   // ALL default to empty/false so production is unaffected when unset.
-  TEST_MODE: Type.String({ default: 'false' }),
-  TEST_USER_EMAIL: Type.String({ default: '' }),
-  TEST_USER_PASSWORD: Type.String({ default: '' }),
 
   // Figma integration — ALL optional so the server boots without any of them.
   // When FIGMA_CLIENT_ID/SECRET are unset, /figma/connect returns 503.
@@ -875,26 +872,6 @@ export function validateProductionSecrets(env: Env): void {
   // Checked FIRST — this is a more fundamental misconfiguration than a missing
   // secret, and reporting it first makes the cause unambiguous.
   //
-  // TEST_MODE is a lab-only switch, and it is NOT a credential: the code paths
-  // it opens key off the mere PRESENCE of an `x-lab-token` header whose value is
-  // never compared against anything. With TEST_MODE=true in production, any
-  // authenticated user who adds `x-lab-token: x` to a request gets:
-  //   - src/plugins/rate-limit.ts            → no rate limiting at all
-  //   - generation.routes.ts (balance check) → short-circuits to allowed /
-  //                                            estimated_credits: 0
-  //   - generation.routes.ts (deduct)        → the generation is never billed
-  //   - generation.routes.ts (media deduct)  → paid fal.ai clips are never billed
-  // i.e. unlimited unmetered LLM and fal.ai spend on the operator's account.
-  // `.env.example` shipped TEST_MODE=true for the local lab UI, so a deploy that
-  // copied it inherited the bypass. A comment is not an interlock — refuse to boot.
-  if (env.TEST_MODE === 'true') {
-    throw new Error(
-      'TEST_MODE=true is not permitted when NODE_ENV=production.\n' +
-      'It disables rate limiting and both generation billing paths for any request ' +
-      'carrying an x-lab-token header (the header value is never validated).\n' +
-      'Set TEST_MODE=false in the production environment.',
-    );
-  }
 
   // Secrets that are optional in dev but mandatory in production
   const required: Array<keyof Env> = [

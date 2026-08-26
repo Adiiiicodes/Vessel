@@ -45,7 +45,6 @@ async function rateLimitPlugin(fastify: FastifyInstance): Promise<void> {
 
     // Lab test token bypasses rate limiting entirely so the lab UI is never
     // throttled during test runs.
-    if (process.env.TEST_MODE === 'true' && request.headers['x-lab-token']) return;
 
     // Key on the IP Fastify resolves via its trustProxy chain.
     // Do NOT read X-Forwarded-For directly — that lets any client spoof their

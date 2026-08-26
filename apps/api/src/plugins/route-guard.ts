@@ -59,7 +59,6 @@ const PUBLIC_ROUTES: ReadonlySet<string> = new Set([
   '/figma/callback',
 
   // Lab test-mode login — public by definition (issues the test token).
-  '/lab/auth/token',
 
   // Hosted privacy policy for a published app. MUST be public: Google Play
   // requires a live, publicly accessible privacy-policy URL with no login wall

@@ -258,7 +258,7 @@ export class StorageService {
 
   /**
    * Read an artifact zip straight into a Buffer from the active backend. Used by
-   * the lab Code tab (/lab/projects/:id/files) so it works regardless of store.
+   * the Code tab so it works regardless of the configured artifact store.
    */
   async readArtifactBuffer(zipKey: string): Promise<Buffer> {
     const response = await this.artifactClient.send(
