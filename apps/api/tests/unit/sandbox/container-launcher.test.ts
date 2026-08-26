@@ -70,7 +70,7 @@ function makeConfig(overrides?: Partial<AppConfig['docker']>): AppConfig {
       buildTimeoutSeconds: 300,
       cleanupIntervalSeconds: 60,
       previewTokenSecret: '',
-      sandboxNetworkName: 'microdolphin_sandbox',
+      sandboxNetworkName: 'vessel_sandbox',
       egressProxy: 'http://squid:3128',
       egressProxyEnforced: true,
       gvisorRuntimeName: 'runsc',
@@ -103,7 +103,7 @@ function makeMockDocker() {
   const inspect = vi.fn().mockResolvedValue({
     NetworkSettings: {
       Networks: {
-        microdolphin_sandbox: { IPAddress: '172.20.0.5' },
+        vessel_sandbox: { IPAddress: '172.20.0.5' },
       },
     },
   });
@@ -146,7 +146,7 @@ describe('ContainerLauncher.buildCreateOptions', () => {
     expect(opts.HostConfig?.SecurityOpt).toContain('no-new-privileges');
     expect(opts.HostConfig?.SecurityOpt).toContain('seccomp=/etc/microdolphin/seccomp.json');
     expect(opts.HostConfig?.SecurityOpt).toContain('apparmor=microdolphin');
-    expect(opts.HostConfig?.NetworkMode).toBe('microdolphin_sandbox');
+    expect(opts.HostConfig?.NetworkMode).toBe('vessel_sandbox');
     expect(opts.HostConfig?.PortBindings?.['3000/tcp']?.[0]?.HostPort).toBe('8100');
     expect(opts.HostConfig?.PortBindings?.['5000/tcp']?.[0]?.HostPort).toBe('9100');
     // Lane source is BAKED into the image; no read-only binds by default. The
@@ -234,7 +234,7 @@ describe('ContainerLauncher.buildCreateOptions', () => {
     const { docker } = makeMockDocker();
     const launcher = new ContainerLauncher(docker, makeConfig());
     const opts = launcher.buildCreateOptions(SPEC);
-    expect(opts.Labels?.['microdolphin.runner']).toBe('true');
+    expect(opts.Labels?.['vessel.runner']).toBe('true');
     expect(opts.Labels?.['microdolphin.container_id']).toBe(SPEC.containerId);
     expect(opts.Labels?.['microdolphin.project_id']).toBe('proj-1');
   });

@@ -46,7 +46,7 @@ export interface LaunchResult {
 /**
  * Make a Redis URL reachable from inside a sandbox container.
  *
- * Project containers run on the `microdolphin_sandbox` bridge network, where
+ * Project containers run on the `vessel_sandbox` bridge network, where
  * `localhost` is the container itself — not the host. CoreService's own
  * REDIS_URL is typically a loopback address (redis://localhost:6379) pointing
  * at a host-published Redis, so injecting it verbatim makes Anton's checkpointer
@@ -183,7 +183,7 @@ export class ContainerLauncher {
       //
       // PROD CAVEAT: the sandbox egress firewall only ALLOWs the infra ports
       // (Postgres 5434/5433, Redis 6379, MinIO 9000) to the SANDBOX bridge
-      // gateway (HOST_BRIDGE_IP, 172.30.0.1). If host.docker.internal resolves
+      // gateway (HOST_BRIDGE_IP, 172.31.0.1). If host.docker.internal resolves
       // to docker0's 172.17.0.1 instead, the in-container IC/Dax connections to
       // Postgres/Redis are DROP'd and time out on boot — the engine never goes
       // healthy and every claim fails the readiness gate. When configured, pin
@@ -254,7 +254,7 @@ export class ContainerLauncher {
       },
       Env: this.buildEnvVars(spec),
       Labels: {
-        'microdolphin.runner': 'true',
+        'vessel.runner': 'true',
         'microdolphin.container_id': spec.containerId,
         ...(spec.projectId ? { 'microdolphin.project_id': spec.projectId } : {}),
       },

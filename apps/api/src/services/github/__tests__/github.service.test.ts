@@ -62,7 +62,7 @@ function makeConfig(overrides: Partial<AppConfig['github']> = {}): AppConfig {
       buildTimeoutSeconds: 60,
       cleanupIntervalSeconds: 60,
       previewTokenSecret: '',
-      sandboxNetworkName: 'microdolphin_sandbox',
+      sandboxNetworkName: 'vessel_sandbox',
       egressProxy: '',
       egressProxyEnforced: false,
       gvisorRuntimeName: '',

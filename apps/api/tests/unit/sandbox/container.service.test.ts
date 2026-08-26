@@ -23,7 +23,7 @@ function makeConfig(overrides?: Partial<AppConfig['docker']>): AppConfig {
       buildTimeoutSeconds: 300,
       cleanupIntervalSeconds: 60,
       previewTokenSecret: '',
-      sandboxNetworkName: 'microdolphin_sandbox',
+      sandboxNetworkName: 'vessel_sandbox',
       egressProxy: '',
       egressProxyEnforced: false,
       gvisorRuntimeName: '',
@@ -286,8 +286,8 @@ describe('ContainerService', () => {
       expect(createArgs.HostConfig.NetworkMode).toBe('runner-isolated');
       expect(createArgs.HostConfig.CapDrop).toEqual(['ALL']);
       expect(createArgs.HostConfig.SecurityOpt).toEqual(['no-new-privileges']);
-      expect(createArgs.Labels['microdolphin.projectId']).toBe('proj-42');
-      expect(createArgs.Labels['microdolphin.runner']).toBe('true');
+      expect(createArgs.Labels['vessel.projectId']).toBe('proj-42');
+      expect(createArgs.Labels['vessel.runner']).toBe('true');
     });
 
     it('port binding never uses 0.0.0.0 as HostIp', async () => {
@@ -517,7 +517,7 @@ describe('ContainerService', () => {
       const state = makeState({ startedAt: pastTtl, containerId: 'cid', imageId: 'img', port: 8100 });
 
       (docker.listContainers as ReturnType<typeof vi.fn>).mockResolvedValue([
-        { Labels: { 'microdolphin.projectId': 'proj-1' } },
+        { Labels: { 'vessel.projectId': 'proj-1' } },
       ]);
       (redis.get as ReturnType<typeof vi.fn>)
         .mockResolvedValueOnce(JSON.stringify(state))  // getState in cleanupExpired
@@ -544,7 +544,7 @@ describe('ContainerService', () => {
       const state = makeState({ startedAt: recentStart });
 
       (docker.listContainers as ReturnType<typeof vi.fn>).mockResolvedValue([
-        { Labels: { 'microdolphin.projectId': 'proj-1' } },
+        { Labels: { 'vessel.projectId': 'proj-1' } },
       ]);
       (redis.get as ReturnType<typeof vi.fn>).mockResolvedValue(JSON.stringify(state));
 

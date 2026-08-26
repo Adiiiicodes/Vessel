@@ -7,7 +7,7 @@
 //      whether through the proxy (Squid 403/TCP_DENIED) or directly
 //      (iptables DROP on the sandbox bridge).
 //
-// Why it's gated: needs a real Docker daemon, the microdolphin_sandbox network,
+// Why it's gated: needs a real Docker daemon, the vessel_sandbox network,
 // the sandbox-base image, and Squid + iptables installed per
 // `infra/README.md`. Running on CI / dev laptops would fail noisily.
 // Operators flip EGRESS_E2E=1 on a worker host to exercise the runbook.
@@ -34,7 +34,7 @@ function makeConfig(): AppConfig {
       buildTimeoutSeconds: 60,
       cleanupIntervalSeconds: 60,
       previewTokenSecret: '',
-      sandboxNetworkName: process.env.SANDBOX_NETWORK_NAME ?? 'microdolphin_sandbox',
+      sandboxNetworkName: process.env.SANDBOX_NETWORK_NAME ?? 'vessel_sandbox',
       egressProxy: process.env.EGRESS_PROXY ?? 'http://squid:3128',
       egressProxyEnforced: true,
       // B8 profile flags off — this test is about B7 egress only.

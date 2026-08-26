@@ -1,6 +1,6 @@
 # MicroDolphin sandbox network — iptables default-deny egress.
 #
-# Applied to the `microdolphin_sandbox` Docker network bridge interface
+# Applied to the `vessel_sandbox` Docker network bridge interface
 # (br-md-sandbox — Docker truncates long network names to fit IFNAMSIZ=15) on every worker host. The default Docker
 # bridge would let containers reach the public internet directly; we
 # replace that with a DROP policy and allowlist only Squid (the egress

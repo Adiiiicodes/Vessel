@@ -124,7 +124,7 @@ const EnvSchema = Type.Object({
   // Sandbox container launch (B2)
   // Egress goes through Squid SNI proxy (allowlist); B7 ships the infra.
   // Empty values are treated as "feature disabled" in dev environments.
-  SANDBOX_NETWORK_NAME: Type.String({ default: 'microdolphin_sandbox' }),
+  SANDBOX_NETWORK_NAME: Type.String({ default: 'vessel_sandbox' }),
   // LOCAL DEV: publish the in-container engine service ports (Anton 8000, Dax
   // 8001, IC 8080) to 127.0.0.1 on docker-assigned host ports instead of putting
   // containers on a custom bridge network. On Docker Desktop the host cannot
@@ -136,7 +136,7 @@ const EnvSchema = Type.Object({
   // containers. Empty (default) ⇒ use Docker's `host-gateway` token, which on
   // Linux resolves to the docker0 gateway (172.17.0.1). PROBLEM: the sandbox
   // egress firewall (infra/iptables/apply-sandbox-rules.sh) only allows traffic
-  // to the SANDBOX bridge gateway (HOST_BRIDGE_IP, 172.30.0.1) on the infra
+  // to the SANDBOX bridge gateway (HOST_BRIDGE_IP, 172.31.0.1) on the infra
   // ports (5434/6379/9000/…), so a docker0-gateway resolution gets DROP'd and
   // the in-container IC/Dax time out connecting to Postgres/Redis. Set this to
   // the sandbox bridge gateway IP (must equal the iptables HOST_BRIDGE_IP) so

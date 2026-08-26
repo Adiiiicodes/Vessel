@@ -37,7 +37,7 @@ function makeConfig(): AppConfig {
       buildTimeoutSeconds: 60,
       cleanupIntervalSeconds: 60,
       previewTokenSecret: '',
-      sandboxNetworkName: process.env.SANDBOX_NETWORK_NAME ?? 'microdolphin_sandbox',
+      sandboxNetworkName: process.env.SANDBOX_NETWORK_NAME ?? 'vessel_sandbox',
       egressProxy: process.env.EGRESS_PROXY ?? 'http://squid:3128',
       // Not exercising B7 here — keep proxy injection off so the curl
       // probe inside the container can reach localhost directly.

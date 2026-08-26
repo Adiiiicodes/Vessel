@@ -2035,8 +2035,8 @@ export class ContainerService {
         SecurityOpt: ['no-new-privileges'],
       },
       Labels: {
-        'microdolphin.runner': 'true',
-        'microdolphin.projectId': projectId,
+        'vessel.runner': 'true',
+        'vessel.projectId': projectId,
       },
     });
 
@@ -2174,7 +2174,7 @@ export class ContainerService {
   async cleanupExpiredContainers(): Promise<void> {
     const containers = await this.docker.listContainers({
       all: true,
-      filters: JSON.stringify({ label: ['microdolphin.runner=true'] }),
+      filters: JSON.stringify({ label: ['vessel.runner=true'] }),
     });
 
     const ttlMs = this.config.docker.containerTtlMinutes * 60 * 1000;
@@ -2185,7 +2185,7 @@ export class ContainerService {
       const chunk = containers.slice(i, i + chunkSize);
       await Promise.allSettled(
         chunk.map(async (info) => {
-          const projectId = info.Labels?.['microdolphin.projectId'];
+          const projectId = info.Labels?.['vessel.projectId'];
           if (!projectId) return;
 
           const state = await this.getState(projectId);
