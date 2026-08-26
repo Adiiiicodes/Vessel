@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- Neutral placeholder favicon. Next auto-wires this as the site icon. Replace
+       with the product's real mark (keep the file at app/icon.svg or swap for
+       app/icon.png / app/favicon.ico). -->
+  <rect width="32" height="32" rx="7" fill="#0A0A0A" />
+  <path d="M9 21.5 16 9l7 12.5" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+  <line x1="11.6" y1="17" x2="20.4" y2="17" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" />
+</svg>

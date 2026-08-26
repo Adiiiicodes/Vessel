@@ -1,0 +1,5 @@
+# Shell scripts are COPYed into a Linux image and run by /bin/sh — they MUST
+# keep LF line endings even when checked out on Windows (a CRLF shebang yields
+# "bad interpreter"). Force LF regardless of core.autocrlf.
+*.sh text eol=lf
+Dockerfile text eol=lf

@@ -1,0 +1,133 @@
+{
+  "content_version": 1,
+  "pages": [
+    {
+      "route": "/",
+      "label": "Home",
+      "sections": [
+        {
+          "id": "hero",
+          "label": "Hero",
+          "help": "The first thing a visitor reads, at the very top of the home page.",
+          "fields": [
+            {
+              "key": "eyebrow",
+              "type": "text",
+              "label": "Eyebrow",
+              "help": "Small line above the headline. Keep it to a few words.",
+              "maxLength": 60,
+              "value": "Next.js + Drizzle + Neon"
+            },
+            {
+              "key": "title",
+              "type": "text",
+              "label": "Headline",
+              "maxLength": 90,
+              "value": "Welcome to Astra"
+            },
+            {
+              "key": "body",
+              "type": "textarea",
+              "label": "Intro paragraph",
+              "maxLength": 400,
+              "value": "A starter with a real Postgres table behind it. The form below writes a row; the numbers above it are read back from the database on every request."
+            },
+            {
+              "key": "image",
+              "type": "image",
+              "label": "Hero image",
+              "help": "Full URL of an image shown under the intro. Leave empty for no image.",
+              "value": ""
+            }
+          ]
+        },
+        {
+          "id": "stats",
+          "label": "Stats",
+          "help": "The two summary cards under the hero. The numbers come from the database; only the wording is editable.",
+          "fields": [
+            {
+              "key": "totalLabel",
+              "type": "text",
+              "label": "First card label",
+              "maxLength": 60,
+              "value": "Rows in submissions"
+            },
+            {
+              "key": "totalNote",
+              "type": "text",
+              "label": "First card note",
+              "maxLength": 140,
+              "value": "Counted with count(*) at request time, not cached."
+            },
+            {
+              "key": "shownLabel",
+              "type": "text",
+              "label": "Second card label",
+              "maxLength": 60,
+              "value": "Shown below"
+            },
+            {
+              "key": "shownNote",
+              "type": "text",
+              "label": "Second card note",
+              "maxLength": 140,
+              "value": "The five newest rows, ordered by created_at."
+            }
+          ]
+        },
+        {
+          "id": "recent",
+          "label": "Recent submissions",
+          "help": "The list of rows read from the database, plus the wording shown when there is nothing to list.",
+          "fields": [
+            {
+              "key": "heading",
+              "type": "text",
+              "label": "Section heading",
+              "maxLength": 90,
+              "value": "Recent submissions"
+            },
+            {
+              "key": "empty",
+              "type": "textarea",
+              "label": "Empty state",
+              "help": "Shown when the table has no rows yet.",
+              "maxLength": 240,
+              "value": "Nothing here yet. Send the form below and it appears on the next request."
+            },
+            {
+              "key": "unreachable",
+              "type": "textarea",
+              "label": "No-database state",
+              "help": "Shown when the database cannot be reached.",
+              "maxLength": 240,
+              "value": "No database connection yet. Set DATABASE_URL and run npm run db:push, then this list fills up."
+            }
+          ]
+        },
+        {
+          "id": "contact",
+          "label": "Contact form",
+          "help": "Heading and description above the contact form.",
+          "fields": [
+            {
+              "key": "title",
+              "type": "text",
+              "label": "Form heading",
+              "maxLength": 90,
+              "value": "Contact us"
+            },
+            {
+              "key": "description",
+              "type": "textarea",
+              "label": "Form description",
+              "maxLength": 240,
+              "value": "This form validates with zod and saves to Postgres via Drizzle."
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

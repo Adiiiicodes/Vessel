@@ -1,0 +1,126 @@
+{
+  "manifest_version": 1,
+  "project_id": "",
+  "output_type": "web-db",
+  "capabilities": [
+    "content",
+    "publish"
+  ],
+  "pages": [
+    {
+      "route": "/",
+      "label": "Home",
+      "sections": [
+        {
+          "id": "hero",
+          "label": "Hero",
+          "help": "The first thing a visitor reads, at the very top of the home page.",
+          "fields": [
+            {
+              "key": "eyebrow",
+              "type": "text",
+              "label": "Eyebrow",
+              "help": "Small line above the headline. Keep it to a few words.",
+              "maxLength": 60
+            },
+            {
+              "key": "title",
+              "type": "text",
+              "label": "Headline",
+              "maxLength": 90
+            },
+            {
+              "key": "body",
+              "type": "textarea",
+              "label": "Intro paragraph",
+              "maxLength": 400
+            },
+            {
+              "key": "image",
+              "type": "image",
+              "label": "Hero image",
+              "help": "Full URL of an image shown under the intro. Leave empty for no image."
+            }
+          ]
+        },
+        {
+          "id": "stats",
+          "label": "Stats",
+          "help": "The two summary cards under the hero. The numbers come from the database; only the wording is editable.",
+          "fields": [
+            {
+              "key": "totalLabel",
+              "type": "text",
+              "label": "First card label",
+              "maxLength": 60
+            },
+            {
+              "key": "totalNote",
+              "type": "text",
+              "label": "First card note",
+              "maxLength": 140
+            },
+            {
+              "key": "shownLabel",
+              "type": "text",
+              "label": "Second card label",
+              "maxLength": 60
+            },
+            {
+              "key": "shownNote",
+              "type": "text",
+              "label": "Second card note",
+              "maxLength": 140
+            }
+          ]
+        },
+        {
+          "id": "recent",
+          "label": "Recent submissions",
+          "help": "The list of rows read from the database, plus the wording shown when there is nothing to list.",
+          "fields": [
+            {
+              "key": "heading",
+              "type": "text",
+              "label": "Section heading",
+              "maxLength": 90
+            },
+            {
+              "key": "empty",
+              "type": "textarea",
+              "label": "Empty state",
+              "help": "Shown when the table has no rows yet.",
+              "maxLength": 240
+            },
+            {
+              "key": "unreachable",
+              "type": "textarea",
+              "label": "No-database state",
+              "help": "Shown when the database cannot be reached.",
+              "maxLength": 240
+            }
+          ]
+        },
+        {
+          "id": "contact",
+          "label": "Contact form",
+          "help": "Heading and description above the contact form.",
+          "fields": [
+            {
+              "key": "title",
+              "type": "text",
+              "label": "Form heading",
+              "maxLength": 90
+            },
+            {
+              "key": "description",
+              "type": "textarea",
+              "label": "Form description",
+              "maxLength": 240
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

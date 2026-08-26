@@ -1,0 +1,47 @@
+{
+  "name": "web-crud-db",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "node scripts/gen-manifest.mjs && next build",
+    "build:verify": "node scripts/gen-manifest.mjs && NEXT_DIST_DIR=.next-verify next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "content:manifest": "node scripts/gen-manifest.mjs",
+    "db:generate": "drizzle-kit generate",
+    "db:push": "drizzle-kit push"
+  },
+  "dependencies": {
+    "geist": "1.3.1",
+    "next": "14.2.15",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "lucide-react": "0.454.0",
+    "clsx": "2.1.1",
+    "tailwind-merge": "2.5.4",
+    "class-variance-authority": "0.7.0",
+    "tailwindcss-animate": "1.0.7",
+    "motion": "12.42.2",
+    "gsap": "3.15.0",
+    "@gsap/react": "2.1.2",
+    "lenis": "1.3.25",
+    "next-view-transitions": "0.3.5",
+    "drizzle-orm": "0.36.4",
+    "@neondatabase/serverless": "0.10.4",
+    "undici": "6.25.0",
+    "zod": "3.23.8",
+    "react-hook-form": "7.53.2",
+    "@hookform/resolvers": "3.9.1"
+  },
+  "devDependencies": {
+    "typescript": "5.4.5",
+    "@types/node": "20.14.10",
+    "@types/react": "18.3.3",
+    "@types/react-dom": "18.3.0",
+    "tailwindcss": "3.4.13",
+    "postcss": "8.4.47",
+    "autoprefixer": "10.4.20",
+    "drizzle-kit": "0.28.1"
+  }
+}

@@ -1,0 +1,162 @@
+# syntax=docker/dockerfile:1.7
+# ─────────────────────────────────────────────────────────────────────────────
+# Astra sandbox-base image — runs the VENDORED, EDITABLE harness source (Bun).
+#
+# Build context is core-services-v2/ (needs both Astra/ = the vendored harness and
+# sandbox-base/ = boot scripts + resources). See .dockerignore.
+#   docker build -t microdolphin/sandbox-base:latest -f sandbox-base/Dockerfile .
+#   (run from core-services-v2/)
+#
+# The harness is `core-services-v2/Astra/` — the cherry-picked opencode subset we
+# own and extend (multi-agent later). It runs from source via Bun (not a binary),
+# so edits/new features are live. Node stays the core-services runtime; they meet
+# over HTTP. gVisor + cap-drop + Squid egress allowlist remain the isolation wall.
+# ─────────────────────────────────────────────────────────────────────────────
+
+FROM node:20-slim
+
+# apt hardening for Docker Desktop hash-sum-mismatch (Fastly CDN + pipelining).
+#
+# `chromium` + a minimal font set are bundled in THIS SAME apt-get install (not a
+# separate RUN layer): the distro package pulls its shared-lib Depends
+# automatically even under --no-install-recommends, and folding it into the
+# existing install avoids a second `apt-get update` (which would re-fetch and
+# re-cache the full package index a second time for no reason — the index is
+# deleted at the end of this layer and a later layer would have to pay for it
+# again). This is the distro chromium, not a downloaded Puppeteer bundle: it
+# reuses libs Debian already tracks/patches instead of vendoring a second private
+# copy of them, and it is the only headless-render capability page-probe.mjs
+# needs — see sandbox-base/page-probe.mjs for how it is driven (raw CDP over a
+# hand-rolled WebSocket client; no puppeteer/playwright dependency was added).
+# Fonts: `fonts-liberation` (metric-compatible Arial/Times/Courier substitutes —
+# covers the vast majority of generated-site body text) + `fonts-dejavu-core`
+# (broader Latin/symbol coverage, already a near-universal Debian dependency, so
+# it adds little). Deliberately NOT pulling `fonts-noto-color-emoji` (~10MB) or a
+# CJK font (much larger still) — those are a real gap (emoji/CJK glyphs render as
+# tofu boxes) accepted to keep the image small; revisit if generated sites start
+# shipping non-Latin copy.
+RUN set -eux; \
+    printf 'Acquire::Retries "8";\nAcquire::http::No-Cache "true";\nAcquire::http::Pipeline-Depth "0";\n' \
+        > /etc/apt/apt.conf.d/99-astra-robust; \
+    rm -rf /var/lib/apt/lists/*; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        ripgrep tar git tini zip unzip jq procps util-linux bubblewrap \
+        curl ca-certificates \
+        chromium fonts-liberation fonts-dejavu-core; \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*; \
+    command -v chromium || command -v chromium-browser
+
+# Bun — the harness runtime (the vendored Astra source runs on Bun).
+ARG BUN_VERSION=1.3.14
+RUN npm install -g "bun@${BUN_VERSION}" && bun --version && command -v rg \
+ && (! command -v python3 || (echo "python3 unexpectedly present" >&2; exit 1))
+
+# Users: one unprivileged astra uid + a workspace uid.
+RUN groupadd -g 1100 astra \
+ && useradd  -u 1100 -g 1100 -m -s /bin/bash    astra \
+ && groupadd -g 2000 workspace \
+ && useradd  -u 2000 -g 2000 -M -s /sbin/nologin workspace
+
+# ── Vendored Astra harness (editable Bun source) ─────────────────────────────
+# bun install at BUILD time (egress available; runtime sandbox is offline).
+# --ignore-scripts skips native postinstalls (node-pty/tree-sitter — used only by
+# the dropped TUI/LSP, not by `serve`).
+COPY Astra /opt/astra
+RUN set -eux; \
+    cd /opt/astra; \
+    bun install --ignore-scripts; \
+    # sanity: the serve entry must load. (Full boot is validated at container run.)
+    test -f packages/opencode/src/index.ts; \
+    chown -R astra:astra /opt/astra
+ENV ASTRA_HARNESS_DIR=/opt/astra
+
+# ── /opt/resources/templates: baked, offline-installable starter templates ────
+# Copied + npm-installed BEFORE the skills layer below, so iterating on a skill
+# never invalidates this expensive template bake (npm install per template).
+COPY sandbox-base/resources/templates /opt/resources/templates
+RUN set -eux; \
+    export NPM_CONFIG_FUND=false NPM_CONFIG_AUDIT=false; \
+    baked=0; \
+    for TPL in /opt/resources/templates/*/; do \
+      TPL="${TPL%/}"; \
+      [ -f "$TPL/.astra-template" ] || continue; \
+      [ -f "$TPL/package.json" ] || continue; \
+      echo "[bake] $TPL"; cd "$TPL"; \
+      if npm install --no-audit --no-fund; then baked=$((baked+1)); echo "[bake] ok"; \
+      else echo "[bake] WARN install failed, skipping $TPL" >&2; fi; \
+    done; \
+    # Hard-fail on the templates a generation CANNOT fall back from: their node_modules is
+    # symlinked read-only into /app at staging, so a silently-skipped install would ship a
+    # dangling symlink and every generation on that tier would fail its build.
+    for REQ in web-blank web-experience; do \
+      if [ ! -d "/opt/resources/templates/$REQ/node_modules" ]; then \
+        echo "[bake] ERROR: $REQ did not bake" >&2; exit 1; fi; \
+    done; \
+    echo "[bake] baked $baked template(s)"; \
+    chown -R root:root /opt/resources/templates; chmod -R a+rX /opt/resources/templates
+
+# ── /opt/resources/skills: world-readable skill guides (SKILL.md) ─────────────
+# A cheap layer AFTER the template bake so editing a skill rebuilds in seconds.
+# The ui-ux-design skill is injected into every session via opencode `instructions`.
+COPY sandbox-base/resources/skills /opt/resources/skills
+RUN chown -R root:root /opt/resources/skills && chmod -R a+rX /opt/resources/skills
+
+# ── page-probe.mjs: in-container headless-render probe ────────────────────────
+# World-readable static resource, same treatment as /opt/resources/skills — it is
+# baked code, not per-generation state, so it lives under /opt/resources rather
+# than /astra/bin (which is boot-time supervisor scripts run as root before the
+# uid drop). page-probe.mjs always runs AFTER the drop, as `astra`, invoked
+# on-demand by core-services via `docker exec` — see
+# src/services/sandbox/visual-verify.ts `buildProbeCommand` for the exact command
+# (which hard-codes this same path as PAGE_PROBE_SCRIPT_PATH — keep the two in sync).
+COPY sandbox-base/page-probe.mjs /opt/resources/page-probe.mjs
+RUN chown root:root /opt/resources/page-probe.mjs && chmod a+rX /opt/resources/page-probe.mjs \
+ && sed -i 's/\r$//' /opt/resources/page-probe.mjs \
+ && node --check /opt/resources/page-probe.mjs
+ENV PAGE_PROBE_PATH=/opt/resources/page-probe.mjs \
+    CHROMIUM_PATH=/usr/bin/chromium
+# Chromium under gVisor: `--no-sandbox` is required because Chrome's own sandbox
+# wants user/PID-namespace + seccomp-bpf privileges it cannot get under gVisor's
+# syscall interception (chrome-sandbox itself is setuid-root, which the astra uid
+# cannot use anyway); gVisor already provides the process/kernel isolation Chrome's
+# sandbox exists to add, so this is not a real loss of containment. Paired with
+# `--disable-dev-shm-usage` because gVisor's /dev/shm is small/absent, and Chrome's
+# default shared-memory renderer transport crashes on write past it — page-probe.mjs
+# is the one place that constructs Chromium's argv, both flags are hard-coded there.
+
+# Shared writable workspace for generated code.
+RUN mkdir -p /app && chmod 1777 /app
+
+# In-container boot scripts.
+RUN mkdir -p /astra/bin
+COPY sandbox-base/astra-server.sh     /astra/bin/server.sh
+COPY sandbox-base/astra-entrypoint.sh /astra/bin/entrypoint.sh
+COPY sandbox-base/dev-server.sh       /usr/local/bin/dev-server.sh
+RUN chmod 0755 /astra/bin/server.sh /astra/bin/entrypoint.sh /usr/local/bin/dev-server.sh \
+ && sed -i 's/\r$//' /astra/bin/*.sh /usr/local/bin/dev-server.sh
+
+# BUILD ISOLATION, enforced by the environment rather than by instructions.
+#
+# The templates' next.config.mjs reads `distDir: process.env.NEXT_DIST_DIR ||
+# '.next'`, and `npm run build:verify` sets it — but that only protects the live
+# preview from a model that OBEYS. On web run-4 the model decided on its own to
+# "run the build to verify", ran a plain `next build`, and its production chunk
+# graph replaced the running dev server's `.next`: every /_next/static request
+# 404'd and the preview never recovered, because `next dev` had already loaded
+# the old manifests and nothing rewrites them.
+#
+# Defaulting the variable container-wide inverts the failure. Any build the
+# model starts — `next build`, `npx next build`, `npm run build`, `pnpm build` —
+# inherits `.next-verify` and writes somewhere harmless. The live preview is the
+# one process that overrides it, explicitly, at launch (see
+# dev-server.strategy.ts pinDevServerToInternalPort), and the platform's own
+# real builds set it explicitly too. Disobedience costs a throwaway directory
+# instead of the preview.
+ENV ASTRA_OPENCODE_PORT=8000 \
+    ASTRA_WORKDIR=/app \
+    NEXT_DIST_DIR=.next-verify
+EXPOSE 3000 5000 8000
+
+ENTRYPOINT ["/usr/bin/tini", "-g", "--"]
+CMD ["/astra/bin/entrypoint.sh"]

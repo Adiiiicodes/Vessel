@@ -1,0 +1,95 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 0 0% 100%;
+    --foreground: 240 10% 3.9%;
+    --card: 0 0% 100%;
+    --card-foreground: 240 10% 3.9%;
+    --primary: 240 5.9% 10%;
+    --primary-foreground: 0 0% 98%;
+    --secondary: 240 4.8% 95.9%;
+    --secondary-foreground: 240 5.9% 10%;
+    --muted: 240 4.8% 95.9%;
+    --muted-foreground: 240 3.8% 46.1%;
+    --accent: 240 4.8% 95.9%;
+    --accent-foreground: 240 5.9% 10%;
+    --border: 240 5.9% 90%;
+    --input: 240 5.9% 90%;
+    --ring: 240 5.9% 10%;
+    --radius: 0.5rem;
+  }
+
+  .dark {
+    --background: 240 10% 3.9%;
+    --foreground: 0 0% 98%;
+    --card: 240 10% 3.9%;
+    --card-foreground: 0 0% 98%;
+    --primary: 0 0% 98%;
+    --primary-foreground: 240 5.9% 10%;
+    --secondary: 240 3.7% 15.9%;
+    --secondary-foreground: 0 0% 98%;
+    --muted: 240 3.7% 15.9%;
+    --muted-foreground: 240 5% 64.9%;
+    --accent: 240 3.7% 15.9%;
+    --accent-foreground: 0 0% 98%;
+    --border: 240 3.7% 15.9%;
+    --input: 240 3.7% 15.9%;
+    --ring: 240 4.9% 83.9%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   MOTION — the CSS tier.
+
+   The exact curves `lib/motion/theme.ts` and `components/motion/Reveal.tsx` use,
+   exposed to plain CSS so hand-written hover / focus / press motion feels like
+   the same hand as the components. Use them as a Tailwind arbitrary value:
+
+     className="transition-transform duration-200 ease-[var(--ease-gentle)]"
+
+   Tailwind's default `transition` timing function is already
+   cubic-bezier(0.4, 0, 0.2, 1) (= --ease-ui) and its `ease-in` is
+   cubic-bezier(0.4, 0, 1, 1) (= --ease-exit), so the curves a variable actually
+   buys you are the expo-out arrivals: --ease-gentle and --ease-lead.
+   --------------------------------------------------------------------------- */
+@layer base {
+  :root {
+    --ease-snap: cubic-bezier(0.2, 0, 0, 1); /* = transitions.snap — 120ms feedback */
+    --ease-ui: cubic-bezier(0.4, 0, 0.2, 1); /* = transitions.ui — 240ms, user-driven */
+    --ease-gentle: cubic-bezier(0.22, 1, 0.36, 1); /* = transitions.gentle — 500ms reveal */
+    --ease-lead: cubic-bezier(0.16, 1, 0.3, 1); /* expo out — the biggest, slowest arrival */
+    --ease-trail: cubic-bezier(0.32, 0.94, 0.6, 1); /* a group's last item — settles quicker */
+    --ease-exit: cubic-bezier(0.4, 0, 1, 1); /* accelerate away — every exit */
+    --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1); /* iOS drawer / bottom sheet */
+  }
+}
+
+/* Blanket reduced-motion guard for the CSS tier.
+
+   Every components/motion/* primitive already checks the preference itself;
+   this covers hand-written Tailwind transitions and @keyframes, which ignore it
+   completely otherwise. 0.01ms rather than 0s on purpose: a non-zero duration
+   still fires transitionend / animationend, so anything waiting on one is not
+   left hanging. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
