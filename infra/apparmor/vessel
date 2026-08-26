@@ -1,0 +1,87 @@
+# MicroDolphin sandbox container AppArmor profile.
+#
+# Phase B8. Decisions doc §01 (apparmor-decision). Loaded on every worker
+# host via `apparmor_parser -r /etc/apparmor.d/microdolphin`; applied per
+# container via `--security-opt apparmor=microdolphin` (CoreService env
+# var APPARMOR_PROFILE_NAME — default `microdolphin`).
+#
+# Layer purpose: AppArmor controls *resource access* (files + network
+# sockets), not syscall invocation. It is the only layer that enforces
+# "user code stays in /workspace" at the kernel level. Defense in depth
+# with gVisor (syscall surface) + seccomp (syscall filtering) + cap-drop
+# + no-new-privileges + iptables egress filter.
+#
+# Deployment: start in `complain` mode (`aa-complain
+# /etc/apparmor.d/microdolphin`) for 2–3 days, capture allow/deny patterns
+# via journalctl, then switch to `enforce` before production traffic.
+
+#include <tunables/global>
+
+profile microdolphin flags=(attach_disconnected) {
+  #include <abstractions/base>
+
+  # ─── User workspace: full access ───
+  # arch-v2: generated code is written to /app (and /app/website + /app/mobile-app
+  # when web+mobile both run). /workspace kept for backward compatibility.
+  /app/**       rwlk,
+  /workspace/** rwlk,
+
+  # ─── Agent runtime source: read-only, executable ───
+  # The agent runtime is baked into the sandbox image at /opt/vessel-agent and is
+  # executed read-only. (The old profile listed /opt/anton and /opt/dax here, for
+  # engines that no longer exist, and had no rule at all for the agent that actually
+  # runs — so the profile was protecting nothing and permitting nothing relevant.)
+  /opt/vessel-agent/** rmix,
+
+  # ─── System runtimes: read-only, executable ───
+  /usr/bin/**             rmix,
+  /usr/local/bin/**       rmix,
+  /usr/lib/**             rm,
+  /usr/lib/python3*/**    r,
+  /usr/lib/node_modules/** r,
+
+  # ─── Configs and certs: read-only ───
+  /etc/resolv.conf  r,
+  /etc/hosts        r,
+  /etc/ssl/certs/** r,
+
+  # ─── Container's own data ───
+  /var/log/microdolphin/**  w,
+  /var/lib/microdolphin/**  rw,
+  /tmp/**                   rwlk,
+
+  # ─── Explicit denies (belt + suspenders) ───
+  deny /opt/vessel-agent/** w,   # the baked agent source is read-only
+  deny /etc/shadow     r,
+  deny /etc/gshadow    r,
+  deny /root/.ssh/**   r,
+  deny /home/*/.ssh/** r,
+  deny /proc/sys/**    w,
+  deny /sys/**         w,
+  deny /proc/kcore     r,
+  deny /proc/kallsyms  r,
+  deny /dev/mem        rw,
+  deny /dev/kmem       rw,
+  deny mount,
+  deny umount,
+  deny pivot_root,
+
+  # ─── Network rules (protocol level only — destination ACLs live in
+  # Squid + iptables from B7) ───
+  network inet  tcp,
+  network inet  udp,
+  network inet6 tcp,
+  network inet6 udp,
+  deny network raw,      # block port scanners + packet crafters
+  deny network packet,
+  deny network netlink,
+
+  # ─── Capabilities ───
+  # --cap-drop=ALL on the docker launch handles the practical drop;
+  # AppArmor double-checks at the LSM hook.
+  # deny capability all -- not valid AppArmor syntax; --cap-drop=ALL on docker launch covers this
+
+  # ─── Ptrace ───
+  # Seccomp already errno's the syscalls; AppArmor adds a second layer.
+  deny ptrace,
+}

@@ -1,0 +1,31 @@
+{
+  "_comment": "MicroDolphin seccomp profile — Phase B8. Decisions doc §01 (seccomp-decision). Default-allow + 12-syscall ERRNO denylist for CVE-prone modern syscalls that escape Docker's built-in profile. gVisor's userspace kernel + --cap-drop=ALL provide the bulk of the syscall surface; this profile adds a final belt-and-suspenders layer at the container boundary. Post-launch path: run in SCMP_ACT_LOG audit mode, capture the real syscall set Anton/Dax/user-code invokes, then tighten to an allowlist.",
+  "defaultAction": "SCMP_ACT_ALLOW",
+  "architectures": [
+    "SCMP_ARCH_X86_64",
+    "SCMP_ARCH_X86",
+    "SCMP_ARCH_X32",
+    "SCMP_ARCH_AARCH64"
+  ],
+  "syscalls": [
+    {
+      "names": [
+        "io_uring_setup",
+        "io_uring_enter",
+        "io_uring_register",
+        "userfaultfd",
+        "clone3",
+        "fanotify_init",
+        "fanotify_mark",
+        "bpf",
+        "perf_event_open",
+        "process_vm_readv",
+        "process_vm_writev",
+        "kcmp"
+      ],
+      "action": "SCMP_ACT_ERRNO",
+      "args": [],
+      "comment": "12-syscall denylist per decisions §01. io_uring family + userfaultfd + clone3 + fanotify + bpf + perf_event_open + process_vm_{readv,writev} + kcmp. All CVE-prone, none required by Python/Node runtimes."
+    }
+  ]
+}

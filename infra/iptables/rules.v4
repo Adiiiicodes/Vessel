@@ -1,0 +1,63 @@
+# MicroDolphin sandbox network — iptables default-deny egress.
+#
+# Applied to the `microdolphin_sandbox` Docker network bridge interface
+# (br-md-sandbox — Docker truncates long network names to fit IFNAMSIZ=15) on every worker host. The default Docker
+# bridge would let containers reach the public internet directly; we
+# replace that with a DROP policy and allowlist only Squid (the egress
+# proxy from infra/squid/squid.conf) and the CoreService callback host.
+#
+# Phase B7 — restore-style file; apply with `iptables-restore < rules.v4`.
+# Persistent across reboots when iptables-persistent is installed.
+
+*filter
+
+:INPUT  ACCEPT [0:0]
+:FORWARD DROP   [0:0]
+:OUTPUT ACCEPT [0:0]
+
+# Track containers' bridge so we can DROP everything that isn't allowlisted.
+:MICRODOLPHIN_SANDBOX_EGRESS - [0:0]
+
+# Route sandbox bridge traffic through our chain via DOCKER-USER, which runs
+# before DOCKER-FORWARD. Using FORWARD directly would be too late — Docker's
+# own ACCEPT rules in DOCKER-FORWARD fire first.
+#
+# NOTE: apply with `iptables-restore --noflush` so Docker's own chains are
+# preserved. DOCKER-USER is empty on a fresh Docker install so -A lands at
+# position 1. If re-applying on a running system, verify with:
+#   iptables -L DOCKER-USER --line-numbers
+# and manually run: iptables -I DOCKER-USER 1 -i br-md-sandbox -j MICRODOLPHIN_SANDBOX_EGRESS
+-A DOCKER-USER -i br-md-sandbox -j MICRODOLPHIN_SANDBOX_EGRESS
+
+# Allow established / related return traffic (responses to allowed egress).
+-A MICRODOLPHIN_SANDBOX_EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+
+# Allow egress to Squid only (IP must match your Squid host).
+# Replace 10.0.0.2 with the actual Squid IP at deploy time.
+-A MICRODOLPHIN_SANDBOX_EGRESS -p tcp -d 10.0.0.2 --dport 3128 -j ACCEPT
+-A MICRODOLPHIN_SANDBOX_EGRESS -p tcp -d 10.0.0.2 --dport 3129 -j ACCEPT
+
+# Allow callback to core-services host (host.docker.internal routing).
+# Replace 10.0.0.1 with the core-services IP at deploy time.
+-A MICRODOLPHIN_SANDBOX_EGRESS -p tcp -d 10.0.0.1 --dport 3000 -j ACCEPT
+
+# Allow internal DNS lookups (must be the host's resolver IP).
+-A MICRODOLPHIN_SANDBOX_EGRESS -p udp -d 10.0.0.1 --dport 53 -j ACCEPT
+-A MICRODOLPHIN_SANDBOX_EGRESS -p tcp -d 10.0.0.1 --dport 53 -j ACCEPT
+
+# Allow raw Postgres/TLS egress (5432) for `drizzle-kit push` schema migrations.
+# The generated app's RUNTIME database traffic uses the Neon serverless driver
+# over HTTPS/443 through Squid (domain-allowlisted in squid.conf), but
+# `drizzle-kit push` — run by core-services at preview boot to apply a web-db or
+# mobile-backend schema — speaks the raw Postgres wire protocol on 5432, which
+# Squid cannot proxy. Neon sits behind dynamic cloud IPs, so allow 5432 by PORT
+# (tighten to Neon's published CIDRs with -d if you have them). Without it, tables
+# are never created and every DB route 500s "relation does not exist".
+-A MICRODOLPHIN_SANDBOX_EGRESS -p tcp --dport 5432 -j ACCEPT
+
+
+# Log + drop everything else. Rate-limited so a runaway container can't fill /var/log.
+-A MICRODOLPHIN_SANDBOX_EGRESS -m limit --limit 5/min -j LOG --log-prefix "sandbox-egress-drop: " --log-level 4
+-A MICRODOLPHIN_SANDBOX_EGRESS -j DROP
+
+COMMIT
