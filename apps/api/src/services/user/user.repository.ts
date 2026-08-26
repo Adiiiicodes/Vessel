@@ -151,7 +151,6 @@ export class UserRepository {
       await client.query('DELETE FROM usage_events WHERE user_id = $1', [userId]);
       await client.query('DELETE FROM monthly_overflow_charges WHERE user_id = $1', [userId]);
       await client.query('DELETE FROM topup_purchases WHERE user_id = $1', [userId]);
-      await client.query('DELETE FROM app_maintenance_subscriptions WHERE user_id = $1', [userId]);
       // Clean up containers (no FK, but avoids orphaned rows)
       await client.query('DELETE FROM project_containers WHERE user_id = $1', [userId]);
       // Now safe: remaining 11 FKs all have ON DELETE CASCADE
