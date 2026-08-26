@@ -3,7 +3,7 @@
 import { buildApp } from './app.js';
 import { config } from './config/index.js';
 import { setupGracefulShutdown } from './utils/shutdown.js';
-import { parseEnv, validateProductionSecrets } from './config/env.js';
+import { parseEnv, validateProductionSecrets } from './config/env/index.js';
 import { validatePricingConfig } from './services/billing/utils/cost-pricing.util.js';
 import { sweepExpiredQuestionSets } from './services/generation/questions/boot-sweep.js';
 import { GenerationEventStore } from './services/generation/utils/generation-event-store.js';

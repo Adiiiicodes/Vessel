@@ -5,7 +5,7 @@
 //
 // For an unknown length of time the deployed API silently ran on `.env` while
 // every operator believed it ran on `.env.production`. Values written only to
-// `.env.production` — ADMIN_PANEL_ENABLED, the planner model, the spend cap —
+// `.env.production` — ADMIN_SCAFFOLD_ENABLED, the planner model, the spend cap —
 // never reached the app across three separate `pm2 reload --update-env` cycles.
 // `/projects/:id/admin/entitlement` 404'd for a whole night with the flag "live"
 // in the file, and a full generation billed against a planner model the operator
@@ -63,9 +63,7 @@ const PRELOAD_DEFAULT_FILE = '.env';
 /** Logged (by NAME and SOURCE FILE only — never by value) to prove which file won. */
 const SENTINEL_KEYS = [
   'DATABASE_URL',
-  'ADMIN_PANEL_ENABLED',
-  'PAYMENTS_ENABLED',
-  'STORE_PUBLISHING_ENABLED',
+  'ADMIN_SCAFFOLD_ENABLED',
 ];
 
 export interface EnvFileLoad {

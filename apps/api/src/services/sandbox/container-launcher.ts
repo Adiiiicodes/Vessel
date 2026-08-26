@@ -440,19 +440,6 @@ export class ContainerLauncher {
     // `${VAR-true}` (no colon) only defaults when the var is truly unset, so an
     // operator setting ANTON_MANIFEST_CODEGEN="" to disable must reach the
     // container as `ANTON_MANIFEST_CODEGEN=` rather than being dropped here.
-    for (const k of [
-      'ANTON_MANIFEST_CODEGEN',
-      'ANTON_MANIFEST_FE',
-      'ANTON_MANIFEST_BE',
-      'ANTON_SURGICAL_REPAIR',
-      'ANTON_ONESHOT',
-    ]) {
-      const v = process.env[k];
-      if (v !== undefined) {
-        env.push(`${k}=${v}`);
-      }
-    }
-
     return env;
   }
 

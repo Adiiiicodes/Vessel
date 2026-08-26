@@ -2,7 +2,7 @@
 // Uses satisfies for type-safe config objects (practice #20)
 
 import { loadEnvFiles } from './load-env.js';
-import { parseEnv } from './env.js';
+import { parseEnv } from './env/index.js';
 import {
   DEEPINFRA_SIDE_CALL_BASE_URL,
   llmRoute,
@@ -17,7 +17,17 @@ import {
 // trusted to do it.
 loadEnvFiles();
 
-const env = parseEnv();
+/**
+ * The validated environment.
+ *
+ * Exported so code that needs a raw value can read `env.SOME_KEY` instead of
+ * `process.env.SOME_KEY`. The difference is not stylistic: `env` has been
+ * checked against the schema and had its defaults applied, so a missing or
+ * misspelled key fails at boot with a named error rather than surfacing as
+ * `undefined` deep inside a request. Prefer a typed `config.*` field where one
+ * exists; `env` is for the values that do not warrant one.
+ */
+export const env = parseEnv();
 
 /**
  * The live LLM gateway. Resolved from the PARSED env (so the schema default
@@ -318,36 +328,6 @@ export interface AppConfig {
    * sibling of `billing`, not a member of it: different money, different
    * tenancy, different compliance posture.
    */
-  payments: {
-    /** Master switch. False registers no routes at all. */
-    enabled: boolean;
-    stripe: {
-      platformSecretKey: string;
-      platformSecretKeyTest: string;
-      connectClientId: string;
-      webhookSecret: string;
-    };
-    razorpay: {
-      partnerKeyId: string;
-      partnerKeySecret: string;
-      partnerKeyIdTest: string;
-      partnerKeySecretTest: string;
-      /** OAuth app used to obtain the per-merchant token transactional calls need. */
-      oauthClientId: string;
-      oauthClientSecret: string;
-      webhookSecret: string;
-    };
-    /** Base64 32-byte key-encryption key for stored merchant credentials. */
-    kek: string;
-    /** Pepper for project-token hashing. */
-    brokerTokenPepper: string;
-    defaultApplicationFeeBps: number;
-    maxOrderMinor: number;
-    relay: {
-      maxAttempts: number;
-      baseDelayMs: number;
-    };
-  };
   github: {
     appId: string;
     clientId: string;
@@ -360,13 +340,6 @@ export interface AppConfig {
     callbackUrl: string;
     /** Frontend base URL for post-OAuth redirects, e.g. https://app.microdolphin.com */
     frontendUrl: string;
-  };
-  vercel: {
-    clientId: string;
-    clientSecret: string;
-    tokenEncryptionKey: string;
-    backendUrl: string;
-    callbackUrl: string;
   };
   figma: {
     /** Figma OAuth app client ID. Empty = integration not configured (503 on /figma/connect). */
@@ -584,38 +557,19 @@ export interface AppConfig {
     ffmpegPath: string;
   };
   /**
-   * Hosted admin panel for the user's generated app (P5 slice 1). ONE flag, two
-   * effects, both server-side: with it off the `/projects/:id/admin/*` routes are
-   * not registered at all (so they 404) and generation provisions no `md_admin`
-   * content schema — a flag-off deployment behaves exactly as it did before the
-   * feature existed. Tier entitlement (`has_admin_panel`) is enforced separately
-   * and independently; this flag is the kill switch, not the authorization.
+   * Admin-page SCAFFOLD for the user's generated app. The kill switch for a
+   * GENERATION-time feature: with it on, `admin_panel: true` on a generate
+   * request selects the `web-db` starter template and provisions the app's
+   * `md_admin` content schema, so the app the user receives has a working admin
+   * page of its own.
+   *
+   * It does NOT mean this platform hosts anything. The hosted CMS -- its routes,
+   * its runtime, its handoff tokens -- was removed in T015a; the six env keys
+   * that described it went with it in T023. Only the scaffold survives, which is
+   * why the flag is named for the scaffold now.
    */
-  adminPanel: {
+  adminScaffold: {
     enabled: boolean;
-    /**
-     * Optional shared secret the hosted runtime sends as `x-admin-runtime-key`.
-     * Empty = not required (the scoped admin token is the actual authentication).
-     */
-    runtimeKey: string;
-    /** Base URL of the hosted runtime, used to build the handoff link. */
-    runtimeUrl: string;
-    /** Lifetime of the single-use handoff token the dashboard mints, in seconds. */
-    handoffTtlS: number;
-    /** Lifetime of the scoped admin session token the runtime holds, in seconds. */
-    sessionTtlS: number;
-    /**
-     * Loopback port the admin runtime listens on. The preview proxy's
-     * `admin-<projectId>` lane forwards there, giving each project a stable,
-     * bookmarkable panel host on the existing preview wildcard.
-     */
-    runtimePort: number;
-    /**
-     * Dashboard base URL the admin lane bounces an unauthenticated visitor to,
-     * so a bookmark that arrives with no session can be re-granted a handoff.
-     * Mirrors APP_FRONTEND_URL — the panel has no login of its own by design.
-     */
-    frontendUrl: string;
   };
 }
 
@@ -770,32 +724,6 @@ export const config = {
     // captured and logged either way; this decides whether it CHARGES.
     creditsMetered: env.CREDITS_METERED === 'true',
   },
-  payments: {
-    enabled: env.PAYMENTS_ENABLED === 'true',
-    stripe: {
-      platformSecretKey: env.PAYMENTS_STRIPE_PLATFORM_SECRET_KEY,
-      platformSecretKeyTest: env.PAYMENTS_STRIPE_PLATFORM_SECRET_KEY_TEST,
-      connectClientId: env.PAYMENTS_STRIPE_CONNECT_CLIENT_ID,
-      webhookSecret: env.PAYMENTS_STRIPE_WEBHOOK_SECRET,
-    },
-    razorpay: {
-      partnerKeyId: env.PAYMENTS_RAZORPAY_PARTNER_KEY_ID,
-      partnerKeySecret: env.PAYMENTS_RAZORPAY_PARTNER_KEY_SECRET,
-      partnerKeyIdTest: env.PAYMENTS_RAZORPAY_PARTNER_KEY_ID_TEST,
-      partnerKeySecretTest: env.PAYMENTS_RAZORPAY_PARTNER_KEY_SECRET_TEST,
-      oauthClientId: env.PAYMENTS_RAZORPAY_OAUTH_CLIENT_ID,
-      oauthClientSecret: env.PAYMENTS_RAZORPAY_OAUTH_CLIENT_SECRET,
-      webhookSecret: env.PAYMENTS_RAZORPAY_WEBHOOK_SECRET,
-    },
-    kek: env.PAYMENTS_KEK,
-    brokerTokenPepper: env.PAYMENTS_BROKER_TOKEN_PEPPER,
-    defaultApplicationFeeBps: parseInt(env.PAYMENTS_APPLICATION_FEE_BPS, 10),
-    maxOrderMinor: parseInt(env.PAYMENTS_MAX_ORDER_MINOR, 10),
-    relay: {
-      maxAttempts: parseInt(env.PAYMENTS_RELAY_MAX_ATTEMPTS, 10),
-      baseDelayMs: parseInt(env.PAYMENTS_RELAY_BASE_DELAY_MS, 10),
-    },
-  },
   github: {
     appId: env.GITHUB_APP_ID,
     clientId: env.GITHUB_CLIENT_ID,
@@ -811,13 +739,6 @@ export const config = {
     tokenEncryptionKey: env.GITHUB_TOKEN_ENCRYPTION_KEY,
     callbackUrl: `${env.GITHUB_BACKEND_URL}/github/callback`,
     frontendUrl: env.APP_FRONTEND_URL,
-  },
-  vercel: {
-    clientId: env.VERCEL_CLIENT_ID,
-    clientSecret: env.VERCEL_CLIENT_SECRET,
-    tokenEncryptionKey: env.VERCEL_TOKEN_ENCRYPTION_KEY,
-    backendUrl: env.VERCEL_BACKEND_URL,
-    callbackUrl: `${env.VERCEL_BACKEND_URL}/vercel/callback`,
   },
   figma: {
     clientId: env.FIGMA_CLIENT_ID,
@@ -952,14 +873,8 @@ export const config = {
     mobileFrameWidth: nonNegativeInt(env.SCROLL_VIDEO_MOBILE_FRAME_WIDTH, 960),
     ffmpegPath: env.FFMPEG_PATH,
   },
-  adminPanel: {
+  adminScaffold: {
     // Default OFF. Turning it on is a deliberate, per-environment decision.
-    enabled: env.ADMIN_PANEL_ENABLED === 'true',
-    runtimeKey: env.ADMIN_RUNTIME_KEY,
-    runtimeUrl: env.ADMIN_RUNTIME_URL,
-    handoffTtlS: parseInt(env.ADMIN_HANDOFF_TTL_S, 10),
-    sessionTtlS: parseInt(env.ADMIN_SESSION_TTL_S, 10),
-    runtimePort: positiveInt(env.ADMIN_RUNTIME_PORT, 3200),
-    frontendUrl: env.APP_FRONTEND_URL,
+    enabled: env.ADMIN_SCAFFOLD_ENABLED === 'true',
   },
 } satisfies AppConfig;

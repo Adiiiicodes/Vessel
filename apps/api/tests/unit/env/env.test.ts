@@ -3,7 +3,7 @@
 // validateProductionSecrets ensures secrets can never be blank in production.
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { parseEnv, validateProductionSecrets } from '../../../src/config/env.js';
+import { parseEnv, validateProductionSecrets } from '../../../src/config/env/index.js';
 
 // Base64-encoded stub PEM. validateProductionSecrets decodes GITHUB_PRIVATE_KEY
 // and asserts it contains the PEM marker — a plain placeholder like 'c29tZWtleQ=='

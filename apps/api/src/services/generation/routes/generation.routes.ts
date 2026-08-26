@@ -842,7 +842,7 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
       // The flag is additive: absent/false skips both gates entirely.
       const adminPanelRequested = (request.body as { admin_panel?: boolean | null }).admin_panel === true;
       if (adminPanelRequested) {
-        if (!fastify.config.adminPanel.enabled) {
+        if (!fastify.config.adminScaffold.enabled) {
           return reply.status(400).send({
             error: {
               code: 'ADMIN_PANEL_DISABLED',

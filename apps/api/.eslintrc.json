@@ -6,7 +6,9 @@
     "ecmaVersion": 2022,
     "sourceType": "module"
   },
-  "plugins": ["@typescript-eslint"],
+  "plugins": [
+    "@typescript-eslint"
+  ],
   "extends": [
     "eslint:recommended",
     "plugin:@typescript-eslint/recommended",
@@ -18,16 +20,97 @@
     "@typescript-eslint/no-unsafe-member-access": "error",
     "@typescript-eslint/no-unsafe-call": "error",
     "@typescript-eslint/no-unsafe-return": "error",
-    "@typescript-eslint/explicit-function-return-type": ["error", {
-      "allowExpressions": true,
-      "allowTypedFunctionExpressions": true
-    }],
+    "@typescript-eslint/explicit-function-return-type": [
+      "error",
+      {
+        "allowExpressions": true,
+        "allowTypedFunctionExpressions": true
+      }
+    ],
     "no-console": "error",
     "@typescript-eslint/require-await": "off",
-    "@typescript-eslint/no-unused-vars": ["error", {
-      "argsIgnorePattern": "^_",
-      "varsIgnorePattern": "^_",
-      "caughtErrorsIgnorePattern": "^_"
-    }]
-  }
+    "@typescript-eslint/no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_",
+        "caughtErrorsIgnorePattern": "^_"
+      }
+    ],
+    "no-restricted-syntax": [
+      "error",
+      {
+        "selector": "MemberExpression[object.name='process'][property.name='env']",
+        "message": "Read configuration through config/ \u2014 `config.someField`, or `env.SOME_KEY` for a value with no typed field. process.env is unvalidated: a missing or misspelled key reads as undefined here instead of failing at boot with a name. config/env/ is the one place that touches it. (Adding a file to the legacy override list in .eslintrc is not the fix \u2014 see logs.md T023.)"
+      }
+    ]
+  },
+  "overrides": [
+    {
+      "files": [
+        "src/config/**/*.ts"
+      ],
+      "rules": {
+        "no-restricted-syntax": "off"
+      }
+    },
+    {
+      "files": [
+        "src/test-helpers/**/*.ts",
+        "**/*.test.ts",
+        "tests/**/*.ts"
+      ],
+      "rules": {
+        "no-restricted-syntax": "off"
+      }
+    },
+    {
+      "files": [
+        "src/services/status/status.service.ts",
+        "src/server.ts"
+      ],
+      "rules": {
+        "no-restricted-syntax": "off"
+      }
+    },
+    {
+      "files": [
+        "src/services/sandbox/pipeline.service.ts",
+        "src/services/sandbox/backend-health.ts",
+        "src/services/sandbox/app-credentials.ts",
+        "src/services/sandbox/verify-build.ts",
+        "src/services/controller/secret-scan.ts"
+      ],
+      "rules": {
+        "no-restricted-syntax": "off"
+      }
+    },
+    {
+      "files": [
+        "src/services/apk/apk-build.types.ts",
+        "src/services/billing/billing.service.ts",
+        "src/services/billing/gateway/dodo.client.ts",
+        "src/services/billing/gateway/razorpay.client.ts",
+        "src/services/billing/routes/webhooks/dodo-signature.util.ts",
+        "src/services/billing/utils/cost-pricing.util.ts",
+        "src/services/billing/utils/credit-calculator.util.ts",
+        "src/services/billing/utils/prompt-classifier.util.ts",
+        "src/services/billing/utils/razorpay-topup.util.ts",
+        "src/services/controller/llm-routing.ts",
+        "src/services/controller/opencode-config.ts",
+        "src/services/controller/session.ts",
+        "src/services/figma/figma.service.ts",
+        "src/services/generation/attachment.service.ts",
+        "src/services/generation/openrouter.client.ts",
+        "src/services/media/fal.client.ts",
+        "src/services/media/ffmpeg.ts",
+        "src/services/project/jobs/janitor.job.ts",
+        "src/services/sandbox/resume.service.ts",
+        "src/utils/logger.ts"
+      ],
+      "rules": {
+        "no-restricted-syntax": "off"
+      }
+    }
+  ]
 }

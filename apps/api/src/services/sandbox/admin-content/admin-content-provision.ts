@@ -165,7 +165,7 @@ export interface AdminContentProvisionDeps {
 }
 
 export interface AdminContentProvisionOptions {
-  /** `config.adminPanel.enabled`. Off ⇒ nothing happens at all. */
+  /** `config.adminScaffold.enabled`. Off ⇒ nothing happens at all. */
   enabled: boolean;
   projectId: string;
   dsn: string;

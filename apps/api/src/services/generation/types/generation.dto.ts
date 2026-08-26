@@ -196,7 +196,7 @@ export const StreamBodySchema = Type.Object({
    *   - the build prompt gains a section demanding every user-facing string be
    *     externalized into `content/site.json` (the manifest IS the panel's
    *     editing surface — see the template's AGENTS.md contract).
-   * Gated server-side: the `adminPanel.enabled` kill switch (off ⇒ 400
+   * Gated server-side: the `adminScaffold.enabled` kill switch (off ⇒ 400
    * ADMIN_PANEL_DISABLED) and the caller's `has_admin_panel` plan feature
    * (missing ⇒ 403 PLAN_FEATURE_REQUIRED, the same shape the admin routes use).
    * Absent/false ⇒ the generation is byte-for-byte unchanged.

@@ -91,7 +91,7 @@ function harness(opts: { envWriteLands: boolean; hasSchema?: boolean }): Harness
   const svc = Object.create(SandboxPipelineService.prototype) as SandboxPipelineService;
   Object.assign(svc, {
     log,
-    config: { adminPanel: { enabled: false } },
+    config: { adminScaffold: { enabled: false } },
     neon: { provisionForApp: vi.fn().mockResolvedValue(DSN) },
     schemaDb: {},
     adminContentDb: {},

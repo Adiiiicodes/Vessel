@@ -104,13 +104,6 @@ function makeConfig(overrides: Partial<AppConfig['github']> = {}): AppConfig {
       frontendUrl: 'https://app.test.local',
       ...overrides,
     },
-    vercel: {
-      clientId: '',
-      clientSecret: '',
-      tokenEncryptionKey: '',
-      backendUrl: '',
-      callbackUrl: '',
-    },
     google: {
       clientId: '',
     },

@@ -3402,7 +3402,7 @@ export class SandboxPipelineService {
   /**
    * Host-side access to the app's `md_admin` content schema (P5 slice 1). Same
    * reasoning as schemaDb: it must reach Neon from core-services, not from inside
-   * the egress-restricted sandbox. Inert unless `config.adminPanel.enabled`.
+   * the egress-restricted sandbox. Inert unless `config.adminScaffold.enabled`.
    */
   private readonly adminContentDb: AdminContentDb = createAdminContentDb();
   /**
@@ -12308,7 +12308,7 @@ export class SandboxPipelineService {
     // why re-seeding on a refine would be the worst bug in the feature.
     await provisionAdminContent(
       {
-        enabled: this.config.adminPanel.enabled,
+        enabled: this.config.adminScaffold.enabled,
         projectId,
         dsn: neonUrl,
         workDir,
@@ -12429,7 +12429,7 @@ export class SandboxPipelineService {
     projectId: string,
     workDir: string,
   ): Promise<void> {
-    if (!this.config.adminPanel.enabled) return;
+    if (!this.config.adminScaffold.enabled) return;
     const dsn = await this.readDsnFromEnvFile(exec, workDir);
     if (!dsn) return;
     await provisionAdminContent(
