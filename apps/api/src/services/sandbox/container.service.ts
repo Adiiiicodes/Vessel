@@ -438,7 +438,7 @@ export class ContainerService {
     bridgeIp: string;
   }> {
     if (!this.db) throw new Error('ContainerService: db not initialized');
-    const { projectId, userId, generationId, entry, bridgeIp } = args;
+    const { projectId, userId, entry, bridgeIp } = args;
 
     // 1. UPSERT row. No ssh_port / encrypted_private_key (C3 dropped them).
     await this.db.query(

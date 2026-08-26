@@ -9,7 +9,7 @@
  * Separately, the preview target is a TTL'd Redis key that a pool recycle drops, and
  * resume never rewrote it — so the proxy answered 503 `not_registered` forever.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, type Mock } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -204,7 +204,10 @@ describe('P2 — a failed resume always leaves the row resumable', () => {
  */
 describe('defect #1 — the dead-container resume loop terminates', () => {
   /** A `db` that enforces the old `container_id NOT NULL` constraint. */
-  function notNullDb(opts: { rejectSentinel?: boolean } = {}) {
+  function notNullDb(opts: { rejectSentinel?: boolean } = {}): {
+    attempts: unknown[][];
+    db: { query: (text: string, params?: unknown[]) => Promise<{ rows: never[]; rowCount: number }> };
+  } {
     const attempts: unknown[][] = [];
     return {
       attempts,
@@ -224,7 +227,7 @@ describe('defect #1 — the dead-container resume loop terminates', () => {
     };
   }
 
-  function makeContainerService(db: unknown) {
+  function makeContainerService(db: unknown): ContainerService {
     const svc = Object.create(ContainerService.prototype) as ContainerService;
     Object.assign(svc, {
       db,
@@ -263,7 +266,10 @@ describe('defect #1 — the dead-container resume loop terminates', () => {
   });
 
   /** A `db.connect()` whose client walks acquireAndTransition to `probe_running`. */
-  function runningRowDb() {
+  function runningRowDb(): {
+    connect: () => Promise<unknown>;
+    query: () => Promise<{ rows: never[] }>;
+  } {
     const client = {
       query: (text: string) => {
         if (text.includes('pg_try_advisory_xact_lock')) {
@@ -281,7 +287,7 @@ describe('defect #1 — the dead-container resume loop terminates', () => {
     return { connect: () => Promise.resolve(client), query: () => Promise.resolve({ rows: [] }) };
   }
 
-  function driveResume(clearDeadContainerRef: ReturnType<typeof vi.fn>) {
+  function driveResume(clearDeadContainerRef: Mock): Promise<unknown> {
     const { svc } = makeService({
       db: runningRowDb() as unknown as ResumeDeps['db'],
       containerService: {

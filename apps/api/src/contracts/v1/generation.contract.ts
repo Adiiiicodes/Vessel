@@ -3,14 +3,7 @@
 // NOTE: refinement lives at POST /projects/:id/prompt, not here — a `refine`
 // entry was declared in this contract for months without ever being registered.
 
-import {
-  PlanBodySchema,
-  StreamBodySchema,
-  ResumeBodySchema,
-  RefineBodySchema,
-  ProjectResponseSchema,
-} from '../../services/generation/types/generation.dto.js';
-import { ErrorResponseSchema } from '@vessel/shared';
+import { StreamBodySchema } from '../../services/generation/types/generation.dto.js';
 
 export const GenerationContract = {
 

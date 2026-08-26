@@ -10,8 +10,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { readFileSync, existsSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import * as undici from 'undici';
 import { TEMPLATES_ROOT } from '../../test-helpers/paths.js';
 

@@ -171,35 +171,6 @@ export function extractProjectIdFromHost(
 // pass through UNPREFIXED or the panel loads a shell with no JS and no data.
 
 /**
- * Paths the admin runtime serves at the root of its host regardless of project.
- * Prefixing these with `/p/<id>` 404s the asset (blank panel) or the API call
- * (every save/publish fails), so they are forwarded verbatim.
- */
-const ADMIN_ROOT_PATHS = [
-  '/_next/',
-  '/api/',
-  '/unauthorized',
-  '/favicon.ico',
-  '/robots.txt',
-  '/__nextjs',
-];
-
-
-/** `/p/<projectId>`, percent-encoded exactly as the runtime's routes expect. */
-function adminProjectPrefix(projectId: string): string {
-  return `/p/${encodeURIComponent(projectId)}`;
-}
-
-function splitPath(raw: string | undefined): { pathname: string; suffix: string } {
-  const url = raw ?? '/';
-  const cut = url.search(/[?#]/);
-  if (cut < 0) return { pathname: url, suffix: '' };
-  return { pathname: url.slice(0, cut), suffix: url.slice(cut) };
-}
-
-
-
-/**
  * SSRF guard: a registered upstream host must be loopback or RFC-1918 private.
  * Blocks a compromised/misconfigured DAX from pointing the proxy at an arbitrary
  * public address.

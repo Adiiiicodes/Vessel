@@ -24,8 +24,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { TEMPLATES_ROOT } from '../../test-helpers/paths.js';
 
 const TEMPLATES_DIR = TEMPLATES_ROOT;

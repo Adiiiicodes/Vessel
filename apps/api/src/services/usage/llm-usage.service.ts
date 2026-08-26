@@ -26,12 +26,6 @@ import {
   type UsageEventCandidate,
 } from './llm-usage.repository.js';
 
-function normalizeCost(raw: string | number | undefined | null): string {
-  if (raw === undefined || raw === null) return '0';
-  const n = Number(raw);
-  return Number.isFinite(n) ? String(raw) : '0';
-}
-
 /** Named breakdown row for the API — `key` from the repository becomes `model`/`stage`. */
 export interface NamedBreakdownRow {
   calls: number;

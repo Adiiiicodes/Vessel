@@ -13,7 +13,7 @@
 // one else's containers to destroy. Hence a test that fails on the attempt.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import Fastify from 'fastify';
+import Fastify, { type FastifyInstance } from 'fastify';
 
 const ping = vi.fn().mockResolvedValue(undefined);
 const createNetwork = vi.fn().mockResolvedValue(undefined);
@@ -39,7 +39,7 @@ vi.mock('dockerode', () => ({
 
 const { default: dockerPlugin } = await import('./docker.js');
 
-async function boot() {
+async function boot(): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
   await app.register(dockerPlugin);
   await app.ready();
@@ -59,20 +59,21 @@ describe('docker plugin — sandbox network', () => {
     // squid egress proxy at a fixed 172.31.0.2. If Docker picks its own pool,
     // every one of those rules matches nothing and the sandboxes egress
     // UNFILTERED — a silent failure, since containers still start and work.
-    expect(createNetwork).toHaveBeenCalledWith(
-      expect.objectContaining({
-        IPAM: expect.objectContaining({
-          Config: [expect.objectContaining({ Subnet: '172.31.0.0/16', Gateway: '172.31.0.1' })],
-        }),
-      }),
-    );
+    const calls = createNetwork.mock.calls as unknown as [
+      { IPAM?: { Config?: { Subnet?: string; Gateway?: string }[] } },
+    ][];
+    expect(calls[0]?.[0]?.IPAM?.Config?.[0]).toEqual({
+      Subnet: '172.31.0.0/16',
+      Gateway: '172.31.0.1',
+    });
     await app.close();
   });
 
   it('does not collide with the separate Microdolphin deployment on 172.30/16', async () => {
     const app = await boot();
-    const arg = createNetwork.mock.calls[0]?.[0] as { IPAM?: { Config?: { Subnet?: string }[] } };
-    expect(arg.IPAM?.Config?.[0]?.Subnet).not.toMatch(/^172\.30\./);
+    const calls = createNetwork.mock.calls as unknown as [{ IPAM?: { Config?: { Subnet?: string }[] } }][];
+    const subnet = calls[0]?.[0]?.IPAM?.Config?.[0]?.Subnet;
+    expect(subnet).not.toMatch(/^172\.30\./);
     await app.close();
   });
 

@@ -173,7 +173,7 @@ export class ResumeService {
       // dead engine is visible) and get on with the preview. A refine turn has its
       // own gate — project.routes.ts awaits waitForEngineServices before driving one
       // — so correctness is unchanged; only the ordering is.
-      const engineHealthy = this.waitForHealthy(
+      void this.waitForHealthy(
         provisioned.containerId,
         bridgeIp,
         this.healthTimeoutMs,

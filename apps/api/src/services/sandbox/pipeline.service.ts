@@ -75,7 +75,6 @@ import {
   chooseDevServer,
   pinDevServerToInternalPort,
   applyDevServerAllowedHosts,
-  commandFromTechStack,
   deriveFrameworkHint,
   appHealthPath,
   detectClonedRepoRunner,
@@ -263,7 +262,6 @@ import {
   buildPreviewUrl,
   buildMobilePreviewUrl,
 } from '../../utils/preview-url.util.js';
-import { sandboxGitEnv } from '../../utils/sandbox-git.util.js';
 import {
   buildLayoutMarkerReadScript,
   buildLayoutMarkerWriteScript,
@@ -327,7 +325,6 @@ export function isWorkspaceNotBootableError(err: unknown): err is WorkspaceNotBo
   );
 }
 
-const ANTON_PORT = 8000;
 import { runAstraOverHttp } from '../controller/index.js';
 import type { AstraPlatform, AstraOutcome } from '../controller/index.js';
 import type { AstraCallEvent } from '../controller/types.js';

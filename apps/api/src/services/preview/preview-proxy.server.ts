@@ -27,7 +27,6 @@ import {
   chooseUpstreamPort,
   proxyHttp,
   proxyWebSocket,
-  wantsHtmlDocument,
 } from './preview-proxy.util.js';
 
 /**

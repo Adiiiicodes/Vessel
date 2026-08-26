@@ -2,10 +2,10 @@
 // POST /generate/plan/stream (+ /plan/:id/cancel, /attachments, replay, history)
 
 import { randomUUID } from 'node:crypto';
-import type { FastifyInstance, FastifyRequest, FastifyReply, FastifyBaseLogger } from 'fastify';
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import multipart from '@fastify/multipart';
 import { GenerationContract } from '../../../contracts/v1/generation.contract.js';
-import type { PlanBody, StreamBody, ResumeBody } from '../types/generation.dto.js';
+import type { StreamBody } from '../types/generation.dto.js';
 import { AttachmentsUploadResponseSchema, UUID_RE } from '../types/generation.dto.js';
 import { MAX_ATTACHMENT_BYTES, type UploadedAttachmentFile } from '../attachment.service.js';
 import type { AttachmentRecord } from '../attachment.repository.js';
@@ -16,13 +16,10 @@ import {
 import { AppError } from '@vessel/shared';
 import { PLAN_FEATURE_REQUIRED } from '../../../plugins/plan-feature.js';
 import { signPreviewToken, previewCookieName } from '../../../utils/preview-token.util.js';
-import { generateSummary, OpenRouterError, type SummaryErrorCode } from '../openrouter.client.js';
-import { parseSseBuffer, pickFinalEvent, truncateForSummary, extractCostFromFinalEvent, type SseEvent } from '../summary.util.js';
+import { pickFinalEvent, type SseEvent } from '../summary.util.js';
 import { BillingService } from '../../billing/billing.service.js';
 import { usdToCents } from '../../billing/utils/cost-pricing.util.js';
 import type { ActionType } from '../../billing/types/billing.types.js';
-import { buildGitHubPayload } from '../github-payload.util.js';
-import { getCommitMessage } from '../types/generation.dto.js';
 import { ProjectsRepository } from '../../project/project.repository.js';
 import { CostBuffer } from '../../project/utils/cost-buffer.util.js';
 import { OnStreamEnd } from '../../project/onStreamEnd.js';
@@ -59,8 +56,6 @@ import {
 } from '../utils/post-generation-summary.util.js';
 import { writeSseHeaders, startSseHeartbeat } from '../utils/sse-persist.util.js';
 
-const SSE_BUFFER_MAX_BYTES = 2 * 1024 * 1024;
-const SUMMARY_PAYLOAD_MAX_BYTES = 8 * 1024;
 /** Billing-idempotency guard (STREAM-5) key TTL — long enough to outlive any retry window. */
 const BILLING_DEDUPE_TTL_SECONDS = 60 * 60 * 48;
 
@@ -102,14 +97,6 @@ export function tagEventEngine(data: string, engine: Lane): string {
 }
 
 
-
-type SummaryDataErrorCode = SummaryErrorCode | 'buffer_overflow' | 'no_final_event';
-
-interface SummarySuccessPayload { text: string; }
-interface SummaryErrorPayload {
-  error: { code: SummaryDataErrorCode; message: string; status: number };
-}
-type SummaryPayload = SummarySuccessPayload | SummaryErrorPayload;
 
 export async function generationRoutes(fastify: FastifyInstance): Promise<void> {
   const billingSvc = new BillingService(fastify.db, fastify.log, fastify.redis);
@@ -484,21 +471,6 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
   // for multi-instance deployments, replace with a Redis-backed marker.
   const inFlight = new Map<string, AbortController>();
 
-  /** Append a single `event: summary` SSE block to the open response. */
-  function writeSummaryEvent(reply: FastifyReply, payload: SummaryPayload): void {
-    if (reply.raw.writableEnded) return;
-    reply.raw.write(`event: summary\ndata: ${JSON.stringify(payload)}\n\n`);
-  }
-
-  /**
-   * Proxy Anton's SSE response to the client while buffering it for an LLM
-   * summary. After the upstream stream ends cleanly, append exactly one
-   * `event: summary` event (success or error) before closing the connection.
-   *
-   * The caller is responsible for installing/removing any `request.raw.on('close', ...)`
-   * cancel hooks. This helper handles header write, the read/decode/write loop,
-   * the buffer cap, the LLM call, and the final reply.raw.end().
-   */
 
   /**
    * Compose the persisted assistant content from the parsed SSE buffer.
