@@ -1,0 +1,26 @@
+dist/
+node_modules/
+packages/
+scripts/
+tests/
+# Engine repos vendored into core-services (built as Docker images, not linted here)
+IC/
+Anton/
+Anton-v2/
+DAX/
+Dax/
+sandbox-base/
+src/services/github/__tests__/
+src/services/figma/__tests__/
+# Parked/orphaned Kafka plugin — @ts-nocheck'd, not registered in app.ts, kafkajs
+# isn't a dependency (see the banner in the file). Excluded from lint the same way
+# it's already excluded from the real build; remove when the Kafka work resumes.
+src/plugins/kafka.ts
+vitest.config.ts
+test_fetch.js
+test_huge_prompt.js
+test_schema.js
+# Figma R&D scratch + per-run screenshots (gitignored; not app code)
+figgen-images/
+# Local codegen scratch/output (generated apps, not app code)
+scratch/
