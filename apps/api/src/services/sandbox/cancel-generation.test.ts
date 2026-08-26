@@ -17,6 +17,8 @@ interface Harness {
   setState: MockInstance;
   updateOnTermination: MockInstance;
   getState: MockInstance;
+  getContainerEndpoints: MockInstance;
+  getAstraSession: MockInstance;
   dehydrateWorkspace: MockInstance;
   log: { info: MockInstance; warn: MockInstance; error: MockInstance };
 }
@@ -26,6 +28,10 @@ function makeService(
     withRepo?: boolean;
     /** container.getState resolution — defaults to a claimed warm container. */
     containerState?: { containerId?: string } | null;
+    /** container.getContainerEndpoints resolution — defaults to a resolved bridge IP. */
+    endpoints?: { host: string; ports: { astra: number } } | null;
+    /** projects.astra_session_id + the per-platform astra_sessions map. */
+    session?: { astraSessionId: string | null; sessions: Record<string, string> } | null;
   } = {},
 ): Harness {
   const redisStore = new Map<string, string>();
@@ -41,17 +47,29 @@ function makeService(
   const getState = vi.fn().mockResolvedValue(
     opts.containerState === undefined ? { containerId: 'c1' } : opts.containerState,
   );
-  const container = { setState, getState };
+  const getContainerEndpoints = vi.fn().mockResolvedValue(
+    opts.endpoints === undefined ? { host: '10.0.0.5', ports: { astra: 8000 } } : opts.endpoints,
+  );
+  const container = { setState, getState, getContainerEndpoints };
   const dehydrateWorkspace = vi.fn().mockResolvedValue(undefined);
   const volumes = { dehydrateWorkspace };
   const updateOnTermination = vi.fn().mockResolvedValue(undefined);
-  const projectsRepo = opts.withRepo === false ? undefined : { updateOnTermination };
+  const getAstraSession = vi.fn().mockResolvedValue(
+    opts.session === undefined
+      ? { astraSessionId: 'ses_web', platform: 'web', sessions: { web: 'ses_web' } }
+      : opts.session,
+  );
+  const projectsRepo =
+    opts.withRepo === false ? undefined : { updateOnTermination, getAstraSession };
   const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 
   const svc = Object.create(SandboxPipelineService.prototype) as SandboxPipelineService;
   Object.assign(svc, { redis, container, volumes, config: {}, log, projectsRepo });
 
-  return { svc, redisStore, setState, updateOnTermination, getState, dehydrateWorkspace, log };
+  return {
+    svc, redisStore, setState, updateOnTermination, getState,
+    getContainerEndpoints, getAstraSession, dehydrateWorkspace, log,
+  };
 }
 
 describe('SandboxPipelineService — project↔generation active binding', () => {
@@ -123,17 +141,86 @@ describe('SandboxPipelineService.cancelEnginePipeline', () => {
     });
   });
 
-  // REGRESSION GUARD. This used to POST a cancel to a separate engine HTTP
-  // service. That service was deleted (its image in P4, its client in T009), so
-  // the POST could only ever fail — and its failure was reported to the caller
-  // as `note: 'engine_unreachable'`, making a SUCCESSFUL cancel look broken.
-  // Cancelling must now touch no network at all.
-  it('performs no HTTP call — the container-state flip is the whole mechanism', async () => {
+  // THE POINT OF CANCELLING. Everything else here is bookkeeping on our side:
+  // it makes the run LOOK cancelled without the agent ever hearing about it.
+  // Dropping the SSE stream does not abort an opencode session, so without this
+  // POST the model keeps running — and keeps spending — after the user clicks
+  // Stop.
+  it('aborts the live agent session in the container', async () => {
+    fetchMock.mockResolvedValue({ ok: true });
     const { svc } = makeService();
 
     await svc.cancelEnginePipeline('p1', 'g1');
 
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://10.0.0.5:8000/session/ses_web/abort',
+      expect.objectContaining({ method: 'POST' }),
+    );
+  });
+
+  it('aborts EVERY session a dual run opened, not just the scalar pointer', async () => {
+    fetchMock.mockResolvedValue({ ok: true });
+    const { svc } = makeService({
+      session: { astraSessionId: 'ses_web', sessions: { web: 'ses_web', mobile: 'ses_mob' } },
+    });
+
+    await svc.cancelEnginePipeline('p1', 'g1');
+
+    const urls = fetchMock.mock.calls.map(([u]) => u as string);
+    expect(urls).toContain('http://10.0.0.5:8000/session/ses_web/abort');
+    expect(urls).toContain('http://10.0.0.5:8000/session/ses_mob/abort');
+    // De-duplicated: ses_web appears in both the scalar and the map.
+    expect(urls).toHaveLength(2);
+  });
+
+  // REGRESSION GUARD. The cancel used to POST to a separate engine HTTP service
+  // deleted in P4 (image) and T009 (client), and reported that POST's inevitable
+  // failure to the caller as `note: 'engine_unreachable'` — so a cancel that had
+  // actually worked was surfaced to the user as degraded.
+  it('never calls the retired engine cancel endpoint', async () => {
+    fetchMock.mockResolvedValue({ ok: true });
+    const { svc } = makeService();
+
+    await svc.cancelEnginePipeline('p1', 'g1');
+
+    const urls = fetchMock.mock.calls.map(([u]) => String(u));
+    expect(urls.some((u) => u.includes('/api/v1/pipeline/'))).toBe(false);
+  });
+
+  it('bounds the abort so a wedged agent cannot hang the Stop click', async () => {
+    fetchMock.mockResolvedValue({ ok: true });
+    const { svc } = makeService();
+
+    await svc.cancelEnginePipeline('p1', 'g1');
+
+    const [, init] = fetchMock.mock.calls[0] as [string, { signal?: AbortSignal }];
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('no session yet ⇒ nothing to abort, and no request', async () => {
+    const { svc } = makeService({ session: { astraSessionId: null, sessions: {} } });
+
+    await svc.cancelEnginePipeline('p1', 'g1');
+
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('an unresolvable container endpoint degrades quietly', async () => {
+    const { svc, getAstraSession } = makeService({ endpoints: null });
+
+    await expect(svc.cancelEnginePipeline('p1', 'g1')).resolves.toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
+    // Not even looked up — there is nowhere to send the abort.
+    expect(getAstraSession).not.toHaveBeenCalled();
+  });
+
+  it('an agent that refuses or is unreachable never breaks the cancel', async () => {
+    fetchMock.mockRejectedValue(new Error('ECONNREFUSED'));
+    const { svc, setState } = makeService();
+
+    await expect(svc.cancelEnginePipeline('p1', 'g1')).resolves.toBeUndefined();
+    // The authoritative local signal still landed.
+    expect(setState).toHaveBeenCalledWith('p1', expect.objectContaining({ status: 'cancelled' }));
   });
 
   it('resolves to undefined — there is no degraded outcome left to report', async () => {
@@ -164,7 +251,15 @@ describe('SandboxPipelineService.cancelEnginePipeline', () => {
 });
 
 describe('SandboxPipelineService.cancelEnginePipeline — grace-then-escalate backstop', () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue({ ok: true });
+    vi.stubGlobal('fetch', fetchMock);
+  });
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
@@ -175,9 +270,32 @@ describe('SandboxPipelineService.cancelEnginePipeline — grace-then-escalate ba
     await svc.cancelEnginePipeline('p1', 'g1');
     await vi.advanceTimersByTimeAsync(20_000);
 
-    // Dehydrate runs BEFORE any kill so the partial /app is persisted to the
-    // project volume — a stopped run's files stay inspectable.
+    // Dehydrate runs BEFORE the second abort so the partial /app is persisted to
+    // the project volume — a stopped run's files stay inspectable.
     expect(dehydrateWorkspace).toHaveBeenCalledWith('c1', 'p1');
+  });
+
+  // REGRESSION GUARD for the T009 fallout. This branch used to call
+  // reapStrayEngineProcesses; T009 deleted that method and left behind a bare
+  // `this.log.warn(..., 'cancel_escalation_pkill_done')` — the backstop reported
+  // success while killing nothing, so a run wedged past the grace window kept
+  // spending with no remaining mechanism to stop it.
+  it('re-issues the agent abort after the grace window instead of only logging', async () => {
+    const { svc } = makeService();
+
+    vi.useFakeTimers();
+    await svc.cancelEnginePipeline('p1', 'g1');
+    const immediate = fetchMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(immediate).toBe(1);
+    // A second, idempotent abort — the first can miss if the agent had not yet
+    // registered the session when Stop was clicked.
+    expect(fetchMock.mock.calls.length).toBe(2);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'http://10.0.0.5:8000/session/ses_web/abort',
+      expect.objectContaining({ method: 'POST' }),
+    );
   });
 
   it('does not touch the workspace before the grace window elapses', async () => {

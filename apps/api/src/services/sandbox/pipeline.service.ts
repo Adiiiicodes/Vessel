@@ -14433,7 +14433,85 @@ export class SandboxPipelineService {
       this.log.warn({ err, projectId, generationId }, 'cancel_container_state_lookup_failed');
       return null;
     });
-    this.scheduleCancelEscalation(containerState?.containerId ?? null, projectId, generationId);
+    const containerId = containerState?.containerId ?? null;
+
+    // Tell the agent to stop. Everything above is bookkeeping on OUR side — it
+    // makes the run look cancelled without the model ever hearing about it.
+    if (containerId) await this.abortAgentSessions(projectId, generationId, containerId);
+
+    this.scheduleCancelEscalation(containerId, projectId, generationId);
+  }
+
+  /**
+   * Ask the in-container agent to abort its live session(s).
+   *
+   * Cancelling used to be purely local: flip the container state and drop the
+   * SSE stream. Dropping an SSE stream does NOT abort an opencode session — the
+   * agent keeps driving the model, and keeps spending, long after the user
+   * clicked Stop. `POST /session/:id/abort` is the only thing that actually
+   * stops the work.
+   *
+   * A project can hold more than one session (the per-platform `astra_sessions`
+   * map for a dual web+mobile run), so every id is aborted, not just the scalar
+   * pointer. Best-effort and non-throwing throughout: the container-state flip
+   * is authoritative, this is what makes the cancel real.
+   *
+   * Returns the number of sessions successfully aborted (for logging/tests).
+   */
+  private async abortAgentSessions(
+    projectId: string,
+    generationId: string,
+    containerId: string,
+  ): Promise<number> {
+    const endpoints = await this.container.getContainerEndpoints(containerId).catch((err: unknown) => {
+      this.log.warn({ err, projectId, generationId, containerId }, 'cancel_agent_endpoint_failed');
+      return null;
+    });
+    if (!endpoints) {
+      this.log.warn({ projectId, generationId, containerId }, 'cancel_agent_endpoint_unresolved');
+      return 0;
+    }
+
+    const record = this.projectsRepo
+      ? await this.projectsRepo.getAstraSession(projectId).catch((err: unknown) => {
+          this.log.warn({ err, projectId, generationId }, 'cancel_agent_session_lookup_failed');
+          return null;
+        })
+      : null;
+
+    const sessionIds = new Set<string>();
+    if (record?.astraSessionId) sessionIds.add(record.astraSessionId);
+    for (const id of Object.values(record?.sessions ?? {})) {
+      if (id) sessionIds.add(id);
+    }
+    if (sessionIds.size === 0) {
+      // Nothing to abort: a run cancelled before the agent opened a session.
+      this.log.info({ projectId, generationId, containerId }, 'cancel_agent_no_session');
+      return 0;
+    }
+
+    let aborted = 0;
+    for (const sessionId of sessionIds) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
+      try {
+        const res = await fetch(
+          `http://${endpoints.host}:${endpoints.ports.astra}/session/${encodeURIComponent(sessionId)}/abort`,
+          { method: 'POST', signal: ctrl.signal },
+        );
+        if (res.ok) {
+          aborted += 1;
+          this.log.info({ projectId, generationId, sessionId }, 'cancel_agent_session_aborted');
+        } else {
+          this.log.warn({ projectId, generationId, sessionId, status: res.status }, 'cancel_agent_session_abort_rejected');
+        }
+      } catch (err) {
+        this.log.warn({ err, projectId, generationId, sessionId }, 'cancel_agent_session_abort_failed');
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return aborted;
   }
 
   /**
@@ -14464,9 +14542,8 @@ export class SandboxPipelineService {
    * `task.cancel()` (CancelledError injection) doesn't land. Waits out a short
    * grace window, then escalates.
    *
-   * If the task is STILL live after the grace window, escalate to the hardest
-   * safe primitive: reapStrayEngineProcesses (root `docker exec pkill -KILL -U
-   * anton/dax`, 10s-bounded, non-throwing). dehydrateWorkspace runs FIRST so
+   * If the task is STILL live after the grace window, dehydrate and re-issue the
+   * agent abort. dehydrateWorkspace runs FIRST so
    * the partial /app is persisted to the project volume before the kill — the
    * user can still inspect the stopped run's files (mirrors the existing
    * dehydrate-on-user-cancel behavior in runGenerationInWarmContainer's
@@ -14488,11 +14565,18 @@ export class SandboxPipelineService {
     } catch (err) {
       this.log.warn({ err, projectId, generationId, containerId }, 'cancel_escalation_dehydrate_failed');
     }
-    try {
-      this.log.warn({ projectId, generationId, containerId }, 'cancel_escalation_pkill_done');
-    } catch (err) {
-      this.log.warn({ err, projectId, generationId, containerId }, 'cancel_escalation_pkill_failed');
-    }
+    // Second abort attempt. `POST /session/:id/abort` is idempotent, and the
+    // first one can legitimately miss: the agent may not have registered the
+    // session yet when Stop was clicked. Until T009 this branch called
+    // reapStrayEngineProcesses — which that task deleted, leaving a bare
+    // `pkill_done` log that killed nothing while reporting success.
+    const aborted = await this.abortAgentSessions(projectId, generationId, containerId).catch(
+      (err: unknown) => {
+        this.log.warn({ err, projectId, generationId, containerId }, 'cancel_escalation_abort_failed');
+        return 0;
+      },
+    );
+    this.log.warn({ projectId, generationId, containerId, aborted }, 'cancel_escalation_complete');
   }
 
 
