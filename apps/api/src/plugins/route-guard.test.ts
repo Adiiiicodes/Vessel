@@ -1,12 +1,14 @@
-// The deny-by-default guard, focused on the admin-panel exception.
+// The deny-by-default route guard.
 //
-// WHY THIS TEST EXISTS. The guard runs `fastify.authenticate` on every route that
-// is not allow-listed, and `authenticate` accepts ONLY a platform access token. The
-// hosted admin runtime authenticates with a SCOPED admin token, which that verifier
-// deliberately rejects — so without the `/projects/:id/admin/*` pattern every admin
-// call would 401 before its own identity check ran. The pattern is matched against
-// the REGISTERED route (params still as `:id`), so it cannot be reached by crafting
-// a path; the ordinary project routes must stay guarded.
+// WHY THIS TEST EXISTS. The guard runs `fastify.authenticate` on every route that is
+// not explicitly allow-listed. Getting that inverted — allow-by-default with a deny
+// list — is the kind of mistake that ships silently: every existing test still passes
+// because every tested route happens to be listed. These cases pin the DEFAULT, the
+// public allow-list, and the self-authenticating prefixes, so a future edit that
+// widens the guard fails here rather than in production.
+//
+// Matching is against the REGISTERED route pattern (params still as `:id`), not the
+// concrete URL, so an exemption cannot be reached by crafting a path.
 
 import { describe, it, expect, vi, type Mock } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -27,53 +29,90 @@ async function buildApp(): Promise<{ app: FastifyInstance; authenticate: Mock }>
   );
   await app.register(routeGuardPlugin);
 
+  // Ordinary, guarded surfaces.
   app.get('/projects/:id', async () => ({ guarded: true }));
-  app.get('/projects/:id/admin/entitlement', async () => ({ selfAuth: true }));
-  app.put('/projects/:id/admin/content', async () => ({ selfAuth: true }));
-  app.post('/projects/:id/admin/auth/verify', async () => ({ selfAuth: true }));
   app.get('/projects/:id/database/tables', async () => ({ guarded: true }));
+  app.post('/generate/plan/stream', async () => ({ guarded: true }));
+  app.get('/users/me', async () => ({ guarded: true }));
+
+  // Public allow-list.
   app.get('/health/live', async () => ({ ok: true }));
+  app.get('/health/ready', async () => ({ ok: true }));
+  app.get('/status', async () => ({ ok: true }));
+  app.get('/metrics', async () => 'metrics');
+  app.get('/billing/plans', async () => ({ plans: [] }));
+
+  // Self-authenticating prefixes (they verify their own credential).
+  app.post('/webhooks/dodo', async () => ({ selfAuth: true }));
+  app.post('/github/webhook', async () => ({ selfAuth: true }));
+  app.get('/preview/:projectId/info', async () => ({ selfAuth: true }));
+  app.get('/sandbox/files/:projectId/tree', async () => ({ selfAuth: true }));
+
   await app.ready();
   return { app, authenticate };
 }
 
-describe('route guard', () => {
-  it('does NOT run the platform authenticator on admin-panel routes', async () => {
+describe('route guard — the default is DENY', () => {
+  it('runs the platform authenticator on every route that is not allow-listed', async () => {
     const { app, authenticate } = await buildApp();
-    for (const call of [
-      { method: 'GET' as const, url: '/projects/p1/admin/entitlement' },
-      { method: 'PUT' as const, url: '/projects/p1/admin/content' },
-      { method: 'POST' as const, url: '/projects/p1/admin/auth/verify' },
+    for (const url of [
+      '/projects/p1',
+      '/projects/p1/database/tables',
+      '/users/me',
     ]) {
-      const res = await app.inject(call);
-      expect(res.statusCode).toBe(200);
+      await app.inject({ method: 'GET', url });
+    }
+    await app.inject({ method: 'POST', url: '/generate/plan/stream' });
+    expect(authenticate).toHaveBeenCalledTimes(4);
+    await app.close();
+  });
+
+  it('an unregistered route falls through to 404 without invoking the authenticator', async () => {
+    const { app, authenticate } = await buildApp();
+    const res = await app.inject({ method: 'GET', url: '/no/such/route' });
+    expect(res.statusCode).toBe(404);
+    expect(authenticate).not.toHaveBeenCalled();
+    await app.close();
+  });
+});
+
+describe('route guard — public allow-list', () => {
+  it('serves health, status, metrics and the public billing catalogue unauthenticated', async () => {
+    const { app, authenticate } = await buildApp();
+    for (const url of ['/health/live', '/health/ready', '/status', '/metrics', '/billing/plans']) {
+      const res = await app.inject({ method: 'GET', url });
+      expect(res.statusCode, url).toBe(200);
     }
     expect(authenticate).not.toHaveBeenCalled();
     await app.close();
   });
+});
 
-  it('still guards the ordinary project routes, including the Database tab', async () => {
+describe('route guard — self-authenticating prefixes', () => {
+  it('lets webhook and preview-token surfaces verify their own credential', async () => {
     const { app, authenticate } = await buildApp();
-    await app.inject({ method: 'GET', url: '/projects/p1' });
-    await app.inject({ method: 'GET', url: '/projects/p1/database/tables' });
-    expect(authenticate).toHaveBeenCalledTimes(2);
-    await app.close();
-  });
-
-  it('leaves the public allow-list public', async () => {
-    const { app, authenticate } = await buildApp();
-    expect((await app.inject({ method: 'GET', url: '/health/live' })).statusCode).toBe(200);
+    await app.inject({ method: 'POST', url: '/webhooks/dodo' });
+    await app.inject({ method: 'POST', url: '/github/webhook' });
+    await app.inject({ method: 'GET', url: '/preview/p1/info' });
+    await app.inject({ method: 'GET', url: '/sandbox/files/p1/tree' });
     expect(authenticate).not.toHaveBeenCalled();
     await app.close();
   });
 
-  it('does not guard-exempt a path that merely CONTAINS "admin"', async () => {
+  it('does not exempt a guarded route that merely resembles a self-auth prefix', async () => {
     const { app, authenticate } = await buildApp();
-    // `/projects/:id` with an id that looks like an admin path is still one route:
-    // matching happens on the registered pattern, not the raw URL.
-    const res = await app.inject({ method: 'GET', url: '/projects/admin' });
-    expect(res.statusCode).toBe(200);
-    expect(authenticate).toHaveBeenCalledTimes(1);
+    // `/projects/:id` is guarded even though `/preview/` and `/sandbox/` are not.
+    await app.inject({ method: 'GET', url: '/projects/preview' });
+    expect(authenticate).toHaveBeenCalled();
+    await app.close();
+  });
+});
+
+describe('route guard — preflight', () => {
+  it('never authenticates an OPTIONS preflight', async () => {
+    const { app, authenticate } = await buildApp();
+    await app.inject({ method: 'OPTIONS', url: '/projects/p1' });
+    expect(authenticate).not.toHaveBeenCalled();
     await app.close();
   });
 });

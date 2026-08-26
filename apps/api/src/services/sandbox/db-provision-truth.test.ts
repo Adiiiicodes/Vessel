@@ -41,8 +41,8 @@ vi.mock('./schema-apply.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./schema-apply.js')>()),
   applySchemaWithVerification: applySpy,
 }));
-vi.mock('../admin-panel/admin-content-provision.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../admin-panel/admin-content-provision.js')>()),
+vi.mock('./admin-content/admin-content-provision.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./admin-content/admin-content-provision.js')>()),
   provisionAdminContent: adminContentSpy,
 }));
 

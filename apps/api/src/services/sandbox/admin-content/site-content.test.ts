@@ -27,7 +27,7 @@ import {
   validateSiteContent,
   type SiteContentFile,
 } from './site-content.js';
-import { templateDir } from '../../test-helpers/paths.js';
+import { templateDir } from '../../../test-helpers/paths.js';
 
 const TEMPLATE_DIR = templateDir('web-crud-db');
 

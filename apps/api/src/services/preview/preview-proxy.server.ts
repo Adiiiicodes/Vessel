@@ -27,11 +27,7 @@ import {
   chooseUpstreamPort,
   proxyHttp,
   proxyWebSocket,
-  adminLaneUpstreamPath,
-  adminLaneRewriteLocation,
-  adminSessionCookieName,
   wantsHtmlDocument,
-  ADMIN_LANE_FORWARDED_HEADERS,
 } from './preview-proxy.util.js';
 
 /**
@@ -128,24 +124,13 @@ export function createPreviewHealer(deps: PreviewHealerDeps): PreviewHealer {
  * one keep-alive path, and one partitioned-cookie rule.
  */
 type Resolved =
-  | { projectId: string; target: PreviewTarget; kind: 'expo' | 'web' | 'backend' | 'admin' }
+  | { projectId: string; target: PreviewTarget; kind: 'expo' | 'web' | 'backend' }
   | { error: 'no_host' | 'not_preview' | 'not_registered' | 'unsafe' };
 
 /** Host-label prefix of the DUAL mobile (Expo web) preview lane. */
 const MOBILE_LANE_PREFIX = 'mobile-';
 /** Host-label prefix of the OPEN companion-backend lane. */
 const BACKEND_LANE_PREFIX = 'api-';
-/** Host-label prefix of the per-project ADMIN PANEL lane. */
-const ADMIN_LANE_PREFIX = 'admin-';
-/**
- * The legacy SHARED admin host (`admin-panel.<suffix>`) predates this lane and is
- * still served directly by its own nginx server block on :3200. It matches
- * `admin-` too, so without this reservation the proxy would claim it and route it
- * as a project whose id is literally "panel". Exact server_names beat nginx's
- * wildcard regex, so in practice the shared host never reaches us — this is the
- * belt to that braces, and it keeps "panel" from ever being a project label.
- */
-const RESERVED_ADMIN_LABELS = new Set(['panel']);
 
 export class PreviewProxyServer {
   private server: http.Server | null = null;
@@ -176,42 +161,6 @@ export class PreviewProxyServer {
     const label = extractProjectIdFromHost(hostHeader, this.config.preview.hostSuffix);
     if (!label) return { error: 'not_preview' };
 
-    // 0a. ADMIN PANEL LANE — host `admin-<projectId>` gives each project's hosted
-    // admin panel its OWN stable, bookmarkable address instead of only being
-    // reachable through a one-shot handoff link on the shared `admin-panel` host.
-    //
-    // `admin-` + the UUID is still a single DNS label, so it matches the SAME
-    // wildcard cert and nginx server_name as every other preview lane — no new
-    // DNS record, no new certificate, no nginx change.
-    //
-    // Unlike every other lane the upstream is NOT a per-project container: it is
-    // the single shared admin runtime on loopback :3200. The per-project part is
-    // the PATH — the proxy maps this host's root onto the runtime's `/p/<id>`
-    // subtree (see adminLaneUpstreamPath) — and the authorization, which the
-    // runtime and core-services enforce per project on every request.
-    //
-    // THE SUBDOMAIN IS ADDRESSING, NOT AUTHORITY. This branch performs no auth;
-    // see `adminReentryRedirect` for what happens to a bookmark that arrives
-    // without a session.
-    if (label.startsWith(ADMIN_LANE_PREFIX)) {
-      const projectId = label.slice(ADMIN_LANE_PREFIX.length);
-      if (!projectId || RESERVED_ADMIN_LABELS.has(projectId)) return { error: 'not_preview' };
-      // Flag off = the panel does not exist in this environment. 503 rather than
-      // proxying to a port that is not listening.
-      if (!this.config.adminPanel.enabled) return { error: 'not_registered' };
-      const port = this.config.adminPanel.runtimePort;
-      if (!port) return { error: 'not_registered' };
-      const target: PreviewTarget = {
-        projectId,
-        upstreamHost: '127.0.0.1',
-        metroPort: port,
-        webPort: port,
-        strategy: 'web',
-        status: 'ready',
-        updatedAt: Date.now(),
-      };
-      return { projectId, target, kind: 'admin' };
-    }
 
     // 0. OPEN BACKEND LANE — host `api-<projectId>` routes to the container's
     // companion mobile backend (container :5000). `api-` + the UUID is still a
@@ -368,49 +317,6 @@ export class PreviewProxyServer {
     return `${previewCookieName(projectId)}=${token}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=None; Partitioned`;
   }
 
-  /**
-   * AUTH RE-ENTRY for the per-project admin host.
-   *
-   * The shared-host flow is: dashboard mints a single-use 60s RS256 handoff →
-   * `?token=` → the runtime burns it for an 8h scoped session cookie. A BOOKMARK
-   * arrives with none of that, and the session cookie is host-only (the runtime
-   * sets no Domain), so a session on `admin-panel.<suffix>` does not carry to
-   * `admin-<id>.<suffix>`. Something has to re-grant.
-   *
-   * We deliberately do NOT invent a second grant. The handoff stays the only way
-   * to get a session; this method just closes the loop by sending the visitor
-   * back to the dashboard, which already knows how to mint one:
-   *
-   *   bookmark → (no cookie, no token) → 302 to <app>/projects/<id>?admin=1
-   *            → dashboard (user's normal login) auto-mints a handoff
-   *            → 302 back to https://admin-<id>.<suffix>/?token=…
-   *            → runtime exchanges + burns it, sets md_admin_<id>, strips ?token
-   *            → clean bookmarkable URL, session good for 8h
-   *
-   * Consequences accepted:
-   *  - A logged-out user gets the dashboard login first — correct, and the only
-   *    place credentials are ever handled.
-   *  - The bounce is a plain redirect carrying no secret, so it is safe to log.
-   *  - Cookie presence is NOT proof of validity; the runtime re-verifies the
-   *    token's audience + `scope: project:<id>` on every render, and
-   *    core-services re-checks ownership and plan on every API call. A forged or
-   *    expired cookie therefore reaches a 401, never data.
-   *
-   * Returns null (→ proxy the request through) when a token or cookie is
-   * present, when the request is not a top-level navigation (assets and XHR must
-   * receive the runtime's own 401/404 so the panel's error handling works), or
-   * when no dashboard URL is configured — then the runtime's own
-   * `/unauthorized` page is the terminus, exactly as on the shared host.
-   */
-  private adminReentryRedirect(req: IncomingMessage, projectId: string): string | null {
-    if ((req.method ?? 'GET').toUpperCase() !== 'GET') return null;
-    if (readQueryParam(req.url, 'token')) return null;
-    if (readCookieValue(req.headers['cookie'], adminSessionCookieName(projectId))) return null;
-    if (!wantsHtmlDocument(req.headers)) return null;
-    const base = (this.config.adminPanel.frontendUrl || '').trim().replace(/\/+$/, '');
-    if (!base) return null;
-    return `${base}/projects/${encodeURIComponent(projectId)}?admin=1`;
-  }
 
   private async onRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     // Liveness probe for the proxy port itself (LB / docker healthcheck).
@@ -430,30 +336,6 @@ export class PreviewProxyServer {
 
     const { projectId, target, kind } = resolved;
 
-    // ADMIN LANE: its own auth model (handoff → scoped session cookie, enforced by
-    // the runtime), its own path mapping, and NO container keep-alive — editing
-    // admin content touches Postgres, not the project's sandbox, so this traffic
-    // must not hold a container open or reset the inactivity reaper's clock.
-    if (kind === 'admin') {
-      const bounce = this.adminReentryRedirect(req, projectId);
-      if (bounce) {
-        res.writeHead(302, { location: bounce, 'cache-control': 'no-store' });
-        res.end();
-        return;
-      }
-      proxyHttp(req, res, {
-        upstreamHost: target.upstreamHost,
-        upstreamPort: target.webPort ?? target.metroPort,
-        log: this.log,
-        upstreamPath: adminLaneUpstreamPath(req.url, projectId),
-        rewriteLocation: (loc) => adminLaneRewriteLocation(loc, projectId),
-        // The runtime's session lives in a cookie and its middleware 307s every
-        // cookie-less request to /unauthorized. Without this the panel is a loop:
-        // the handoff mints a session the browser holds and the proxy discards.
-        extraForwardedHeaders: ADMIN_LANE_FORWARDED_HEADERS,
-      });
-      return;
-    }
 
     if (kind === 'web' && !this.isWebPreviewAuthorized(req, projectId)) {
       res.writeHead(401, { 'content-type': 'application/json' });
@@ -491,18 +373,6 @@ export class PreviewProxyServer {
       return;
     }
     const { projectId, target, kind } = resolved;
-    // Admin lane: Next's dev HMR socket. Same path mapping as the HTTP side; no
-    // registry/activity touch, for the same reason as onRequest.
-    if (kind === 'admin') {
-      proxyWebSocket(req, socket, head, {
-        upstreamHost: target.upstreamHost,
-        upstreamPort: target.webPort ?? target.metroPort,
-        log: this.log,
-        upstreamPath: adminLaneUpstreamPath(req.url, projectId),
-        extraForwardedHeaders: ADMIN_LANE_FORWARDED_HEADERS,
-      });
-      return;
-    }
     if (kind === 'web' && !this.isWebPreviewAuthorized(req, projectId)) {
       socket.destroy();
       return;

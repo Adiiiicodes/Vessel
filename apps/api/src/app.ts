@@ -38,7 +38,6 @@ import { registerFigmaRoutes } from './services/figma/routes/index.js';
 import { registerProjectRoutes } from './services/project/routes/index.js';
 import { registerApkBuildRoutes } from './services/apk/routes/index.js';
 import { registerDbViewerRoutes } from './services/dbviewer/routes/index.js';
-import { registerAdminPanelRoutes } from './services/admin-panel/routes/index.js';
 import { registerStatusRoutes } from './services/status/routes/index.js';
 
 // Sandbox services
@@ -262,9 +261,6 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(registerApkBuildRoutes);
   // Live Database tab — owner-scoped read/edit of each app's own Neon branch.
   await app.register(registerDbViewerRoutes);
-  // Hosted admin panel for the user's generated app. Self-guards: with
-  // ADMIN_PANEL_ENABLED off it registers nothing at all, so every path 404s.
-  await app.register(registerAdminPanelRoutes);
   // Public status page — poller writes snapshots to Redis; routes read from it.
   await app.register(registerStatusRoutes);
   // Lab routes — test-mode only; the plugin self-guards with 404 in production.

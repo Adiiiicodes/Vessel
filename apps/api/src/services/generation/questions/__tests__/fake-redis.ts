@@ -3,7 +3,7 @@
 // ZRANGEBYSCORE/ZREM), and a list for the per-project asked history (LPUSH/
 // LTRIM/LRANGE/EXPIRE). Not a general ioredis mock — just enough to prove the
 // idempotency/TTL semantics for real, the way the rest of this codebase
-// hand-mocks Redis per test (see admin-panel/routes/__tests__ for the pattern).
+// hand-mocks Redis per test.
 //
 // The list commands matter more than they look: QuestionsStore swallows their
 // errors by design (a lost history must never fail a run), so a fake WITHOUT

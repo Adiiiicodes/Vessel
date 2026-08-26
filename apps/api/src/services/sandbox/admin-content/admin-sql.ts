@@ -12,7 +12,7 @@
 // drive a fake that reproduces real transaction semantics.
 
 import pg from 'pg';
-import { parsePostgresDsn } from '../sandbox/schema-apply.js';
+import { parsePostgresDsn } from '../schema-apply.js';
 import { BEGIN, COMMIT, ROLLBACK } from './admin-content.sql.js';
 
 const { Client } = pg;

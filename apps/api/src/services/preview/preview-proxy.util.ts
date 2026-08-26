@@ -42,30 +42,6 @@ const BASE_FORWARDED_HEADERS = new Set([
 // …). The proxy MUST pass these through or the phone can't load the bundle.
 const FORWARDED_HEADER_PREFIXES = ['expo-', 'eas-', 'x-expo-'];
 
-/**
- * Extra request headers forwarded ONLY on the ADMIN lane, whose upstream is our
- * own admin runtime on loopback — never a user's generated app.
- *
- * `cookie` is the one that matters. The runtime's session is an HttpOnly cookie
- * (`md_admin_<projectId>`) and its middleware bounces every request arriving
- * without it to `/unauthorized?reason=session`. `cookie` is deliberately absent
- * from the general allowlist above — a sandbox running untrusted generated code
- * must never receive the browser's `.microdolphin.com` cookies — so before this
- * set existed the per-project host could SET a session and then never send it
- * back: the panel minted a cookie on `/?token=…`, redirected to `/`, and bounced
- * to `/unauthorized?reason=session` forever. The shared `admin-panel.<suffix>`
- * host was unaffected because nginx proxies it straight to :3200, skipping here.
- *
- * The `x-forwarded-*` trio mirrors exactly what nginx already sends that shared
- * host, so the runtime sees the same scheme on both and marks the session cookie
- * `Secure` on the per-project host too.
- */
-export const ADMIN_LANE_FORWARDED_HEADERS: ReadonlySet<string> = new Set([
-  'cookie',
-  'x-forwarded-proto',
-  'x-forwarded-for',
-  'x-real-ip',
-]);
 
 /** Response headers we strip so the web preview can be framed in our app iframe. */
 const STRIPPED_RESPONSE_HEADERS = ['x-frame-options', 'content-security-policy'];
@@ -208,18 +184,6 @@ const ADMIN_ROOT_PATHS = [
   '/__nextjs',
 ];
 
-/**
- * Name of the admin runtime's per-project session cookie.
- *
- * MUST mirror `admin-runtime/src/lib/auth/session.ts` (`sessionCookieName`). The
- * proxy only ever READS it — to decide whether an arriving request already has a
- * session or needs to be bounced through the handoff mint. It never mints, never
- * validates and never sets it; the runtime and core-services remain the only
- * authorities. Drift here costs a redundant bounce, never an auth bypass.
- */
-export function adminSessionCookieName(projectId: string): string {
-  return `md_admin_${projectId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-}
 
 /** `/p/<projectId>`, percent-encoded exactly as the runtime's routes expect. */
 function adminProjectPrefix(projectId: string): string {
@@ -233,51 +197,7 @@ function splitPath(raw: string | undefined): { pathname: string; suffix: string 
   return { pathname: url.slice(0, cut), suffix: url.slice(cut) };
 }
 
-/**
- * Map a request URL arriving on `admin-<projectId>` onto the runtime's real path.
- *
- * IDEMPOTENT: a URL that already carries the `/p/<id>` prefix is returned
- * unchanged. That matters because the runtime issues same-host redirects
- * containing the prefix (it strips `?token=` with a 307), and a browser that
- * follows one before the Location rewrite lands must not get `/p/<id>/p/<id>`.
- */
-export function adminLaneUpstreamPath(rawUrl: string | undefined, projectId: string): string {
-  const { pathname, suffix } = splitPath(rawUrl);
-  const prefix = adminProjectPrefix(projectId);
-  if (pathname === prefix || pathname.startsWith(`${prefix}/`)) return `${pathname}${suffix}`;
-  if (ADMIN_ROOT_PATHS.some((p) => pathname === p || pathname.startsWith(p))) {
-    return `${pathname}${suffix}`;
-  }
-  const rest = pathname === '/' ? '' : pathname;
-  return `${prefix}${rest}${suffix}`;
-}
 
-/**
- * Inverse of {@link adminLaneUpstreamPath} for a `Location:` response header, so
- * the runtime's internal `/p/<id>/…` redirects surface as the clean per-project
- * URL the user bookmarked. Absolute URLs pointing at another host are left alone.
- */
-export function adminLaneRewriteLocation(location: string, projectId: string): string {
-  const prefix = adminProjectPrefix(projectId);
-  const absolute = /^[a-z][a-z0-9+.-]*:\/\//i.test(location);
-  let origin = '';
-  let rest = location;
-  if (absolute) {
-    // Split scheme://authority from the path without resolving against a base —
-    // the authority is the public admin host and must be preserved verbatim.
-    const schemeEnd = location.indexOf('://') + 3;
-    const pathStart = location.indexOf('/', schemeEnd);
-    if (pathStart < 0) return location; // origin-only redirect, nothing to strip
-    origin = location.slice(0, pathStart);
-    rest = location.slice(pathStart);
-  } else if (!location.startsWith('/')) {
-    return location; // relative-to-current-directory; the prefix isn't present
-  }
-  const { pathname, suffix } = splitPath(rest);
-  if (pathname === prefix) return `${origin}/${suffix}`;
-  if (pathname.startsWith(`${prefix}/`)) return `${origin}${pathname.slice(prefix.length)}${suffix}`;
-  return location;
-}
 
 /**
  * SSRF guard: a registered upstream host must be loopback or RFC-1918 private.

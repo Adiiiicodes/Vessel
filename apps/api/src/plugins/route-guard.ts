@@ -100,12 +100,6 @@ const SELF_AUTH_PREFIXES: readonly string[] = [
  * cannot reach one by crafting a path.
  */
 const SELF_AUTH_PATTERNS: readonly RegExp[] = [
-  // Admin panel — the hosted runtime authenticates with a SCOPED admin token
-  // (aud 'admin', bound to one project), which the platform `authenticate`
-  // deliberately rejects (it is not an access token). The routes run their own
-  // identity check, which accepts either that token or a platform access token,
-  // then the same ownership + plan gate every other project route uses.
-  /^\/projects\/:[A-Za-z0-9_]+\/admin(\/|$)/,
 ];
 
 function isAllowListed(routeUrl: string): boolean {

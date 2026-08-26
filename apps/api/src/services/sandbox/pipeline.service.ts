@@ -115,7 +115,7 @@ import {
   createAdminContentDb,
   provisionAdminContent,
   type AdminContentDb,
-} from '../admin-panel/admin-content-provision.js';
+} from './admin-content/admin-content-provision.js';
 import { auditResumeSessionId, contextTokensFromCalls } from './audit-session.js';
 import {
   decideRefineSessionReuse,
