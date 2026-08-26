@@ -1498,7 +1498,7 @@ export class BillingRepository {
   /**
    * B7: schedule a billing event for retry at `notBefore`. Replaces the in-line
    * sleep loop in BillingEventsConsumer, so a poisoned message no longer blocks
-   * its Kafka partition for 6+ minutes.
+   * a slow upstream for 6+ minutes.
    */
   async insertRetryRow(params: {
     provider: PaymentGateway;

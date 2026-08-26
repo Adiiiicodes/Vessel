@@ -15,7 +15,6 @@
 
 import type { FastifyBaseLogger } from 'fastify';
 import type { Pool } from 'pg';
-import type { CodeGeneratedEvent, LlmCall } from '@vessel/shared';
 import {
   LlmUsageRepository,
   type LlmCallRow,
@@ -171,59 +170,7 @@ export class LlmUsageService {
     this.repo = new LlmUsageRepository(db);
   }
 
-  /**
-   * Persist the per-call LLM ledger carried on a code.generated event. Idempotent
-   * (replays are dropped on the (generation_id, call_index) unique index) and
-   * best-effort (never throws to the caller).
-   */
-  async persistFromEvent(event: CodeGeneratedEvent): Promise<void> {
-    const usage = event.llmUsage;
-    const calls = usage?.calls;
-    if (!usage || !calls || calls.length === 0) return;
 
-    const rows: LlmCallRow[] = calls.map((c: LlmCall, i: number) => ({
-      generation_id: String(event.generationId),
-      project_id: c.project_id ?? (event.projectId ? String(event.projectId) : null),
-      user_id: event.userId ? String(event.userId) : null,
-      is_refinement: Boolean(event.isRefinement),
-      call_index: i,
-      agent: c.agent ?? null,
-      provider: c.provider ?? null,
-      model: c.model ?? 'unknown',
-      input_tokens: c.input_tokens ?? 0,
-      cached_input_tokens: c.cached_input_tokens ?? 0,
-      cache_creation_tokens: c.cache_creation_tokens ?? 0,
-      prompt_tokens: c.prompt_tokens ?? 0,
-      completion_tokens: c.completion_tokens ?? 0,
-      total_tokens: c.total_tokens ?? 0,
-      cost_usd: normalizeCost(c.cost_usd),
-      latency_ms: c.latency_ms ?? null,
-      finish_reason: c.finish_reason ?? null,
-      is_fallback: Boolean(c.is_fallback),
-      call_ts: c.ts ?? null,
-    }));
-
-    try {
-      const inserted = await this.repo.insertCallEvents(rows);
-      this.log.info(
-        {
-          generationId: event.generationId,
-          projectId: event.projectId,
-          received: rows.length,
-          inserted,
-          truncated: Boolean(usage.callsTruncated),
-          ledgerKey: usage.ledgerKey ?? null,
-        },
-        'llm_usage_persisted',
-      );
-    } catch (err) {
-      // Swallow — usage analytics must never break the generation/billing path.
-      this.log.error(
-        { err, generationId: event.generationId },
-        'llm_usage_persist_failed',
-      );
-    }
-  }
 
   getGenerationLedger(
     generationId: string,

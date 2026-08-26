@@ -35,9 +35,6 @@ export {
   type ApiResponse,
   type TokenPair,
   type JwtPayload,
-  type CodeGeneratedEvent,
-  type TokensUsedEvent,
-  type LlmCall,
 } from './types/index.js';
 
 // Schemas

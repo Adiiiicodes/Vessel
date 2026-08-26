@@ -12,10 +12,6 @@ Dax/
 sandbox-base/
 src/services/github/__tests__/
 src/services/figma/__tests__/
-# Parked/orphaned Kafka plugin — @ts-nocheck'd, not registered in app.ts, kafkajs
-# isn't a dependency (see the banner in the file). Excluded from lint the same way
-# it's already excluded from the real build; remove when the Kafka work resumes.
-src/plugins/kafka.ts
 vitest.config.ts
 test_fetch.js
 test_huge_prompt.js

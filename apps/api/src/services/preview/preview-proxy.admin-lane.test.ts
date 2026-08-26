@@ -23,6 +23,7 @@ import {
   buildPreviewProxyHeaders,
   ADMIN_LANE_FORWARDED_HEADERS,
 } from './preview-proxy.util.js';
+import { freePort } from './test-ports.js';
 
 const SUFFIX = '.testing.preview.microdolphin.com';
 const ID = '550e8400-e29b-41d4-a716-446655440000';
@@ -30,15 +31,6 @@ const HOST = `admin-${ID}${SUFFIX}`;
 const COOKIE = `md_admin_${ID}=a-live-session-token`;
 const APP = 'https://app.microdolphin.com';
 
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createServer();
-    s.listen(0, '127.0.0.1', () => {
-      const p = (s.address() as AddressInfo).port;
-      s.close(() => resolve(p));
-    });
-  });
-}
 
 // Raw http.request: we must set Host explicitly (undici's fetch overwrites it
 // with the connection host, defeating host-based routing) and we must NOT follow

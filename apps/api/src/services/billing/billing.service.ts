@@ -2134,7 +2134,7 @@ export class BillingService {
   // ─── Webhook Event Processing ──────────────────────────────────────────────
 
   /**
-   * Process a verified billing event (called by Kafka consumer or direct DB fallback).
+   * Process a verified billing event (called from the webhook route).
    * Idempotent — safe to call multiple times for same event.
    */
   async processBillingEvent(params: {

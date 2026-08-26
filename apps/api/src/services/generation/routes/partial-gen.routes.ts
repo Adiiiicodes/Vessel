@@ -486,7 +486,7 @@ export async function partialGenRoutes(fastify: FastifyInstance): Promise<void> 
             // 2. Flip the session to cancelled (no-op if already terminal).
             const moved = await svc.markCancelled(session.id, userId);
 
-            // 3. Mark container state cancelled (so a late Kafka finalizer skips) and
+            // 3. Mark container state cancelled and
             //    tear the project container down. We DELETE rather than stop: an
             //    analyze container mid-clone is recorded as 'provisioning' (not
             //    'running'), and stopProjectContainer only acts on 'running' rows —

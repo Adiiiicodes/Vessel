@@ -1223,7 +1223,7 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
     },
     async (request: FastifyRequest<{ Body: StreamBody }>, reply: FastifyReply) => {
       // Assign project_id and generation_id here so core-services owns them.
-      // Anton receives these IDs and uses them for the SSH session and Kafka event.
+      // These IDs correlate the run across the event store and the usage ledger.
       const generationId = (request.body as { generation_id?: string }).generation_id ?? randomUUID();
       const userId = request.userId!;
 

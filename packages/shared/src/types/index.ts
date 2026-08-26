@@ -25,8 +25,3 @@ export {
   type JwtPayload,
 } from './common.types.js';
 
-export {
-  type CodeGeneratedEvent,
-  type TokensUsedEvent,
-  type LlmCall,
-} from './events.types.js';

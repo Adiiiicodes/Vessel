@@ -11,19 +11,11 @@ import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { PreviewProxyServer, type WebPreviewLookup } from './preview-proxy.server.js';
 import type { PreviewRegistry } from './preview.registry.js';
 import type { AppConfig } from '../../config/index.js';
+import { freePort } from './test-ports.js';
 
 const SUFFIX = '.testing.preview.microdolphin.com';
 const ID = '550e8400-e29b-41d4-a716-446655440000';
 
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createServer();
-    s.listen(0, '127.0.0.1', () => {
-      const p = (s.address() as AddressInfo).port;
-      s.close(() => resolve(p));
-    });
-  });
-}
 
 // Raw http.request so we can set the Host header explicitly (undici fetch
 // overrides it with the connection host, which would defeat host-based routing).

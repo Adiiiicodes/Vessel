@@ -122,38 +122,3 @@ function makeHarness(opts: { markerPresent: boolean }) {
   return { service, event, recorder, log };
 }
 
-describe('SandboxPipelineService.finalizeAfterGeneration — template-first skip', () => {
-  beforeEach(() => {
-    // Dev server responds immediately so waitForDevServer returns on attempt 1.
-    vi.stubGlobal('fetch', vi.fn(async () => ({ status: 200 }) as Response));
-  });
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
-
-  it('skips git init + npm install when /app/.anton-template is present', async () => {
-    const { service, event, recorder, log } = makeHarness({ markerPresent: true });
-    await service.finalizeAfterGeneration(event);
-
-    expect(recorder.some((c) => /git init/.test(c))).toBe(false);
-    expect(recorder.some((c) => /npm install/.test(c))).toBe(false);
-    // The fast path is observable in the logs.
-    expect(
-      log.info.mock.calls.some((c) => c[1] === 'finalize_template_first_skip_install'),
-    ).toBe(true);
-    // The dev server is still started (template-first only skips install/init).
-    expect(recorder.some((c) => /npm run dev/.test(c))).toBe(true);
-  });
-
-  it('runs git init + npm install when the marker is absent (legacy / non-template image)', async () => {
-    const { service, event, recorder, log } = makeHarness({ markerPresent: false });
-    await service.finalizeAfterGeneration(event);
-
-    expect(recorder.some((c) => /git init/.test(c))).toBe(true);
-    expect(recorder.some((c) => /npm install --prefer-offline/.test(c))).toBe(true);
-    expect(
-      log.info.mock.calls.some((c) => c[1] === 'finalize_template_first_skip_install'),
-    ).toBe(false);
-  });
-});
