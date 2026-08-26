@@ -141,13 +141,6 @@ const integrationChecks: CheckDef[] = [
     run: async () => reach('https://github.com', 'GitHub App'),
   },
   {
-    key: 'deployments',
-    label: 'Deployments',
-    group: 'integrations',
-    critical: false,
-    run: async () => reach('https://vercel.com', 'Vercel'),
-  },
-  {
     key: 'design_import',
     label: 'Design Import',
     group: 'integrations',
