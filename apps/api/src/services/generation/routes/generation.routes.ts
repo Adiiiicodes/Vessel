@@ -28,7 +28,7 @@ import { CostBuffer } from '../../project/utils/cost-buffer.util.js';
 import { OnStreamEnd } from '../../project/onStreamEnd.js';
 import { TitleGenerator } from '../../project/utils/title-generator.util.js';
 import type { TerminationReason, StreamEvent } from '../../project/types/project.types.js';
-import type { Engine } from '../../sandbox/pipeline-launcher.js';
+import type { Engine } from '../../sandbox/pipeline.service.js';
 import { parseFigmaUrl } from '../../figma/utils/figma-client.util.js';
 import { FigmaRepository } from '../../figma/figma.repository.js';
 import { GenerationReplayBuffer } from '../utils/generation-replay-buffer.util.js';

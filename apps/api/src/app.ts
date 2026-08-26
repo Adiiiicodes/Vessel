@@ -50,7 +50,6 @@ import { StorageService } from './services/sandbox/storage.service.js';
 import { ContainerService, WarmContainerPool } from './services/sandbox/container.service.js';
 import { FilesService } from './services/sandbox/files.service.js';
 import { SandboxPipelineService } from './services/sandbox/pipeline.service.js';
-import { AntonClientFactory } from './services/sandbox/anton.client.js';
 import { ResumeService } from './services/sandbox/resume.service.js';
 import { ReadinessService } from './services/sandbox/readiness.service.js';
 import { FigmaService } from './services/figma/figma.service.js';
@@ -163,10 +162,6 @@ export async function buildApp(): Promise<FastifyInstance> {
   // B9 — auth mode (shared-secret header vs mTLS) is selected inside the
   // factory via buildAntonDispatcher; we pass the whole docker config so it
   // can read both INTERNAL_SHARED_SECRET and INTERNAL_MTLS_* on demand.
-  const antonClientFactory = new AntonClientFactory({
-    authConfig: config.docker,
-    log: app.log,
-  });
   // Constructed BEFORE ResumeService: resume re-registers the preview target
   // (P3), so the registry has to exist by the time the service is built.
   const previewRegistry = new PreviewRegistry(app.redis, config.preview.targetTtlS);
@@ -174,7 +169,6 @@ export async function buildApp(): Promise<FastifyInstance> {
     db: app.db,
     containerService,
     warmPool,
-    antonClientFactory,
     pipeline: sandboxPipeline,
     // P3 — Resume re-registers the preview target so a recycled/expired entry
     // stops leaving a healthy preview answering 503 not_registered.
@@ -187,7 +181,6 @@ export async function buildApp(): Promise<FastifyInstance> {
   const readinessService = new ReadinessService({
     redis: app.redis,
     containerService,
-    antonClientFactory,
     log: app.log,
   });
 
@@ -240,7 +233,6 @@ export async function buildApp(): Promise<FastifyInstance> {
   app.decorate('filesService', filesService);
   app.decorate('warmPool', warmPool);
   app.decorate('sandboxPipeline', sandboxPipeline);
-  app.decorate('antonClientFactory', antonClientFactory);
   app.decorate('resumeService', resumeService);
   app.decorate('readinessService', readinessService);
   app.decorate('previewRegistry', previewRegistry);
@@ -249,7 +241,6 @@ export async function buildApp(): Promise<FastifyInstance> {
   app.decorate('attachmentService', attachmentService);
 
   app.addHook('onClose', async () => {
-    await antonClientFactory.closeAll();
     await previewProxyServer.stop();
   });
 

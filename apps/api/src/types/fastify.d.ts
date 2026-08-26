@@ -12,7 +12,6 @@ import type { ContainerService, WarmContainerPool } from '../services/sandbox/co
 import type { StorageService } from '../services/sandbox/storage.service.js';
 import type { FilesService } from '../services/sandbox/files.service.js';
 import type { SandboxPipelineService } from '../services/sandbox/pipeline.service.js';
-import type { AntonClientFactory } from '../services/sandbox/anton.client.js';
 import type { ResumeService } from '../services/sandbox/resume.service.js';
 import type { ReadinessService } from '../services/sandbox/readiness.service.js';
 import type { PreviewRegistry } from '../services/preview/preview.registry.js';
@@ -47,8 +46,6 @@ declare module 'fastify' {
     storageService: StorageService;
     /** Sandbox pipeline orchestrator */
     sandboxPipeline: SandboxPipelineService;
-    /** Per-container Anton HTTP client factory (B3) */
-    antonClientFactory: AntonClientFactory;
     /** Advisory-locked resume state machine (B4) */
     resumeService: ResumeService;
     /** Anton /health poll + Redis-cached snapshot (B5) */

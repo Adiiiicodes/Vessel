@@ -25,7 +25,7 @@ import {
   type MotionLevel,
 } from './pipeline.service.js';
 import { tagEventEngine } from '../generation/routes/generation.routes.js';
-import type { Engine } from './pipeline-launcher.js';
+import type { Engine } from './pipeline.service.js';
 
 const { runAstraSpy } = vi.hoisted(() => ({ runAstraSpy: vi.fn() }));
 

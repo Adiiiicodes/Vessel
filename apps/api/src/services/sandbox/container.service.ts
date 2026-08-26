@@ -18,7 +18,6 @@ import {
   resolveSandboxContainer,
   MOBILE_DEV_SERVER_PORT,
 } from './container-launcher.js';
-import { AntonLauncher } from './anton-launcher.js';
 import { DiagnosticBuffer } from './diagnostic-buffer.js';
 import { VolumeService } from './volume.service.js';
 import { dehydrationFailuresTotal } from '../project/metrics.js';
@@ -29,7 +28,6 @@ export class ContainerService {
   private readonly containerTtlSeconds: number;
   readonly portAllocator: PortAllocator;
   readonly containerLauncher: ContainerLauncher;
-  readonly antonLauncher: AntonLauncher;
   readonly diagnostics: DiagnosticBuffer;
   // Per-project workspace volume helper. Built from the same docker + log this
   // service already holds (VolumeService needs nothing else), so no constructor
@@ -59,7 +57,6 @@ export class ContainerService {
     // B2 — security-hardened launcher + Anton boot helper + ring buffer.
     this.containerLauncher = new ContainerLauncher(docker, config, log);
     this.diagnostics = new DiagnosticBuffer();
-    this.antonLauncher = new AntonLauncher(docker, this.diagnostics, log);
     this.volumes = new VolumeService(docker, log);
   }
 
@@ -330,7 +327,7 @@ export class ContainerService {
         `INSERT INTO project_containers
            (project_id, container_id, preview_port, backend_port, host, username,
             status, user_id, last_started_at, last_active_at)
-         VALUES ($1, $2, $3, $4, $5, 'anton', 'running', $6, NOW(), NOW())
+         VALUES ($1, $2, $3, $4, $5, 'agent', 'running', $6, NOW(), NOW())
          ON CONFLICT (project_id) DO UPDATE SET
            container_id   = EXCLUDED.container_id,
            preview_port   = EXCLUDED.preview_port,
@@ -387,7 +384,7 @@ export class ContainerService {
         `INSERT INTO project_containers
            (project_id, container_id, preview_port, backend_port, host, username,
             status, user_id, last_started_at, last_active_at)
-         VALUES ($1, $2, $3, $4, $5, 'anton', 'provisioning', $6, NOW(), NOW())
+         VALUES ($1, $2, $3, $4, $5, 'agent', 'provisioning', $6, NOW(), NOW())
          ON CONFLICT (project_id) DO UPDATE SET
            container_id   = EXCLUDED.container_id,
            preview_port   = EXCLUDED.preview_port,
@@ -420,13 +417,13 @@ export class ContainerService {
   //
   // The new provisioning flow:
   //   1. UPSERT row into `project_containers` with status='provisioning'.
-  //   2. AntonLauncher.bindProject -- write /etc/microdolphin/project.json.
-  //   3. AntonLauncher.startAnton -- detached exec of /anton/bin/run.sh.
+  //   (The retired engine bind/boot steps were removed in T009: the agent is
+  //   started by the image entrypoint, not by the host.)
   //   4. Status flip to 'running' happens in the caller (B5's
   //      ReadinessService waits for Anton /health; then UPDATE row).
   //
   // No SSH credentials returned. Caller (workflow Activity in B10) uses
-  // the returned bridgeIp to construct an AntonClient.
+  // the returned bridgeIp to reach the agent.
 
   async provisionContainer(args: {
     projectId: string;
@@ -465,23 +462,16 @@ export class ContainerService {
         entry.previewPort,
         entry.backendPort,
         entry.host,
-        'anton',
+        'agent',
         userId,
       ] as unknown[],
     );
 
     // 2. Bind the project — writes /etc/microdolphin/project.json. Hard
     //    failure if exec exits non-zero.
-    await this.antonLauncher.bindProject({
-      containerId: entry.containerId,
-      projectId,
-      userId,
-      generationId,
-    });
 
     // 3. Spawn the Anton process (detached). Best-effort log capture into
     //    DiagnosticBuffer happens inside.
-    await this.antonLauncher.startAnton(entry.containerId);
 
     this.log?.info(
       {
@@ -503,7 +493,7 @@ export class ContainerService {
 
   /**
    * Resolve a running project container's docker-network IP address. Used
-   * by AntonClient (B3) to address the Anton HTTP endpoint inside the
+   * to address the agent HTTP endpoint inside the
    * sandbox network. Returns null if the container row is missing or the
    * docker inspect call fails.
    */

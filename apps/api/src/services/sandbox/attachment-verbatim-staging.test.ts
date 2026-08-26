@@ -10,7 +10,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { attachmentAssetTargetDir, buildAstraPrompt } from './pipeline.service.js';
-import type { Engine } from './pipeline-launcher.js';
+import type { Engine } from './pipeline.service.js';
 
 describe('attachmentAssetTargetDir', () => {
   const singleOutputDir = (): string => '/app';

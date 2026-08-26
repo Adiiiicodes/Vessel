@@ -96,12 +96,16 @@ function makeDeps(opts: {
     if (next instanceof Error) throw next;
     return next!;
   });
+  // T009: the engine snapshot-restore fallback was deleted. Production always
+  // wires a workspace-boot service, so the default deps do too; the "no boot
+  // service" case is now a wiring error, asserted separately below.
   const snapshotRestore = vi.fn().mockResolvedValue({ restored: true });
+  const defaultHydrate = vi.fn().mockResolvedValue('http://preview.test/p-1');
   const antonClientFactory = {
     getOrCreate: vi.fn().mockReturnValue({ health, snapshotRestore }),
     release: vi.fn(),
     closeAll: vi.fn(),
-  } as unknown as ReturnType<typeof import('../../../src/services/sandbox/anton.client.js').AntonClientFactory['prototype']> & {
+  } as unknown as {
     getOrCreate: ReturnType<typeof vi.fn>;
   };
 
@@ -165,12 +169,12 @@ function makeDeps(opts: {
       db: opts.db,
       containerService,
       warmPool,
-      antonClientFactory: antonClientFactory as never,
+      pipeline: { hydrateAndBootPreview: defaultHydrate } as never,
       previewRegistry,
       shortHealthTimeoutMs: 50,
       healthTimeoutMs: 500,
     },
-    spies: { health, snapshotRestore, provision, claimContainer, release, getProjectContainerBridgeIp, checkContainerRecoverable, inspectPreviewHostPort, setState, transitionStatus, getContainerEndpoints, isProjectContainerAlive, clearDeadContainerRef, registrySet, registryGet },
+    spies: { health, snapshotRestore, defaultHydrate, provision, claimContainer, release, getProjectContainerBridgeIp, checkContainerRecoverable, inspectPreviewHostPort, setState, transitionStatus, getContainerEndpoints, isProjectContainerAlive, clearDeadContainerRef, registrySet, registryGet },
   };
 }
 
@@ -190,7 +194,7 @@ afterEach(() => {
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 describe('ResumeService.resume — happy path', () => {
-  it('stopped → resuming → running with snapshot restore + status flip', async () => {
+  it('stopped → resuming → running with workspace boot + status flip', async () => {
     const scripted = makeScriptedDb(
       [
         rows([]),                                  // BEGIN
@@ -210,7 +214,7 @@ describe('ResumeService.resume — happy path', () => {
     expect(result.previewPort).toBe(8101);
     expect(spies.claimContainer).toHaveBeenCalledOnce();
     expect(spies.provision).toHaveBeenCalledOnce();
-    expect(spies.snapshotRestore).toHaveBeenCalledOnce();
+    expect(spies.defaultHydrate).toHaveBeenCalledOnce();
     expect(spies.release).not.toHaveBeenCalled();
     // P3 — the relaunched container's preview target is published for the proxy,
     // at the freshly provisioned host port.
@@ -496,7 +500,7 @@ describe('ResumeService.resume — already-running fast path', () => {
 });
 
 describe('ResumeService.resume — rollback on failure', () => {
-  it('flips status to failed and releases the warm container on opencode health timeout', async () => {
+  it('flips status to failed and releases the warm container when the workspace fails to boot', async () => {
     const scripted = makeScriptedDb(
       [
         rows([]),
@@ -510,13 +514,13 @@ describe('ResumeService.resume — rollback on failure', () => {
       ],
     );
     const { deps, spies } = makeDeps({ db: scripted.db });
-    // The /config probe never returns healthy → waitForHealthy exhausts its budget.
-    // NOTE this row has NO pipeline wired, so resume takes the snapshotRestore
-    // fallback — an engine HTTP call, which legitimately still has to wait for the
-    // engine. The volume path (the one production uses) must NOT; see below.
+    // T009: the engine snapshot-restore fallback is gone, so a resume fails when
+    // the workspace itself cannot be brought up. Drive the failure through the
+    // boot service — the path production actually takes.
     globalThis.fetch = vi.fn().mockRejectedValue(new Error('connect refused')) as unknown as typeof fetch;
     const svc = new ResumeService({ ...deps, healthTimeoutMs: 200 });
-    await expect(svc.resume('p-1')).rejects.toMatchObject({ code: 'READINESS_TIMEOUT' });
+    spies.defaultHydrate.mockRejectedValueOnce(new Error('workspace not bootable'));
+    await expect(svc.resume('p-1')).rejects.toThrow('workspace not bootable');
     expect(spies.release).toHaveBeenCalledWith('cid-new');
   });
 });

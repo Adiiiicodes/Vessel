@@ -42,7 +42,7 @@ const ASTRA = {
 };
 
 /**
- * The real constructor builds VolumeService / NeonClient / PipelineLauncher
+ * The real constructor builds VolumeService / NeonClient
  * (heavy, side-effecting); runOneEngineAstra only reads config + log here (no
  * projectsRepo ⇒ no session lookup, no llmUsage ⇒ no ledger write), so assign
  * just those — the same isolation cancel-generation.test.ts uses.

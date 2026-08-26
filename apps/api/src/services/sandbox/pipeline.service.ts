@@ -249,7 +249,8 @@ import {
 import type { Question } from '../generation/questions/questions.types.js';
 import { buildProjectContextPrimer } from './project-context.js';
 import { OpencodeClient } from '../controller/opencode-client.js';
-import { PipelineLauncher, type Engine } from './pipeline-launcher.js';
+/** Lane label carried through the pipeline; renamed from the retired engine names in T016. */
+export type Engine = 'anton' | 'dax';
 import { resolveSandboxContainer, MOBILE_DEV_SERVER_PORT } from './container-launcher.js';
 import {
   checkComposeEnforcement,
@@ -327,7 +328,7 @@ export function isWorkspaceNotBootableError(err: unknown): err is WorkspaceNotBo
   );
 }
 
-import { ANTON_PORT } from './anton.client.js';
+const ANTON_PORT = 8000;
 import { runAstraOverHttp } from '../controller/index.js';
 import type { AstraPlatform, AstraOutcome } from '../controller/index.js';
 import type { AstraCallEvent } from '../controller/types.js';
@@ -3395,7 +3396,6 @@ export function chooseRestructureUser(
 export class SandboxPipelineService {
   private readonly volumes: VolumeService;
   private readonly neon: NeonClient;
-  private readonly pipelineLauncher: PipelineLauncher;
   /**
    * HOST-SIDE database access for schema verification + the DDL fallback apply.
    * It lives here, not in the container, precisely because core-services has
@@ -3452,7 +3452,6 @@ export class SandboxPipelineService {
     const docker = container.getDockerRef();
     this.volumes = new VolumeService(docker, log);
     this.neon = new NeonClient(config.neon.apiKey, config.neon.projectId, config.neon.orgId, log);
-    this.pipelineLauncher = new PipelineLauncher(docker, log);
   }
 
   private cancelRegistryRef?: GenerationCancelRegistry;
@@ -5957,13 +5956,9 @@ export class SandboxPipelineService {
       host: claimed.host,
     });
 
-    // Defence-in-depth: sweep any stray engine process orphaned by a previous
-    // worker that crashed mid-run before its cancellation kill could fire. A
-    // freshly-built warm container has none; this is a cheap, non-throwing guard
-    // that prevents a leftover engine from racing the hydrate below.
-    await this.pipelineLauncher.reapStrayEngineProcesses(containerId).catch((err: unknown) => {
-      this.log.warn({ err, projectId, generationId, containerId }, 'reap_stray_engine_processes_failed');
-    });
+    // (Removed in T009.) This used to pkill by the retired engines' unix users,
+    // which do not exist in the image — so it never killed anything and cost two
+    // container exec round-trips on every claim.
 
     await this.volumes.ensureProjectVolume(projectId);
     // Restore prior code into /app for an iterative/refinement run. hydrate now
@@ -14611,7 +14606,6 @@ export class SandboxPipelineService {
       this.log.warn({ err, projectId, generationId, containerId }, 'cancel_escalation_dehydrate_failed');
     }
     try {
-      await this.pipelineLauncher.reapStrayEngineProcesses(containerId);
       this.log.warn({ projectId, generationId, containerId }, 'cancel_escalation_pkill_done');
     } catch (err) {
       this.log.warn({ err, projectId, generationId, containerId }, 'cancel_escalation_pkill_failed');

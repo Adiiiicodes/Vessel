@@ -30,7 +30,7 @@ import {
   webScaffoldFor,
   promptNeedsDatabase,
 } from './pipeline.service.js';
-import type { Engine } from './pipeline-launcher.js';
+import type { Engine } from './pipeline.service.js';
 
 const BOTH: readonly Engine[] = ['anton', 'dax'];
 const WEB_ONLY: readonly Engine[] = ['anton'];

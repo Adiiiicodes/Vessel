@@ -64,7 +64,7 @@ function validateAnswers(answers: Answer[], defById: Map<string, SlotDefinition>
 import type { FastifyBaseLogger } from 'fastify';
 import type { SandboxPipelineService } from '../sandbox/pipeline.service.js';
 import { partialNeedsCompanionBackend } from '../sandbox/pipeline.service.js';
-import type { Engine } from '../sandbox/pipeline-launcher.js';
+import type { Engine } from '../sandbox/pipeline.service.js';
 import type { GitHubService } from '../github/github.service.js';
 import type { BillingService } from '../billing/billing.service.js';
 import type { ProjectsRepository } from '../project/project.repository.js';

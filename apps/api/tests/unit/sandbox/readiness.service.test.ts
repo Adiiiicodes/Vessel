@@ -27,7 +27,8 @@ function makeDeps(opts: {
   cacheHit?: string | null;
   row?: ProjectContainerRow | null;
   bridgeIp?: string | null;
-  health?: { status: 'ok' | 'degraded'; reason?: string } | Error;
+  /** How the in-container agent's /config probe behaves. */
+  agent?: 'ok' | 'unhealthy' | Error;
 }) {
   const get = vi.fn().mockResolvedValue(opts.cacheHit ?? null);
   const setex = vi.fn().mockResolvedValue('OK');
@@ -42,16 +43,18 @@ function makeDeps(opts: {
   );
   const containerService = { getProjectContainerRow, getProjectContainerBridgeIp } as never;
 
+  // T009: readiness now probes the in-container agent's /config endpoint over
+  // plain fetch. The retired engine's /health path is gone — the agent answers
+  // 403 on it, which is why the previous probe reported "not ready" for every
+  // healthy container.
   const health = vi.fn().mockImplementation(async () => {
-    if (opts.health instanceof Error) throw opts.health;
-    return opts.health ?? { status: 'ok' as const };
+    if (opts.agent instanceof Error) throw opts.agent;
+    return { ok: (opts.agent ?? 'ok') === 'ok' } as Response;
   });
-  const antonClientFactory = {
-    getOrCreate: vi.fn().mockReturnValue({ health }),
-  } as never;
+  vi.stubGlobal('fetch', health);
 
   return {
-    deps: { redis, containerService, antonClientFactory },
+    deps: { redis, containerService },
     spies: { get, setex, health, getProjectContainerRow },
   };
 }
@@ -85,7 +88,7 @@ describe('ReadinessService.checkReady', () => {
   });
 
   it('probes Anton /health and returns ready=true on ok', async () => {
-    const { deps, spies } = makeDeps({ health: { status: 'ok' } });
+    const { deps, spies } = makeDeps({ agent: 'ok' });
     const svc = new ReadinessService(deps);
     const snap = await svc.checkReady('p-1');
     expect(snap.ready).toBe(true);
@@ -95,19 +98,19 @@ describe('ReadinessService.checkReady', () => {
   });
 
   it('returns ready=false with degraded reason on /health = degraded', async () => {
-    const { deps } = makeDeps({ health: { status: 'degraded', reason: 'model_unhealthy' } });
+    const { deps } = makeDeps({ agent: 'unhealthy' });
     const svc = new ReadinessService(deps);
     const snap = await svc.checkReady('p-1');
     expect(snap.ready).toBe(false);
-    expect(snap.reason).toBe('model_unhealthy');
+    expect(snap.reason).toBe('agent_not_serving');
   });
 
   it('returns ready=false on /health throw', async () => {
-    const { deps } = makeDeps({ health: new Error('connect refused') });
+    const { deps } = makeDeps({ agent: new Error('connect refused') });
     const svc = new ReadinessService(deps);
     const snap = await svc.checkReady('p-1');
     expect(snap.ready).toBe(false);
-    expect(snap.reason).toBe('connect refused');
+    expect(snap.reason).toBe('agent_not_serving');
   });
 
   it('returns bridge_ip_unresolved when inspect fails', async () => {
@@ -120,13 +123,13 @@ describe('ReadinessService.checkReady', () => {
 
 describe('ReadinessService.waitForReady', () => {
   it('returns immediately when first probe is ok', async () => {
-    const { deps } = makeDeps({ health: { status: 'ok' } });
+    const { deps } = makeDeps({ agent: 'ok' });
     const svc = new ReadinessService(deps);
     await expect(svc.waitForReady('p-1', { timeoutMs: 1000 })).resolves.toBeUndefined();
   });
 
-  it('throws READINESS_TIMEOUT when /health never returns ok', async () => {
-    const { deps } = makeDeps({ health: { status: 'degraded' } });
+  it('throws READINESS_TIMEOUT when the agent never becomes healthy', async () => {
+    const { deps } = makeDeps({ agent: 'unhealthy' });
     const svc = new ReadinessService(deps);
     await expect(
       svc.waitForReady('p-1', { timeoutMs: 200, initialIntervalMs: 50, maxIntervalMs: 100 }),

@@ -13,9 +13,9 @@ import {
   buildAntonDispatcher,
   validateIncomingInternal,
   HEADER_XFCC,
+  HEADER_INTERNAL_TOKEN,
   type InternalAuthConfig,
 } from '../../../src/utils/internal-http.util.js';
-import { HEADER_INTERNAL_TOKEN } from '../../../src/services/sandbox/anton.types.js';
 
 function sharedSecretConfig(): InternalAuthConfig {
   return {

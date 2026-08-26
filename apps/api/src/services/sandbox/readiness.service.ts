@@ -17,7 +17,6 @@ import type { Redis } from 'ioredis';
 import type { FastifyBaseLogger } from 'fastify';
 import { AppError } from '@vessel/shared';
 import type { ContainerService } from './container.service.js';
-import type { AntonClientFactory } from './anton.client.js';
 import { appHealthPath, type FrameworkHint } from './dev-server.strategy.js';
 
 export interface ReadinessSnapshot {
@@ -37,8 +36,9 @@ export interface PreviewServingReport {
 
 export interface ReadinessDeps {
   redis: Redis;
+  /** Port the in-container agent listens on (defaults to 8000). */
+  agentPort?: number;
   containerService: ContainerService;
-  antonClientFactory: AntonClientFactory;
   log?: FastifyBaseLogger | undefined;
 }
 
@@ -97,12 +97,11 @@ export class ReadinessService {
       resolvedContainerId = row.container_id;
       resolvedBridgeIp = ip;
     }
-    const client = this.deps.antonClientFactory.getOrCreate(resolvedContainerId, resolvedBridgeIp);
+    void resolvedContainerId; // identity is carried by the bridge IP below
 
     while (Date.now() < deadline) {
       try {
-        const result = await client.health();
-        if (result.status === 'ok' || result.status === 'healthy') return;
+        if (await this.probeAgent(resolvedBridgeIp)) return;
       } catch {
         // ignore — retry until deadline
       }
@@ -111,7 +110,7 @@ export class ReadinessService {
       await sleep(Math.min(interval, remaining));
       interval = Math.min(Math.floor(interval * backoff), maxIntervalMs);
     }
-    throw new AppError(`Anton did not become healthy within ${timeoutMs}ms`, {
+    throw new AppError(`agent did not become healthy within ${timeoutMs}ms`, {
       code: 'READINESS_TIMEOUT',
       statusCode: 504,
     });
@@ -153,12 +152,15 @@ export class ReadinessService {
       return snap;
     }
 
-    const client = this.deps.antonClientFactory.getOrCreate(row.container_id, bridgeIp);
+    // Probe the agent's own config endpoint — the same call the warm pool uses to
+    // decide a container is serviceable. The retired engine's /health path is gone;
+    // the agent answers 403 on it, so the previous probe reported "not ready" for
+    // every healthy container.
     try {
-      const result = await client.health();
-      const snap: ReadinessSnapshot = result.status === 'ok' || result.status === 'healthy'
+      const ok = await this.probeAgent(bridgeIp);
+      const snap: ReadinessSnapshot = ok
         ? { ready: true, bridgeIp }
-        : { ready: false, reason: result.reason ?? result.status };
+        : { ready: false, reason: 'agent_not_serving' };
       await this.cacheSnapshot(projectId, snap);
       return snap;
     } catch (err) {
@@ -236,6 +238,24 @@ export class ReadinessService {
       await this.deps.redis.setex(CACHE_KEY(projectId), CACHE_TTL_S, JSON.stringify(snap));
     } catch (err) {
       this.deps.log?.warn({ err, projectId }, 'readiness_cache_write_failed');
+    }
+  }
+  /**
+   * One-shot liveness probe against the in-container agent's config endpoint.
+   * Returns false rather than throwing on a non-2xx so a boot-in-progress
+   * container is "not ready", not "errored".
+   */
+  private async probeAgent(bridgeIp: string, timeoutMs = 3000): Promise<boolean> {
+    const port = this.deps.agentPort ?? 8000;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(`http://${bridgeIp}:${port}/config`, { signal: ctrl.signal });
+      return res.ok;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
     }
   }
 }

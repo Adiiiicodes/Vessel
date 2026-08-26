@@ -13,7 +13,7 @@
 //       client identity onto every request. We verify the header is present
 //       and (optionally) extract the Subject for logging.
 //
-// Both modes route through this helper so callers (AntonClient, future
+// Both modes route through this helper so callers (the agent client, future
 // LLM-gateway client, IC client) don't replicate the toggle logic.
 
 import { readFileSync } from 'node:fs';
@@ -21,7 +21,11 @@ import { timingSafeEqual } from 'node:crypto';
 import { Pool, type Dispatcher } from 'undici';
 import type { FastifyRequest } from 'fastify';
 import { AppError } from '@vessel/shared';
-import { HEADER_INTERNAL_TOKEN } from '../services/sandbox/anton.types.js';
+/**
+ * Header carrying the shared internal secret on host->container calls.
+ * (Previously exported from the retired engine's type module.)
+ */
+export const HEADER_INTERNAL_TOKEN = 'x-internal-token';
 
 // Envoy's standard "X-Forwarded-Client-Cert" header — present when Envoy
 // has validated the upstream client cert and wants downstream services to

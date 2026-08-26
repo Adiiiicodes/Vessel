@@ -24,7 +24,6 @@ import type { Pool } from 'pg';
 import type { FastifyBaseLogger } from 'fastify';
 import { AppError } from '@vessel/shared';
 import type { ContainerService } from './container.service.js';
-import type { AntonClientFactory } from './anton.client.js';
 import type { WarmContainerPool } from './container.service.js';
 import type { SandboxPipelineService } from './pipeline.service.js';
 import type { PoolEntry, ProjectContainerRow } from './sandbox.types.js';
@@ -42,7 +41,6 @@ export interface ResumeDeps {
   db: Pool;
   containerService: ContainerService;
   warmPool: WarmContainerPool;
-  antonClientFactory: AntonClientFactory;
   /**
    * When provided, resume restores /app from the project's md-proj-<id> VOLUME
    * (the same source the generation flow persists) and boots the preview —
@@ -203,16 +201,14 @@ export class ResumeService {
           provisioned.backendPort || undefined,
         );
       } else {
-        // The snapshot fallback IS an engine HTTP call, so this branch — and only
-        // this branch — still has to wait for the engine.
-        if (!(await engineHealthy)) {
-          throw new AppError(`opencode did not become healthy within ${this.healthTimeoutMs}ms`, {
-            code: 'READINESS_TIMEOUT',
-            statusCode: 504,
-          });
-        }
-        const client = this.deps.antonClientFactory.getOrCreate(provisioned.containerId, bridgeIp);
-        await client.snapshotRestore({ project_id: projectId, snapshot_key: projectId });
+        // No workspace-boot service wired. The previous fallback called the retired
+        // engine's snapshotRestore endpoint, which no longer exists anywhere — so
+        // this is a wiring error, not a recoverable state. Fail loudly instead of
+        // pretending a resume succeeded with an unrestored workspace.
+        throw new AppError('resume requires a workspace boot service; none is wired', {
+          code: 'RESUME_NOT_CONFIGURED',
+          statusCode: 500,
+        });
       }
 
       // Final status flip to 'running' through the status funnel (TASK 1.6),

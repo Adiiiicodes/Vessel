@@ -7,7 +7,7 @@
 //
 // The launcher returns the running container's id and bridge IP. Anton
 // later listens on bridgeIp:3000 inside the container; CoreService's
-// AntonClient (B3) connects to that endpoint over the sandbox network.
+// The host-side controller connects to that endpoint over the sandbox network.
 //
 // Profile / runtime flags can be opted out via empty-string env vars so
 // the unit test tier (and dev VPSes without gVisor installed) keep working.
@@ -40,7 +40,7 @@ export interface LaunchSpec {
 
 export interface LaunchResult {
   containerId: string;             // returned from dockerode
-  bridgeIp: string;                // resolved via inspect; used by AntonClient
+  bridgeIp: string;                // resolved via inspect; used to reach the agent
 }
 
 /**

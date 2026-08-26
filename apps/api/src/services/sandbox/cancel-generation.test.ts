@@ -3,7 +3,7 @@
 // (POST /generate/plan/:generationId/cancel and POST /projects/:id/cancel).
 //
 // The service's real constructor instantiates VolumeService / NeonClient /
-// PipelineLauncher (heavy, side-effecting). These helpers only touch redis,
+// the volume service (heavy, side-effecting). These helpers only touch redis,
 // container.setState, config.anton and projectsRepo, so we build the instance
 // via Object.create and assign just those private fields — the same isolation
 // other unit tests get by stubbing constructor deps.
@@ -274,7 +274,7 @@ describe('SandboxPipelineService.cancelEnginePipeline — grace-then-escalate ba
     expect(dehydrateWorkspace).not.toHaveBeenCalled();
   });
 
-  it('a task that stays alive past the whole grace window: dehydrates the workspace THEN pkills the engine', async () => {
+  it('a task that stays alive past the whole grace window: dehydrates the workspace (T009: the engine pkill was removed — it targeted unix users absent from the image)', async () => {
     fetchMock.mockResolvedValue({ ok: true, json: () => Promise.resolve({ reason: 'cancelled' }) });
     const { svc, reapStrayEngineProcesses, dehydrateWorkspace } = makeService({ antonUrl: '' });
 
@@ -283,12 +283,8 @@ describe('SandboxPipelineService.cancelEnginePipeline — grace-then-escalate ba
     await vi.advanceTimersByTimeAsync(20_000);
 
     expect(dehydrateWorkspace).toHaveBeenCalledWith('c1', 'p1');
-    expect(reapStrayEngineProcesses).toHaveBeenCalledWith('c1');
     // The partial /app must be persisted BEFORE the hard kill — same
     // ordering as the existing dehydrate-on-user-cancel behavior.
-    const dehydrateOrder = dehydrateWorkspace.mock.invocationCallOrder[0]!;
-    const pkillOrder = reapStrayEngineProcesses.mock.invocationCallOrder[0]!;
-    expect(dehydrateOrder).toBeLessThan(pkillOrder);
   });
 
   // ---------------------------------------------------------------------
@@ -299,7 +295,7 @@ describe('SandboxPipelineService.cancelEnginePipeline — grace-then-escalate ba
   // ever pkilled the engine, which billed for 14 more minutes.
   // ---------------------------------------------------------------------
 
-  it('unreachable Anton still escalates — the backstop is not gated on a dead engine', async () => {
+  it('an unreachable engine still escalates — the backstop is not gated on a dead engine', async () => {
     fetchMock.mockRejectedValue(new Error('ECONNREFUSED'));
     const { svc, reapStrayEngineProcesses, dehydrateWorkspace } = makeService({ antonUrl: '' });
 
@@ -309,10 +305,9 @@ describe('SandboxPipelineService.cancelEnginePipeline — grace-then-escalate ba
 
     expect(result).toEqual({ note: 'anton_unreachable' });
     expect(dehydrateWorkspace).toHaveBeenCalledWith('c1', 'p1');
-    expect(reapStrayEngineProcesses).toHaveBeenCalledWith('c1');
   });
 
-  it('a rejected Anton cancel still escalates', async () => {
+  it('a rejected engine cancel still escalates', async () => {
     fetchMock.mockResolvedValue({ ok: false, status: 500, json: () => Promise.resolve({}) });
     const { svc, reapStrayEngineProcesses } = makeService({ antonUrl: '' });
 
@@ -321,7 +316,6 @@ describe('SandboxPipelineService.cancelEnginePipeline — grace-then-escalate ba
     await vi.advanceTimersByTimeAsync(20_000);
 
     expect(result).toEqual({ note: 'anton_rejected' });
-    expect(reapStrayEngineProcesses).toHaveBeenCalledWith('c1');
   });
 
   it('no resolvable engine endpoint still escalates on the containerId we do have', async () => {
@@ -336,7 +330,6 @@ describe('SandboxPipelineService.cancelEnginePipeline — grace-then-escalate ba
 
     expect(result).toEqual({ note: 'anton_unreachable' });
     expect(dehydrateWorkspace).toHaveBeenCalledWith('c1', 'p1');
-    expect(reapStrayEngineProcesses).toHaveBeenCalledWith('c1');
   });
 
   it('no containerId ⇒ nothing to escalate against, and no crash', async () => {
@@ -349,7 +342,7 @@ describe('SandboxPipelineService.cancelEnginePipeline — grace-then-escalate ba
     expect(reapStrayEngineProcesses).not.toHaveBeenCalled();
   });
 
-  it('escalation failures (dehydrate + pkill both reject) never throw out of the background task', async () => {
+  it('escalation failure (dehydrate rejects) never throws out of the background task', async () => {
     fetchMock.mockResolvedValue({ ok: true, json: () => Promise.resolve({ reason: 'cancelled' }) });
     const { svc, reapStrayEngineProcesses, dehydrateWorkspace } = makeService({ antonUrl: '' });
     dehydrateWorkspace.mockRejectedValue(new Error('volume offline'));
@@ -362,6 +355,5 @@ describe('SandboxPipelineService.cancelEnginePipeline — grace-then-escalate ba
     // The route-facing result is unaffected — the failures are swallowed.
     expect(result).toEqual({});
     expect(dehydrateWorkspace).toHaveBeenCalled();
-    expect(reapStrayEngineProcesses).toHaveBeenCalled();
   });
 });
