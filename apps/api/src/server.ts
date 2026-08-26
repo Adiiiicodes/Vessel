@@ -1,5 +1,4 @@
 // Entry point — starts the Fastify server
-// Import tracing first for OpenTelemetry instrumentation (practice #73)
 
 import { buildApp } from './app.js';
 import { config } from './config/index.js';

@@ -1,1 +1,0 @@
-// User profile domain model
