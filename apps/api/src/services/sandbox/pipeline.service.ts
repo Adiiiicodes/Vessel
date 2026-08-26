@@ -249,7 +249,7 @@ import type { Question } from '../generation/questions/questions.types.js';
 import { buildProjectContextPrimer } from './project-context.js';
 import { OpencodeClient } from '../controller/opencode-client.js';
 /** Lane label carried through the pipeline; renamed from the retired engine names in T016. */
-export type Engine = 'anton' | 'dax';
+export type Lane = 'web' | 'mobile';
 import { resolveSandboxContainer, MOBILE_DEV_SERVER_PORT } from './container-launcher.js';
 import {
   checkComposeEnforcement,
@@ -358,7 +358,7 @@ const FIGMA_CONTEXT_CONTAINER_PATH = '/app/.figma/figma-context.json';
  * (the functionality audit — see audit-session.ts).
  */
 export interface AstraEngineRun {
-  engine: Engine;
+  engine: Lane;
   exitCode: number;
   outputDir: string;
   killed: boolean;
@@ -1079,8 +1079,8 @@ export function parseSupervisableLaunch(
 const MOBILE_PARTIAL_SCOPES = new Set<string>(['mobile_app', 'mobile_backend']);
 
 /** The engine that builds the MISSING half for a partial gap. */
-export function engineForPartialScope(scope: PartialScope): Engine {
-  return MOBILE_PARTIAL_SCOPES.has(scope) ? 'dax' : 'anton';
+export function engineForPartialScope(scope: PartialScope): Lane {
+  return MOBILE_PARTIAL_SCOPES.has(scope) ? 'mobile' : 'web';
 }
 
 /**
@@ -2373,7 +2373,7 @@ export function promptNeedsDatabase(prompt: string): boolean {
 export function resolveCompanionBackend(opts: {
   /** Confirmed spec of an /import (extend) run, or null for greenfield. */
   partialSpec: Parameters<typeof partialNeedsCompanionBackend>[0] | null;
-  engines: readonly Engine[];
+  engines: readonly Lane[];
   isDual: boolean;
   /** Caller's explicit decision; undefined ⇒ infer. */
   override: boolean | undefined;
@@ -2385,7 +2385,7 @@ export function resolveCompanionBackend(opts: {
   }
   // Greenfield: a backend only makes sense where a mobile client exists — a
   // web-only greenfield app gets the in-process web-db scaffold instead.
-  if (!opts.engines.includes('dax')) return false;
+  if (!opts.engines.includes('mobile')) return false;
   return opts.override ?? (opts.isDual || opts.needsDatabase);
 }
 
@@ -2431,12 +2431,12 @@ export function webScaffoldFor(opts: {
  */
 export function companionBackendEngine(opts: {
   partial: boolean;
-  engines: readonly Engine[];
+  engines: readonly Lane[];
   isDual: boolean;
-}): Engine {
+}): Lane {
   // A partial run is single-engine, and its `server/` lands beside the cloned repo.
-  if (opts.partial) return opts.engines[0] ?? 'dax';
-  return opts.isDual ? 'anton' : 'dax';
+  if (opts.partial) return opts.engines[0] ?? 'mobile';
+  return opts.isDual ? 'web' : 'mobile';
 }
 
 /**
@@ -3300,7 +3300,7 @@ export function buildAstraPrompt(
 /** Classify the EXISTING half of a cloned repo from a /app marker probe: an
  *  Expo / React-Native repo (`expo` in the probe) ⇒ Dax (mobile); else Anton. */
 export function existingEngineFromWorkspaceProbe(probeStdout: string): ProjectEngine {
-  return /\bexpo\b/i.test(probeStdout) ? 'dax' : 'anton';
+  return /\bexpo\b/i.test(probeStdout) ? 'mobile' : 'web';
 }
 
 /** The two named subfolders a DUAL (web+mobile) ENGINE layout uses — the dirs an
@@ -3315,15 +3315,15 @@ export const DUAL_LAYOUT_SUBDIRS = ['website', 'mobile-app'] as const;
  * decideOutputLayout hands the template-staging loop. web (anton) gets a
  * `public/attachments` subfolder (served by Next.js' static /public root, so
  * a staged file at `<outputDir>/public/attachments/<id>.png` is reachable at
- * `/attachments/<id>.png`); mobile (dax) gets `assets/attachments` (Expo/RN
+ * `/attachments/<id>.png`); the mobile lane gets `assets/attachments` (Expo/RN
  * bundles `assets/` via `require`, it does not serve a URL). Exported for
  * unit testing (Feature A verbatim-attachment staging).
  */
 export function attachmentAssetTargetDir(
-  engine: Engine,
-  outputDirFor: (engine: Engine) => string,
+  engine: Lane,
+  outputDirFor: (engine: Lane) => string,
 ): string {
-  return engine === 'dax'
+  return engine === 'mobile'
     ? `${outputDirFor(engine)}/assets/attachments`
     : `${outputDirFor(engine)}/public/attachments`;
 }
@@ -3490,10 +3490,10 @@ export class SandboxPipelineService {
   }
 
   /** Expand a stored `ProjectEngine` into the set of concrete engines it owns. */
-  private expandEngine(engine: ProjectEngine | null | undefined): Set<Engine> {
-    if (engine === 'both') return new Set<Engine>(['anton', 'dax']);
-    if (engine === 'anton' || engine === 'dax') return new Set<Engine>([engine]);
-    return new Set<Engine>();
+  private expandEngine(engine: ProjectEngine | null | undefined): Set<Lane> {
+    if (engine === 'both') return new Set<Lane>(['web', 'mobile']);
+    if (engine === 'web' || engine === 'mobile') return new Set<Lane>([engine]);
+    return new Set<Lane>();
   }
 
   /**
@@ -3508,29 +3508,29 @@ export class SandboxPipelineService {
    * `restructureFrom` is set ONLY for the incremental SINGLE→DUAL transition: a
    * project that previously generated exactly one engine at the /app root and is
    * now adding the other. The existing root content must be moved into its named
-   * subfolder ('website' if the prior engine was anton, else 'mobile-app')
+   * subfolder ('website' if the prior lane was web, else 'mobile-app')
    * BEFORE the new engine writes its own subfolder. Null when no move is needed
    * (already dual, staying single, or no prior engine).
    */
   private decideOutputLayout(
     existingEngine: ProjectEngine | null,
-    targetEngines: Engine[],
+    targetEngines: Lane[],
   ): {
     finalEngine: ProjectEngine;
     isDual: boolean;
-    outputDirFor: (engine: Engine) => string;
+    outputDirFor: (engine: Lane) => string;
     restructureFrom: 'website' | 'mobile-app' | null;
   } {
     const existing = this.expandEngine(existingEngine);
-    const finalSet = new Set<Engine>([...existing, ...targetEngines]);
-    const isDual = finalSet.has('anton') && finalSet.has('dax');
+    const finalSet = new Set<Lane>([...existing, ...targetEngines]);
+    const isDual = finalSet.has('web') && finalSet.has('mobile');
     const finalEngine: ProjectEngine = isDual
       ? 'both'
-      : finalSet.has('dax')
-        ? 'dax'
-        : 'anton';
-    const outputDirFor = (engine: Engine): string =>
-      isDual ? (engine === 'anton' ? '/app/website' : '/app/mobile-app') : '/app';
+      : finalSet.has('mobile')
+        ? 'mobile'
+        : 'web';
+    const outputDirFor = (engine: Lane): string =>
+      isDual ? (engine === 'web' ? '/app/website' : '/app/mobile-app') : '/app';
 
     // Incremental restructure only when the project WAS single (exactly one
     // prior engine, its content at /app root) and this run makes it dual. If it
@@ -3539,7 +3539,7 @@ export class SandboxPipelineService {
     let restructureFrom: 'website' | 'mobile-app' | null = null;
     const wasSingle = existing.size === 1;
     if (isDual && wasSingle) {
-      restructureFrom = existing.has('anton') ? 'website' : 'mobile-app';
+      restructureFrom = existing.has('web') ? 'website' : 'mobile-app';
     }
 
     return { finalEngine, isDual, outputDirFor, restructureFrom };
@@ -3561,7 +3561,7 @@ export class SandboxPipelineService {
       return existingEngineFromWorkspaceProbe(r.stdout);
     } catch (err) {
       this.log.warn({ err, containerId }, 'detect_existing_engine_failed');
-      return 'anton';
+      return 'web';
     }
   }
 
@@ -3724,7 +3724,7 @@ export class SandboxPipelineService {
      * still derived per-engine below: dax ⇒ mobile, anton ⇒ web).
      * Absent ⇒ engines are derived from `platform` exactly as before.
      */
-    engines?: Engine[];
+    engines?: Lane[];
     /**
      * Composer "Admin panel" toggle. Forces the `web-crud-db` scaffold (the hosted
      * panel needs a real database) regardless of what promptNeedsDatabase inferred,
@@ -3817,14 +3817,14 @@ export class SandboxPipelineService {
      * synchronously from a fire-and-forget job (see meterScrollVideoClip).
      */
     onMediaClipGenerated?: (() => void) | undefined;
-    onChunk?: (engine: Engine, text: string) => void;
+    onChunk?: (engine: Lane, text: string) => void;
     /**
      * Per-engine STRUCTURED SSE relay — the route forwards these (real Anton/Dax
      * event names + payloads) to the browser so the live agent feed populates.
      */
-    onEvent?: (engine: Engine, eventName: string, data: string) => void;
+    onEvent?: (engine: Lane, eventName: string, data: string) => void;
     /** Called once the engines are resolved (lets the route emit routing/project SSE). */
-    onEnginesResolved?: (engines: Engine[], reason: string) => void;
+    onEnginesResolved?: (engines: Lane[], reason: string) => void;
     /** Abort → force-kill the in-flight engine exec(s) (inline cancel path). */
     abortSignal?: AbortSignal | undefined;
     /**
@@ -3874,7 +3874,7 @@ export class SandboxPipelineService {
     /** true ⇢ IC BLOCKed the prompt; nothing ran. `engines` is empty. */
     blocked: boolean;
     blockReason: string | null;
-    engines: Engine[];
+    engines: Lane[];
     containerId: string | null;
     previewPort: number;
     previewUrl: string | null;
@@ -3931,11 +3931,11 @@ export class SandboxPipelineService {
     const runStartedAt = Date.now();
 
     // Clear any STALE user-cancel flag from a prior run of this project before we
-    // start — otherwise a leftover `anton:cancel:{projectId}` (set by
+    // start — otherwise a leftover `engine:cancel:{projectId}` (set by
     // cancelGeneration on Stop, polled by the in-container react_agent) would
     // instantly cancel this fresh generation.
     try {
-      await this.redis.del(`anton:cancel:${projectId}`);
+      await this.redis.del(`engine:cancel:${projectId}`);
     } catch (err) {
       this.log.warn({ err, projectId, generationId }, 'cancel_flag_clear_failed');
     }
@@ -3973,7 +3973,7 @@ export class SandboxPipelineService {
     // SUSPICIOUS/MALICIOUS → ANTON/DAX/BOTH) is gone; `blocked`/`blockReason`
     // stay in the return shape below (always false/null now) only so existing
     // callers don't need to change shape.
-    let engines: Engine[];
+    let engines: Lane[];
     let routingReason = 'static';
     if (spec.partial) {
       // Partial build: the gap scope fixes the engine — skip platform
@@ -4001,7 +4001,7 @@ export class SandboxPipelineService {
         engines = [...new Set(spec.engines)];
         routingReason = `explicit_target:${engines.join('+')}`;
       } else {
-        engines = [platform === 'mobile' ? 'dax' : 'anton'];
+        engines = [platform === 'mobile' ? 'mobile' : 'web'];
         routingReason = spec.platform
           ? `explicit_target:${spec.platform}`
           : persisted?.platform
@@ -4076,7 +4076,7 @@ export class SandboxPipelineService {
           ? `/app/${plan.subdir}`
           : `/app/website (${plan.frontendFrom}) + /app/backend (${plan.backendFrom})`;
       spec.onChunk?.(
-        engines[0] as Engine,
+        engines[0] as Lane,
         `[layout] adding ${both ? 'second engine' : 'engine'} — moving existing /app into ${targets}\n`,
       );
       await this.restructureExistingEngineDir(prep.containerId, plan, {
@@ -4128,7 +4128,7 @@ export class SandboxPipelineService {
           'admin_panel_unsupported_database_stack',
         );
         spec.onChunk?.(
-          engines[0] as Engine,
+          engines[0] as Lane,
           `[admin-panel] warning: this app's existing database is ${db}, not Postgres — the ` +
             `panel will be built to read/write your EXISTING ${db} connection in place; a ` +
             `hosted Postgres-backed admin panel isn't available for this stack yet, so please ` +
@@ -4137,7 +4137,7 @@ export class SandboxPipelineService {
       } else if (!db) {
         this.log.warn({ projectId, generationId }, 'admin_panel_no_database_detected');
         spec.onChunk?.(
-          engines[0] as Engine,
+          engines[0] as Lane,
           `[admin-panel] warning: no existing database was detected in this repo — the admin ` +
             `panel needs one to persist data; review the generated code before relying on it.\n`,
         );
@@ -4167,9 +4167,9 @@ export class SandboxPipelineService {
     // dir already has a package.json (iterative run on an existing project), so a
     // `style` flag sent with a project_id must not make us hand the model the
     // web-experience preamble for a library that was never staged.
-    const stagedMotionLevel = new Map<Engine, MotionLevel>();
+    const stagedMotionLevel = new Map<Lane, MotionLevel>();
     /** Did THIS run create the engine's workspace? (⇒ genuinely greenfield.) */
-    const stagedFreshWorkspace = new Map<Engine, boolean>();
+    const stagedFreshWorkspace = new Map<Lane, boolean>();
     /**
      * Which starter template each engine's workspace came from.
      *
@@ -4178,7 +4178,7 @@ export class SandboxPipelineService {
      * root, which is not staged from a template at all — and is therefore exactly
      * the case the check must never run on.
      */
-    const stagedTemplate = new Map<Engine, string>();
+    const stagedTemplate = new Map<Lane, string>();
     for (const engine of engines) {
       const dir = outputDirFor(engine);
       // See isExtendModeRoot's doc comment for the full Train #27 root-cause story.
@@ -4202,10 +4202,10 @@ export class SandboxPipelineService {
           onChunk: (t) => spec.onChunk?.(engine, t),
         },
         needsDatabase,
-        engine === 'dax' ? 'standard' : requestedMotionLevel,
+        engine === 'mobile' ? 'standard' : requestedMotionLevel,
         // Web only: the content layer is a Next server-component contract and has
         // no meaning in the Expo workspace.
-        adminPanel && engine !== 'dax',
+        adminPanel && engine !== 'mobile',
       );
       stagedMotionLevel.set(engine, staged.effective);
       stagedFreshWorkspace.set(engine, staged.stagedSource);
@@ -4218,8 +4218,8 @@ export class SandboxPipelineService {
         await this.persistProjectBrief(prep.containerId, dir, spec.expandedBrief);
       }
     }
-    const motionLevelFor = (engine: Engine): MotionLevel =>
-      engine === 'dax' ? 'standard' : (stagedMotionLevel.get(engine) ?? 'standard');
+    const motionLevelFor = (engine: Lane): MotionLevel =>
+      engine === 'mobile' ? 'standard' : (stagedMotionLevel.get(engine) ?? 'standard');
 
     // CONVERT (FIX-H2): drop the source app's own data files into /app/.source so
     // the agent can transform REAL rows. Beside the starter template on purpose —
@@ -4228,7 +4228,7 @@ export class SandboxPipelineService {
     await this.stageConversionSourceData(prep.containerId, spec.conversionSourceFiles ?? [], {
       projectId,
       generationId,
-      onChunk: (t) => spec.onChunk?.(engines[0] as Engine, t),
+      onChunk: (t) => spec.onChunk?.(engines[0] as Lane, t),
     });
 
     // Mobile apps can't run a server themselves (React Native has no backend
@@ -4281,7 +4281,7 @@ export class SandboxPipelineService {
       // would therefore have produced a backend that boot NEVER LOOKS FOR — staged,
       // written by the model, and dead. The mobile half reaches the one backend
       // through the shared `api-<projectId>` lane instead.
-      const backendEngine: Engine = companionBackendEngine({
+      const backendEngine: Lane = companionBackendEngine({
         partial: Boolean(spec.partial),
         engines,
         isDual: layout.isDual,
@@ -4309,12 +4309,12 @@ export class SandboxPipelineService {
     // Figma ingestion/staging failure degrades to a warning — the generation
     // CONTINUES without the design (pinned failure semantics).
     if (prep.figmaWarning) {
-      spec.onChunk?.(engines[0] as Engine, `[figma] warning: ${prep.figmaWarning}\n`);
+      spec.onChunk?.(engines[0] as Lane, `[figma] warning: ${prep.figmaWarning}\n`);
     }
     // Attachment staging failure degrades to a warning — same pinned
     // semantics as figma: the generation CONTINUES without the images.
     if (prep.attachmentWarning) {
-      spec.onChunk?.(engines[0] as Engine, `[attachments] warning: ${prep.attachmentWarning}\n`);
+      spec.onChunk?.(engines[0] as Lane, `[attachments] warning: ${prep.attachmentWarning}\n`);
     }
 
     // Verbatim asset staging (Feature A) — ADDITIONALLY stage each attached
@@ -4325,7 +4325,7 @@ export class SandboxPipelineService {
     // half only its own assets/ paths. Best-effort — same degraded semantics
     // as the two blocks above: a failure here only costs the "use this exact
     // file" pointer, the transcribed reference design is still available.
-    const verbatimAssetPaths = new Map<Engine, string[]>();
+    const verbatimAssetPaths = new Map<Lane, string[]>();
     if (this.attachmentService && spec.attachments && spec.attachments.length > 0) {
       for (const engine of engines) {
         const dir = attachmentAssetTargetDir(engine, outputDirFor);
@@ -4378,7 +4378,7 @@ export class SandboxPipelineService {
     // build, it just returns us to today's behaviour.
     let appCredentials: AppCredentials | null = null;
     let appCredentialsBlock = '';
-    if (engines.includes('anton')) {
+    if (engines.includes('web')) {
       appCredentials = buildAppCredentials(spec.userEmail ?? null);
       // ROOT, deliberately — `/app` is mode 1777 (STICKY) and this rename has to
       // be able to replace a `.env.local` whoever created it. See
@@ -4389,7 +4389,7 @@ export class SandboxPipelineService {
       // code, so the `.catch` below can only fire for a docker-level failure and
       // this used to report success for a write that had not happened.
       const credsOut = await this.makeExec(prep.containerId)(
-        buildCredentialsEnvScript(outputDirFor('anton'), appCredentials),
+        buildCredentialsEnvScript(outputDirFor('web'), appCredentials),
       ).catch((err: unknown) => {
         this.log.warn({ err, projectId, generationId }, 'app_credentials_write_failed');
         return '';
@@ -4426,7 +4426,7 @@ export class SandboxPipelineService {
     // confirms the running preview or marks the run failed). Best-effort.
     const earlyPreviewAbort = new AbortController();
     const hasWebForEarlyPreview =
-      layout.finalEngine === 'anton' || layout.finalEngine === 'both';
+      layout.finalEngine === 'web' || layout.finalEngine === 'both';
     if (hasWebForEarlyPreview) {
       this.earlyRegisterPreviewWhenHealthy({
         containerId: prep.containerId,
@@ -4435,7 +4435,7 @@ export class SandboxPipelineService {
         signal: earlyPreviewAbort.signal,
         // Web preview is served by the anton engine's dev server; relay the
         // early `preview_ready` through the same SSE forwarder the engines use.
-        onEvent: (name, data) => spec.onEvent?.('anton', name, data),
+        onEvent: (name, data) => spec.onEvent?.('web', name, data),
       });
     }
     // Image-to-app vision pre-pass — the codegen model is text-only, so transcribe
@@ -4444,7 +4444,7 @@ export class SandboxPipelineService {
     // raw bytes are staged for both); best-effort — a null result degrades cleanly.
     let imageSpec: string | null = null;
     if (this.attachmentService && spec.attachments && spec.attachments.length > 0) {
-      spec.onChunk?.(engines[0] as Engine, '[attachments] analyzing reference image(s)…\n');
+      spec.onChunk?.(engines[0] as Lane, '[attachments] analyzing reference image(s)…\n');
       imageSpec = await this.attachmentService.describeForGeneration(spec.attachments, {
         apiKey: this.config.openrouter.apiKey,
         model: this.config.openrouter.visionModel,
@@ -4460,7 +4460,7 @@ export class SandboxPipelineService {
       });
       if (imageSpec) {
         spec.onChunk?.(
-          engines[0] as Engine,
+          engines[0] as Lane,
           `[attachments] design transcribed (${imageSpec.length} chars) — building to match\n`,
         );
       }
@@ -4490,7 +4490,7 @@ export class SandboxPipelineService {
         log: this.log,
       });
       if (imageAssets.length > 0) {
-        spec.onChunk?.(engines[0] as Engine, `[images] sourced ${imageAssets.length} real photo(s)\n`);
+        spec.onChunk?.(engines[0] as Lane, `[images] sourced ${imageAssets.length} real photo(s)\n`);
       }
     }
 
@@ -4513,19 +4513,19 @@ export class SandboxPipelineService {
       requestedInBrief: briefRequestsVideo(prompt),
     });
     const mediaEligible =
-      engines.includes('anton') &&
+      engines.includes('web') &&
       // Already cancelled before we even got here ⇒ do not open a paid path.
       spec.abortSignal?.aborted !== true &&
       scrollVideoEligible({
         platform: 'web',
-        motionLevel: motionLevelFor('anton'),
+        motionLevel: motionLevelFor('web'),
         isPartial: Boolean(spec.partial),
         adminPanel,
         userRequestedFilm: filmRequested,
         // "Greenfield" is not "no project row" — it is "this run staged the
         // template". A regenerate on an existing project keeps its code and must
         // not silently buy another clip.
-        isResume: stagedFreshWorkspace.get('anton') !== true,
+        isResume: stagedFreshWorkspace.get('web') !== true,
         mediaEnabled: this.config.media.enabled,
       });
     // AN EXPLICIT ASK MUST NEVER FAIL SILENTLY.
@@ -4544,14 +4544,14 @@ export class SandboxPipelineService {
     if (filmRequested && !mediaEligible) {
       const blockers: string[] = [];
       if (!this.config.media.enabled) blockers.push('media_disabled');
-      if (!engines.includes('anton')) blockers.push('not_a_web_run');
-      const requestedMotion = motionLevelFor('anton');
+      if (!engines.includes('web')) blockers.push('not_a_web_run');
+      const requestedMotion = motionLevelFor('web');
       if (requestedMotion !== 'animated' && requestedMotion !== '3d') {
         blockers.push('motion_level_standard');
       }
       if (spec.partial) blockers.push('partial_build');
       if (adminPanel) blockers.push('admin_panel');
-      if (stagedFreshWorkspace.get('anton') !== true) blockers.push('not_greenfield');
+      if (stagedFreshWorkspace.get('web') !== true) blockers.push('not_greenfield');
       if (spec.abortSignal?.aborted === true) blockers.push('cancelled');
 
       this.log.warn(
@@ -4582,7 +4582,7 @@ export class SandboxPipelineService {
             `  Reason: ${blockers.join(', ')}\n` +
             '  The site is being built without it. You have NOT been charged.\n' +
             '════════════════════════════════════════════════════════════\n';
-      spec.onChunk?.('anton', banner);
+      spec.onChunk?.('web', banner);
     }
 
     let mediaAssetsBlock = '';
@@ -4598,7 +4598,7 @@ export class SandboxPipelineService {
         generationId,
         containerId: prep.containerId,
         prompt,
-        webOutputDir: outputDirFor('anton'),
+        webOutputDir: outputDirFor('web'),
         ...(spec.attachments ? { attachments: spec.attachments } : {}),
         ...(spec.questionEmitter ? { questionEmitter: spec.questionEmitter } : {}),
         ...(spec.abortSignal ? { abortSignal: spec.abortSignal } : {}),
@@ -4615,7 +4615,7 @@ export class SandboxPipelineService {
         ...(spec.onMediaClipGenerated
           ? { onMediaClipGenerated: spec.onMediaClipGenerated }
           : {}),
-        onChunk: (t) => spec.onChunk?.('anton', t),
+        onChunk: (t) => spec.onChunk?.('web', t),
       });
       mediaAssetsBlock = media.promptBlock;
       mediaJob = media.job;
@@ -4623,7 +4623,7 @@ export class SandboxPipelineService {
 
     const settled = await Promise.allSettled(
       engines.map((engine) => {
-        const platform: AstraPlatform = engine === 'dax' ? 'mobile' : 'web';
+        const platform: AstraPlatform = engine === 'mobile' ? 'mobile' : 'web';
         // Same effective motion level the template staging used (web-only).
         const motionLevel = motionLevelFor(engine);
         const isMotionBuild = motionLevel === 'animated' || motionLevel === '3d';
@@ -4632,7 +4632,7 @@ export class SandboxPipelineService {
         // dedicated HTTP body fields) — fold them into the plain-text prompt
         // instead, pointing Astra at what's already staged in the workspace.
         const promptForEngine = buildAstraPrompt(prompt, {
-          figmaDesign: engine === 'anton' ? (prep.figmaPromptBlock ?? undefined) : undefined,
+          figmaDesign: engine === 'web' ? (prep.figmaPromptBlock ?? undefined) : undefined,
           figmaContextPath:
             prep.figmaStaged && spec.figmaFileKey && spec.figmaNodeId
               ? FIGMA_CONTEXT_CONTAINER_PATH
@@ -4665,10 +4665,10 @@ export class SandboxPipelineService {
           // Sign-in credentials the platform provisioned before this turn.
           // Web only: a mobile app signs in against the companion backend, which
           // has its own AUTH_SECRET and no `.env.local`.
-          ...(engine === 'anton' && appCredentialsBlock ? { credentialsBlock: appCredentialsBlock } : {}),
+          ...(engine === 'web' && appCredentialsBlock ? { credentialsBlock: appCredentialsBlock } : {}),
           // Scroll-video hero — web half only, and only when the feature actually
           // engaged (see the mediaEligible block above).
-          ...(engine === 'anton' && mediaAssetsBlock ? { mediaAssetsBlock } : {}),
+          ...(engine === 'web' && mediaAssetsBlock ? { mediaAssetsBlock } : {}),
           existingCodeContext: spec.partial ? existingCodeContext : undefined,
           partialScope: spec.partial ? spec.partial.confirmedSpec.partial_scope : undefined,
           moduleSpec: spec.partial ? (spec.partial.confirmedSpec.module_spec ?? undefined) : undefined,
@@ -4684,7 +4684,7 @@ export class SandboxPipelineService {
               ? {
                   // The cloned repo decides which extend variant: a mobile source
                   // repo routes to dax, a web/backend source repo to anton.
-                  companionBackend: (engine === 'dax'
+                  companionBackend: (engine === 'mobile'
                     ? 'extend-mobile'
                     : 'extend-web') satisfies CompanionBackendMode,
                   apiClientPath,
@@ -4734,7 +4734,7 @@ export class SandboxPipelineService {
                 ...(companionBackend
                   ? {
                       companionBackend: (layout.isDual
-                        ? engine === 'dax'
+                        ? engine === 'mobile'
                           ? 'dual-mobile'
                           : 'dual-web'
                         : 'greenfield-mobile') satisfies CompanionBackendMode,
@@ -4775,7 +4775,7 @@ export class SandboxPipelineService {
           // Concurrent engines share ONE project row: only the web (anton) half
           // owns the scalar session/platform columns. A single-engine run is
           // always its own primary, so nothing changes off the 'both' path.
-          primarySession: engines.length === 1 || engine === 'anton',
+          primarySession: engines.length === 1 || engine === 'web',
           onChunk: (t) => spec.onChunk?.(engine, t),
           onEvent: (name, data) => spec.onEvent?.(engine, name, data),
           abortSignal: spec.abortSignal,
@@ -5011,14 +5011,14 @@ export class SandboxPipelineService {
       // directly, using the same fixed question the pre-build gate uses.
       let deadFormFindings = '';
       let deadFormQuestions: Question[] = [];
-      if (engines.includes('anton')) {
+      if (engines.includes('web')) {
         deadFormFindings = await collectDeadFormAudit(
           this.makeExec(prep.containerId),
-          outputDirFor('anton'),
+          outputDirFor('web'),
         );
         if (deadFormFindings) {
           this.log.info({ projectId, generationId }, 'dead_form_detected');
-          spec.onChunk?.('anton', '[audit] a form has nowhere to send submissions\n');
+          spec.onChunk?.('web', '[audit] a form has nowhere to send submissions\n');
           // Only ask if the user has not already told us. They answered this
           // before the build if the brief implied a capture surface, and
           // re-asking would read as not listening.
@@ -5026,7 +5026,7 @@ export class SandboxPipelineService {
         }
       }
       if (spec.questionEmitter) {
-        const webDir = outputDirFor(engines.includes('anton') ? 'anton' : engines[0]!);
+        const webDir = outputDirFor(engines.includes('web') ? 'web' : engines[0]!);
         const questionsPath = `${webDir}/${MID_BUILD_QUESTIONS_FILE}`;
         const exec = this.makeExec(prep.containerId);
         const gate = await runMidBuildQuestionGate(projectId, generationId, {
@@ -5083,17 +5083,17 @@ export class SandboxPipelineService {
         // client, same extend-web directives — the audit turn is a real build
         // turn and can build against it.
         const lateDataIntent = readDataIntentMode(gate.answers ?? []);
-        if (!dataIntent && dataIntentNeedsDatabase(lateDataIntent) && engines.includes('anton')) {
-          const lateWebDir = outputDirFor('anton');
+        if (!dataIntent && dataIntentNeedsDatabase(lateDataIntent) && engines.includes('web')) {
+          const lateWebDir = outputDirFor('web');
           this.log.info(
             { projectId, generationId, mode: lateDataIntent, workDir: lateWebDir },
             'mid_build_backend_materialized',
           );
-          spec.onChunk?.('anton', '[api] adding a backend so submissions are really stored…\n');
+          spec.onChunk?.('web', '[api] adding a backend so submissions are really stored…\n');
           await this.stageMobileBackendTemplate(prep.containerId, lateWebDir, {
             projectId,
             generationId,
-            onChunk: (t) => spec.onChunk?.('anton', t),
+            onChunk: (t) => spec.onChunk?.('web', t),
           });
           // The greenfield web template has no `@/lib/api`, so name a REAL file
           // rather than let the audit turn reach for a helper that is not there.
@@ -5114,7 +5114,7 @@ export class SandboxPipelineService {
       }
 
       for (const engine of engines) {
-        const auditPlatform: AstraPlatform = engine === 'dax' ? 'mobile' : 'web';
+        const auditPlatform: AstraPlatform = engine === 'mobile' ? 'mobile' : 'web';
         spec.onChunk?.(engine, '[audit] verifying interactivity…\n');
         // Motion builds only: scan the generated source for the two failure
         // classes `npm run build` CANNOT see — the model hand-rolling raw
@@ -5136,7 +5136,7 @@ export class SandboxPipelineService {
         // The dead-form findings (scanned before the question gate above) are
         // web-only: a mobile app's persistence goes through the companion
         // backend, not a <form>.
-        const deadFormForEngine = engine === 'anton' ? deadFormFindings : '';
+        const deadFormForEngine = engine === 'web' ? deadFormFindings : '';
         // CONTINUE the build's opencode session when it still has context
         // headroom. A cold audit session re-discovers the codebase from scratch
         // (measured: ~54% cache hits vs ~89% warm, 3.8x uncached input, plus an
@@ -5187,7 +5187,7 @@ export class SandboxPipelineService {
             outputDir: outputDirFor(engine),
             // Same primary rule as the build turn — the audit turn persists a
             // session id too, so it must not flip a dual project's platform.
-            primarySession: engines.length === 1 || engine === 'anton',
+            primarySession: engines.length === 1 || engine === 'web',
             onChunk: (t) => spec.onChunk?.(engine, t),
             onEvent: (name, data) => spec.onEvent?.(engine, name, data),
             abortSignal: spec.abortSignal,
@@ -5242,9 +5242,9 @@ export class SandboxPipelineService {
     // Web only, and only for a run that otherwise succeeded — there is nothing
     // to verify about a failed or cancelled generation, and a mobile app has no
     // dev server to request pages from.
-    if (ok && !spec.abortSignal?.aborted && layout.finalEngine !== 'dax') {
+    if (ok && !spec.abortSignal?.aborted && layout.finalEngine !== 'mobile') {
       const webDirForGate = both ? '/app/website' : '/app';
-      const webRun = perEngine.find((e) => e.engine === 'anton');
+      const webRun = perEngine.find((e) => e.engine === 'web');
       // Computed once: calling it twice (condition, then value) needed an `as`
       // cast to re-narrow a value TypeScript had already forgotten.
       const gateSession = sameInvocationResumeSessionId(webRun);
@@ -5256,10 +5256,10 @@ export class SandboxPipelineService {
       // is provably wrong. A refinement legitimately leaves the home page alone;
       // an extend/partial root was never staged from a template at all, and
       // `stagedTemplate` is deliberately absent for it.
-      const gateTemplate = stagedTemplate.get('anton');
+      const gateTemplate = stagedTemplate.get('web');
       const wiringCheckable = shouldCheckPageWiring({
         partial: Boolean(spec.partial),
-        freshWorkspace: stagedFreshWorkspace.get('anton') === true,
+        freshWorkspace: stagedFreshWorkspace.get('web') === true,
         template: gateTemplate,
       });
       // IMAGES — the photos were sourced, listed in the prompt, and ignored.
@@ -5269,7 +5269,7 @@ export class SandboxPipelineService {
       // image-usage-gate.ts for the generation this was found in.
       const imagesCheckable = shouldCheckImageUsage({
         partial: Boolean(spec.partial),
-        freshWorkspace: stagedFreshWorkspace.get('anton') === true,
+        freshWorkspace: stagedFreshWorkspace.get('web') === true,
         template: gateTemplate,
         assetCount: imageAssets.length,
       });
@@ -5280,7 +5280,7 @@ export class SandboxPipelineService {
       let truncationPending = webRun?.truncated === true;
       if (truncationPending) {
         this.log.warn(
-          { projectId, generationId, engine: 'anton' },
+          { projectId, generationId, engine: 'web' },
           'astra_build_turn_truncated_routing_to_repair',
         );
       }
@@ -5320,14 +5320,14 @@ export class SandboxPipelineService {
         generationId,
         userId,
         platform: 'web',
-        engine: 'anton',
+        engine: 'web',
         workDir: webDirForGate,
         // Opportunistic: the model's own self-verify usually leaves a dev server
         // running here, in which case pages are actually requested. When it does
         // not, the gate reports that the route stage was skipped rather than
         // claiming pages it never fetched are fine.
         previewPort: prep.previewPort,
-        motionLevel: motionLevelFor('anton'),
+        motionLevel: motionLevelFor('web'),
         ...(gateSession ? { resumeSessionId: gateSession } : {}),
         extraFindings,
         // SELF-CONTAINED REPAIR (night3/admin-db-precedence, 2026-08-05) — see
@@ -5342,8 +5342,8 @@ export class SandboxPipelineService {
             ? { imageAssetsBlock: renderImageAssetsPrompt(imageAssets, 'web') }
             : {}),
         },
-        onChunk: (t) => spec.onChunk?.('anton', t),
-        onEvent: (name, data) => spec.onEvent?.('anton', name, data),
+        onChunk: (t) => spec.onChunk?.('web', t),
+        onEvent: (name, data) => spec.onEvent?.('web', name, data),
         abortSignal: spec.abortSignal,
       }).catch((err: unknown) => {
         // Never let verification break a finished generation.
@@ -5377,13 +5377,13 @@ export class SandboxPipelineService {
         generationId,
         userId,
         platform: 'web',
-        engine: 'anton',
+        engine: 'web',
         workDir: webDirForGate,
         backendPort: prep.backendPort,
-        motionLevel: motionLevelFor('anton'),
+        motionLevel: motionLevelFor('web'),
         ...(gateSession ? { resumeSessionId: gateSession } : {}),
-        onChunk: (t) => spec.onChunk?.('anton', t),
-        onEvent: (name, data) => spec.onEvent?.('anton', name, data),
+        onChunk: (t) => spec.onChunk?.('web', t),
+        onEvent: (name, data) => spec.onEvent?.('web', name, data),
         abortSignal: spec.abortSignal,
       }).catch((err: unknown) => {
         // Same contract as the gate above: verification must never be the reason
@@ -5435,10 +5435,10 @@ export class SandboxPipelineService {
         generationId,
         userId,
         platform: 'web',
-        engine: 'anton',
+        engine: 'web',
         workDir: webDirForGate,
         previewPort: prep.previewPort,
-        motionLevel: motionLevelFor('anton'),
+        motionLevel: motionLevelFor('web'),
         ...(gateSession ? { resumeSessionId: gateSession } : {}),
         // The vision critique is a paid call. Without this it would report to a
         // log line and nothing else — the exact gap the rest of this branch
@@ -5447,8 +5447,8 @@ export class SandboxPipelineService {
           const sink = this.sideCallSink({ generationId, projectId, userId }, 'visual_critique');
           return sink ? { onUsage: sink } : {};
         })()),
-        onChunk: (t) => spec.onChunk?.('anton', t),
-        onEvent: (name, data) => spec.onEvent?.('anton', name, data),
+        onChunk: (t) => spec.onChunk?.('web', t),
+        onEvent: (name, data) => spec.onEvent?.('web', name, data),
         abortSignal: spec.abortSignal,
       }).catch((err: unknown) => {
         this.log.warn({ err, projectId, generationId }, 'visual_verify_failed_continuing');
@@ -5467,8 +5467,8 @@ export class SandboxPipelineService {
     //
     // So a dax-only run gets the readiness gate on its own workspace. Skipped
     // silently when the app has no `server/` — which is most of them.
-    if (ok && !spec.abortSignal?.aborted && layout.finalEngine === 'dax') {
-      const mobileRun = perEngine.find((e) => e.engine === 'dax');
+    if (ok && !spec.abortSignal?.aborted && layout.finalEngine === 'mobile') {
+      const mobileRun = perEngine.find((e) => e.engine === 'mobile');
       const mobileSession = sameInvocationResumeSessionId(mobileRun);
       await this.enforceBackendReady({
         containerId: prep.containerId,
@@ -5478,12 +5478,12 @@ export class SandboxPipelineService {
         generationId,
         userId,
         platform: 'mobile',
-        engine: 'dax',
-        workDir: outputDirFor('dax'),
+        engine: 'mobile',
+        workDir: outputDirFor('mobile'),
         backendPort: prep.backendPort,
         ...(mobileSession ? { resumeSessionId: mobileSession } : {}),
-        onChunk: (t) => spec.onChunk?.('dax', t),
-        onEvent: (name, data) => spec.onEvent?.('dax', name, data),
+        onChunk: (t) => spec.onChunk?.('mobile', t),
+        onEvent: (name, data) => spec.onEvent?.('mobile', name, data),
         abortSignal: spec.abortSignal,
       }).catch((err: unknown) => {
         this.log.warn(
@@ -5670,11 +5670,11 @@ export class SandboxPipelineService {
           })();
 
       spec.onEvent?.(
-        'anton',
+        'web',
         COST_UPDATE_EVENT,
         // This method is the fresh-generation path, so the frame says so
         // outright rather than leaving the client to infer it from turn order.
-        renderCostUpdate('anton', runCost, false),
+        renderCostUpdate('web', runCost, false),
       );
 
       this.log.info(
@@ -5729,8 +5729,8 @@ export class SandboxPipelineService {
       single: !both,
       ok: runOk,
       webDir: both ? '/app/website' : '/app',
-      hasWeb: layout.finalEngine === 'anton' || layout.finalEngine === 'both',
-      hasMobile: layout.finalEngine === 'dax' || layout.finalEngine === 'both',
+      hasWeb: layout.finalEngine === 'web' || layout.finalEngine === 'both',
+      hasMobile: layout.finalEngine === 'mobile' || layout.finalEngine === 'both',
       bridgeIp,
       backendPort: prep.backendPort,
       // D6 — only an EXTEND run's generated backend earns the longer-lived tier.
@@ -6412,7 +6412,7 @@ export class SandboxPipelineService {
           // build turn that follows it in the same generation — and the ledger
           // is uniquely indexed on (generation_id, call_index), so writing them
           // raw would make the idempotent ingest silently drop one set of rows.
-          // Engine build turns own 0..N, side calls own the negatives, and the
+          // Lane build turns own 0..N, side calls own the negatives, and the
           // plan turn owns this band.
           call_index: PLAN_CALL_INDEX_BASE + c.callIndex,
           agent: 'astra',
@@ -6462,7 +6462,7 @@ export class SandboxPipelineService {
       spec.onChunk?.(`\n${parsed.summary}\n\n`);
       spec.onEvent?.(
         'plan_ready',
-        JSON.stringify({ engine: 'anton', data: { summary: parsed.summary } }),
+        JSON.stringify({ engine: 'web', data: { summary: parsed.summary } }),
       );
     }
     this.log.info(
@@ -6496,7 +6496,7 @@ export class SandboxPipelineService {
     port: number;
     /** Docker container id — needed to restart opencode on the resume path. */
     containerId: string;
-    engine: Engine;
+    engine: Lane;
     platform: AstraPlatform;
     /**
      * Effective motion level of THIS workspace (web-only — a mobile engine is
@@ -6950,7 +6950,7 @@ export class SandboxPipelineService {
     generationId: string;
     userId: string;
     platform: AstraPlatform;
-    engine: Engine;
+    engine: Lane;
     workDir: string;
     /** Live dev-server port. Absent ⇒ the route gate is skipped. */
     previewPort?: number | undefined;
@@ -7468,7 +7468,7 @@ export class SandboxPipelineService {
     generationId: string;
     userId: string;
     platform: AstraPlatform;
-    engine: Engine;
+    engine: Lane;
     workDir: string;
     /** Host-published port for container :5000. Null ⇒ this project has no backend lane. */
     backendPort: number | null;
@@ -7770,7 +7770,7 @@ export class SandboxPipelineService {
     generationId: string;
     userId: string;
     platform: AstraPlatform;
-    engine: Engine;
+    engine: Lane;
     workDir: string;
     /** Host-published preview port; absent ⇒ nothing to load. */
     previewPort?: number | undefined;
@@ -8064,8 +8064,8 @@ export class SandboxPipelineService {
    * Import run-2 (generation 0ed4ed6f) logged
    * `ts_only_check {workDir:"/app/website"}` while the module it had generated sat
    * at `/app/mobile-app`. Both call sites derived the directory from the block
-   * they were in — `webDirForGate` in the `finalEngine !== 'dax'` branch,
-   * `outputDirFor('dax')` in the `=== 'dax'` one — and a `mobile_app` import over
+   * they were in — `webDirForGate` in the `finalEngine !== 'mobile'` branch,
+   * `outputDirFor('mobile')` in the `=== 'mobile'` one — and a `mobile_app` import over
    * a WEB repo makes `finalEngine` 'both', so it took the web branch and checked
    * the user's restructured web side. The gate passed without looking at a single
    * file we wrote.
@@ -8087,15 +8087,15 @@ export class SandboxPipelineService {
     generationId: string;
     userId: string;
     /** The engines that RAN — not the project's final engine. */
-    engines: readonly Engine[];
-    outputDirFor: (engine: Engine) => string;
+    engines: readonly Lane[];
+    outputDirFor: (engine: Lane) => string;
     perEngine: readonly AstraEngineRun[];
-    motionLevelFor: (engine: Engine) => MotionLevel;
+    motionLevelFor: (engine: Lane) => MotionLevel;
     partial: boolean;
     companionBackend: boolean;
     baseSha: string | null;
-    onChunk?: ((engine: Engine, text: string) => void) | undefined;
-    onEvent?: ((engine: Engine, eventName: string, data: string) => void) | undefined;
+    onChunk?: ((engine: Lane, text: string) => void) | undefined;
+    onEvent?: ((engine: Lane, eventName: string, data: string) => void) | undefined;
     abortSignal?: AbortSignal | undefined;
   }): Promise<void> {
     if (!shouldCheckTsOnly({ partial: spec.partial, companionBackend: spec.companionBackend })) {
@@ -8127,7 +8127,7 @@ export class SandboxPipelineService {
         projectId: spec.projectId,
         generationId: spec.generationId,
         userId: spec.userId,
-        platform: ws.engine === 'dax' ? 'mobile' : 'web',
+        platform: ws.engine === 'mobile' ? 'mobile' : 'web',
         engine: ws.engine,
         workDir: ws.workDir,
         partial: spec.partial,
@@ -8178,7 +8178,7 @@ export class SandboxPipelineService {
     generationId: string;
     userId: string;
     platform: AstraPlatform;
-    engine: Engine;
+    engine: Lane;
     workDir: string;
     /** This run cloned the user's own repo (import / extend / partial). */
     partial: boolean;
@@ -8708,7 +8708,7 @@ export class SandboxPipelineService {
         bridgeIp: spec.bridgeIp,
         port: spec.port,
         containerId: spec.containerId,
-        engine: spec.platform === 'mobile' ? 'dax' : 'anton',
+        engine: spec.platform === 'mobile' ? 'mobile' : 'web',
         platform: spec.platform,
         // Probed from the workspace marker above — a refine of a motion project
         // rebuilds the same heavy template, so it needs the raised budgets too.
@@ -8845,7 +8845,7 @@ export class SandboxPipelineService {
           if (healthy) {
             spec.onEvent?.(
               'backend_restarted',
-              JSON.stringify({ engine: 'anton', data: { reason: decision.reason } }),
+              JSON.stringify({ engine: 'web', data: { reason: decision.reason } }),
             );
           } else {
             // Say it out loud. A backend that did not come back is the exact
@@ -8897,7 +8897,7 @@ export class SandboxPipelineService {
         if (restarted && (await this.probePreviewPortHealthy(spec.previewPort))) {
           spec.onEvent?.(
             'preview_restarted',
-            JSON.stringify({ engine: 'anton', data: { reason: decision.reason } }),
+            JSON.stringify({ engine: 'web', data: { reason: decision.reason } }),
           );
         } else {
           this.log.warn(
@@ -8948,7 +8948,7 @@ export class SandboxPipelineService {
         generationId: spec.generationId,
         userId: spec.userId,
         platform: spec.platform,
-        engine: 'anton',
+        engine: 'web',
         workDir: '/app',
         previewPort: spec.previewPort,
         motionLevel,
@@ -9041,7 +9041,7 @@ export class SandboxPipelineService {
       try {
         const totals = await this.llmUsage.getGenerationTotals(spec.generationId);
         if (totals.hasData) {
-          const engine = spec.platform === 'mobile' ? 'dax' : 'anton';
+          const engine = spec.platform === 'mobile' ? 'mobile' : 'web';
           const tokens: RunTokenTotals = {
             input: totals.inputTokens,
             output: totals.completionTokens,
@@ -9822,7 +9822,7 @@ export class SandboxPipelineService {
   private async collectMotionGateFindings(
     containerId: string,
     outputDir: string,
-    ctx: { projectId: string; generationId: string; engine: Engine },
+    ctx: { projectId: string; generationId: string; engine: Lane },
   ): Promise<string> {
     // Sentinels let one cheap exec carry many files back; \x01 cannot appear in source.
     const FILE_SEP = '\x01FILE\x01';
@@ -10616,7 +10616,7 @@ export class SandboxPipelineService {
 
   private async stageStarterTemplate(
     containerId: string,
-    engine: Engine,
+    engine: Lane,
     outputDir: string,
     ctx: { projectId: string; generationId: string; onChunk?: (t: string) => void },
     needsDatabase = false,
@@ -10661,7 +10661,7 @@ export class SandboxPipelineService {
     const motionDowngradedForDatabase = adminPanel && motionLevel === '3d';
     const stagingMotionLevel: MotionLevel = motionDowngradedForDatabase ? 'animated' : motionLevel;
     const template =
-      engine === 'dax'
+      engine === 'mobile'
         ? 'mobile-expo'
         : adminPanel
           ? 'web-crud-db'
@@ -10706,7 +10706,7 @@ export class SandboxPipelineService {
       // so a `style` flag on an already-built standard app cannot make us claim a
       // motion library that was never staged.
       const onDisk = /MOTION_MARKER=(standard|animated|3d)/.exec(res)?.[1] as MotionLevel | undefined;
-      const effective: MotionLevel = engine === 'dax' ? 'standard' : (onDisk ?? 'standard');
+      const effective: MotionLevel = engine === 'mobile' ? 'standard' : (onDisk ?? 'standard');
       // Logged because "did this workspace get a read side at all" is the first
       // question to ask when a published edit does not appear on the site.
       const stagedContentHelper = res.includes('STAGED_CONTENT_HELPER');
@@ -12298,7 +12298,7 @@ export class SandboxPipelineService {
         workDir,
         schemaFiles: ['lib/db/schema.ts', 'src/db/schema.ts'],
         migrationsOut: 'lib/db/migrations',
-        pushLogPath: '/tmp/anton-dbpush.log',
+        pushLogPath: '/tmp/db-push.log',
       },
       { exec, db: this.schemaDb, log: this.log },
     );
@@ -12392,7 +12392,7 @@ export class SandboxPipelineService {
           workDir,
           schemaFiles: ['lib/db/schema.ts', 'src/db/schema.ts'],
           migrationsOut: 'lib/db/migrations',
-          pushLogPath: '/tmp/anton-dbpush-refine.log',
+          pushLogPath: '/tmp/db-push-refine.log',
         },
         { exec, db: this.schemaDb, log: this.log },
       );
@@ -12672,7 +12672,7 @@ export class SandboxPipelineService {
     // seeded from the baked catalog template (node_modules already present from
     // the image layer). The targeted missing-import install below still fetches
     // any genuinely-absent package, so a rare new dep is covered without paying
-    // the full install. The marker is web-only, so mobile (Dax) runs are
+    // the full install. The marker is web-only, so mobile-lane runs are
     // unaffected.
     //
     // CRITICAL: this must NOT fire when node_modules is actually MISSING. On
@@ -14336,12 +14336,12 @@ export class SandboxPipelineService {
     try {
       await this.redis.setex(`gen:${generationId}:cancelled`, cancelMarkerTtlSeconds, '1');
       // ENGINE-READABLE cooperative-cancel flag. The in-container react_agent
-      // polls `anton:cancel:{projectId}` each loop iteration (same Redis — the
+      // polls `engine:cancel:{projectId}` each loop iteration (same Redis — the
       // container's REDIS_URL is injected by core-services) and stops before the
       // next LLM call. Project-keyed because the engine agent has project_id, not
       // generationId. It's cleared at generation start (runGenerationInWarmContainer)
       // so a stale flag can't cancel a fresh run; the TTL is a backstop.
-      await this.redis.setex(`anton:cancel:${projectId}`, cancelMarkerTtlSeconds, '1');
+      await this.redis.setex(`engine:cancel:${projectId}`, cancelMarkerTtlSeconds, '1');
     } catch (err) {
       // Non-fatal — the container-status cache write below (or its
       // preservePreview skip) is the primary signal; this marker is a backstop
@@ -14412,7 +14412,7 @@ export class SandboxPipelineService {
     projectId: string,
     generationId: string,
     userId: string,
-  ): Promise<{ note?: 'anton_unreachable' | 'anton_rejected' }> {
+  ): Promise<{ note?: 'engine_unreachable' | 'engine_rejected' }> {
     await this.cancelGeneration(projectId, generationId);
 
     // Persist the terminal project status as a user-abort. The live streaming
@@ -14437,7 +14437,7 @@ export class SandboxPipelineService {
     // fixed-anton-url deployment (non-container) has no containerId and no
     // escalation to do. Anton itself no longer runs anywhere (its container
     // image was deleted, P4) — ANTON_PORT is the last known fixed port, kept
-    // only so this best-effort notification degrades to 'anton_unreachable'
+    // only so this best-effort notification degrades to 'engine_unreachable'
     // instead of throwing; the container-state flip above is authoritative.
     let antonUrl = this.config.anton.url;
     let containerId: string | null = null;
@@ -14457,7 +14457,7 @@ export class SandboxPipelineService {
         // Still escalate: no Anton endpoint does not mean no engine burning
         // money — see the scheduling comment below.
         this.scheduleCancelEscalation(containerId, projectId, generationId, null);
-        return { note: 'anton_unreachable' };
+        return { note: 'engine_unreachable' };
       }
       antonUrl = `http://${endpoints.host}:${ANTON_PORT}`;
     }
@@ -14475,15 +14475,15 @@ export class SandboxPipelineService {
     } catch {
       // Anton unreachable — container is already marked cancelled, so the
       // Kafka finalizer will skip. Pipeline will timeout on Anton's side.
-      this.log.warn({ projectId, generationId }, 'anton_cancel_unreachable');
+      this.log.warn({ projectId, generationId }, 'engine_cancel_unreachable');
       this.scheduleCancelEscalation(containerId, projectId, generationId, { cancelUrl, headers });
-      return { note: 'anton_unreachable' };
+      return { note: 'engine_unreachable' };
     }
 
     if (!antonResponse.ok) {
-      this.log.warn({ projectId, generationId, status: antonResponse.status }, 'anton_cancel_rejected');
+      this.log.warn({ projectId, generationId, status: antonResponse.status }, 'engine_cancel_rejected');
       this.scheduleCancelEscalation(containerId, projectId, generationId, { cancelUrl, headers });
-      return { note: 'anton_rejected' };
+      return { note: 'engine_rejected' };
     }
 
     // The container ALWAYS responds 200 with {cancelled, generation_id, reason}
@@ -14495,9 +14495,9 @@ export class SandboxPipelineService {
       const body = (await antonResponse.json()) as { reason?: string };
       reason = body?.reason;
     } catch (err) {
-      this.log.warn({ err, projectId, generationId }, 'anton_cancel_response_parse_failed');
+      this.log.warn({ err, projectId, generationId }, 'engine_cancel_response_parse_failed');
     }
-    this.log.info({ projectId, generationId, reason }, 'anton_cancel_ok');
+    this.log.info({ projectId, generationId, reason }, 'engine_cancel_ok');
 
     // Escalation backstop — fire-and-forget so the caller (the cancel route)
     // gets its response immediately; this is insurance on top of the primary
@@ -14518,7 +14518,7 @@ export class SandboxPipelineService {
    * POST — and Anton no longer runs anywhere (its image was deleted in P4), so
    * that POST always fails and the whole backstop had quietly become dead code.
    * On web run-4 that is what let a stopped run keep spending: the cancel route
-   * returned `anton_unreachable` from the early return above and nothing ever
+   * returned `engine_unreachable` from the early return above and nothing ever
    * pkilled the engine.
    *
    * The thing worth escalating to is the pkill/dehydrate, which needs a

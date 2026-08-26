@@ -134,7 +134,7 @@ describe('requiresDevServerRestart', () => {
 });
 
 describe('ChangedFileTracker', () => {
-  const ev = (path: string): string => JSON.stringify({ engine: 'anton', data: { path } });
+  const ev = (path: string): string => JSON.stringify({ engine: 'web', data: { path } });
 
   it('collects paths off file_write events', () => {
     const t = new ChangedFileTracker();

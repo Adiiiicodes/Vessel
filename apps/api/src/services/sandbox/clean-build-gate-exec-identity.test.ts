@@ -72,7 +72,7 @@ async function runGate(): Promise<Issued[]> {
     generationId: 'g1',
     userId: 'u1',
     platform: 'web',
-    engine: 'anton',
+    engine: 'web',
     workDir: '/app',
   });
   return issued;

@@ -37,7 +37,7 @@ export interface PreviewTarget {
 }
 
 /** Body of POST /internal/dax/preview (DAX → core-services). */
-export interface DaxPreviewNotifyBody {
+export interface PreviewNotifyBody {
   project_id: string;
   /** exp:// URL for Expo Go (already points at the proxy/LAN host). */
   exp_url?: string;

@@ -6,7 +6,7 @@
 //
 //   1. Reading the running cost from Redis (classifier + summary + main)
 //   2. Calling billingSvc.deductCreditsForAction — skipping on our-side
-//      failures only (failed_anton / failed_pipeline / timed_out)
+//      failures only (failed_engine / failed_pipeline / timed_out)
 //   3. Computing the final projects.status — `ready` only if the container
 //      handoff completed; otherwise `failed`
 //   4. Persisting the assistant message + collected SSE events
@@ -163,7 +163,7 @@ export class OnStreamEnd {
         //    client disconnects still bill (the user received partial value).
         const shouldDeduct =
             !ctx.skipBilling &&
-            reason !== 'failed_anton' &&
+            reason !== 'failed_engine' &&
             reason !== 'failed_pipeline' &&
             reason !== 'completed_no_preview' &&
             // An internal engine/proxy time-limit fired — not a user action.
@@ -231,7 +231,7 @@ export class OnStreamEnd {
 
         // 3. Compute project status.
         //    - completed                                    → ready
-        //    - failed_anton / failed_pipeline / timed_out   → failed
+        //    - failed_engine / failed_pipeline / timed_out   → failed
         //    - user stop / client disconnect                → ready iff container
         //      exists (DB row OR, when wired, the Redis container-state cache —
         //      see deps.getContainerState)
@@ -245,7 +245,7 @@ export class OnStreamEnd {
             // reported as fully complete. This run's billing is skipped above.
             projectStatus = 'ready_with_warnings';
         } else if (
-            (reason === 'failed_anton' || reason === 'failed_pipeline' || reason === 'timed_out') &&
+            (reason === 'failed_engine' || reason === 'failed_pipeline' || reason === 'timed_out') &&
             !ctx.isRefinement
         ) {
             projectStatus = 'failed';

@@ -95,7 +95,7 @@ export interface ProjectDetailDto extends ProjectCardDto {
     terminationReason: string | null;
     // Which generation engine owns the project. The frontend uses this to decide
     // which workspace tabs to show (e.g. the Phone preview tab only appears for
-    // mobile builds): 'anton' = web, 'dax' = mobile (Expo), 'both' = dual.
+    // mobile builds): 'web' = web, 'mobile' = mobile (Expo), 'both' = dual.
     engine: ProjectEngine;
     // Target platform — supersedes `engine` post-cutover (D3) and is the more
     // reliable mobile signal (set from the composer selector, not detected from

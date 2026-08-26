@@ -114,7 +114,7 @@ describe('StreamBodySchema target', () => {
 });
 
 // The composer's fourth build type. 'both' is an ENGINE SET, not a platform —
-// the route turns it into ['anton','dax'] and sends NO platform override.
+// the route turns it into ['web','mobile'] and sends NO platform override.
 describe("StreamBodySchema target 'both'", () => {
   const base = { prompt: 'build me a bakery site with a mobile app' };
 

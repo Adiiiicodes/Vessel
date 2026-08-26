@@ -64,7 +64,7 @@ function validateAnswers(answers: Answer[], defById: Map<string, SlotDefinition>
 import type { FastifyBaseLogger } from 'fastify';
 import type { SandboxPipelineService } from '../sandbox/pipeline.service.js';
 import { partialNeedsCompanionBackend } from '../sandbox/pipeline.service.js';
-import type { Engine } from '../sandbox/pipeline.service.js';
+import type { Lane } from '../sandbox/pipeline.service.js';
 import type { GitHubService } from '../github/github.service.js';
 import type { BillingService } from '../billing/billing.service.js';
 import type { ProjectsRepository } from '../project/project.repository.js';
@@ -106,9 +106,9 @@ export interface ConfirmResult {
 /** Caller-supplied generation hooks: the LLM env + SSE relays + cancel signal. */
 export interface GenerateCallbacks {
     llmEnv: Record<string, string>;
-    onChunk?: (engine: Engine, text: string) => void;
-    onEvent?: (engine: Engine, eventName: string, data: string) => void;
-    onEnginesResolved?: (engines: Engine[], reason: string) => void;
+    onChunk?: (engine: Lane, text: string) => void;
+    onEvent?: (engine: Lane, eventName: string, data: string) => void;
+    onEnginesResolved?: (engines: Lane[], reason: string) => void;
     abortSignal?: AbortSignal;
     /**
      * Astra clarifying questions (CONTRACT.md) — the plain-language "USER

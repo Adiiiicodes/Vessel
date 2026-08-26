@@ -40,7 +40,7 @@ vi.mock('../../src/services/project/project.service.js', () => ({
 
 vi.mock('../../src/services/project/project.repository.js', () => ({
   ProjectsRepository: vi.fn().mockImplementation(() => ({
-    findByIdForUser: vi.fn().mockResolvedValue({ id: 'proj-1', engine: 'anton' }),
+    findByIdForUser: vi.fn().mockResolvedValue({ id: 'proj-1', engine: 'web' }),
     insertMessage: vi.fn().mockResolvedValue({ id: 'msg-1' }),
   })),
 }));

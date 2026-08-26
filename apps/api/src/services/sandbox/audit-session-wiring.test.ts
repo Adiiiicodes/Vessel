@@ -60,7 +60,7 @@ function drive(over: Record<string, unknown> = {}): ReturnType<SandboxPipelineSe
     bridgeIp: '10.0.0.5',
     port: 8000,
     containerId: 'c1',
-    engine: 'anton',
+    engine: 'web',
     platform: 'web',
     projectId: 'p1',
     generationId: 'g1',

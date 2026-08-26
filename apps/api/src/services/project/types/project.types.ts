@@ -9,7 +9,7 @@ export type TerminationReason =
     | 'completed_no_preview'
     | 'aborted_by_user'
     | 'client_disconnect'
-    | 'failed_anton'
+    | 'failed_engine'
     | 'failed_pipeline'
     // An internal engine/proxy time-limit fired (NOT a user abort): the warm
     // path's total-duration timeout (engine-http.client's timeoutCtl), the
@@ -34,7 +34,7 @@ export type ContainerStatus =
     | 'destroyed';
 export type MessageRole = 'user' | 'assistant' | 'system';
 /** Which generation engine owns the project (drives refine routing). */
-export type ProjectEngine = 'anton' | 'dax' | 'both';
+export type ProjectEngine = 'web' | 'mobile' | 'both';
 /** A project targets exactly one platform (D3). Supersedes `engine` post-cutover. */
 export type ProjectPlatform = 'web' | 'mobile';
 

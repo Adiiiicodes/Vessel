@@ -21,7 +21,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { toString as renderQrCodeSvg } from 'qrcode';
 import { verifyPreviewToken, previewCookieName } from '../../../utils/preview-token.util.js';
 import { isSafeUpstreamHost } from '../preview-proxy.util.js';
-import type { DaxPreviewNotifyBody, PreviewTarget } from '../preview.types.js';
+import type { PreviewNotifyBody, PreviewTarget } from '../preview.types.js';
 
 /**
  * Where the "Preview on your phone" tab's content comes from — one of two
@@ -122,7 +122,7 @@ export async function previewRoutes(fastify: FastifyInstance): Promise<void> {
   // mirrors the Anton-style readiness key so existing consumers keep working.
   fastify.post(
     '/internal/dax/preview',
-    async (request: FastifyRequest<{ Body: DaxPreviewNotifyBody }>, reply: FastifyReply) => {
+    async (request: FastifyRequest<{ Body: PreviewNotifyBody }>, reply: FastifyReply) => {
       if (!internalAuthOk(request)) {
         return reply.status(preview.internalAuthSecrets.length === 0 ? 503 : 401).send({
           error:
@@ -132,7 +132,7 @@ export async function previewRoutes(fastify: FastifyInstance): Promise<void> {
         });
       }
 
-      const body = request.body ?? ({} as DaxPreviewNotifyBody);
+      const body = request.body ?? ({} as PreviewNotifyBody);
       const projectId = (body.project_id ?? '').trim();
       if (!projectId) {
         return reply.status(400).send({ error: 'project_id is required' });

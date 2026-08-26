@@ -117,7 +117,7 @@ export interface FigmaBuildRef {
   height: number;
 }
 
-/** Engine-agnostic, generation-ready design spec built from a FigmaContext. */
+/** Lane-agnostic, generation-ready design spec built from a FigmaContext. */
 export interface FigmaBuildSpec {
   source: { fileKey: string; nodeId: string; frameName: string; fetchedAt: string };
   /** Overall theme, from the frame background luminance (token usage misleads:

@@ -568,8 +568,8 @@ export async function partialGenRoutes(fastify: FastifyInstance): Promise<void> 
             // convert-to-mobile session runs Dax (Expo); everything else runs Anton.
             const projectEngine =
                 session.mode === 'convert' && session.conversion_spec?.targetPlatform === 'mobile'
-                    ? 'dax'
-                    : 'anton';
+                    ? 'mobile'
+                    : 'web';
             // Tee every generate frame into the project-keyed durable pipeline so
             // the /projects/[id] page's live feed + timeline see a convert run.
             // The generation id was minted by analyze and persisted on the session

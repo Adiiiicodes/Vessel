@@ -19,7 +19,7 @@ import { validateLlmRouting } from './services/controller/llm-routing.js';
  */
 function routableModels(): Record<string, string> {
   return {
-    // Engine (in-container opencode harness).
+    // Lane (in-container opencode harness).
     ASTRA_MODEL: config.astra.model,
     ASTRA_SMALL_MODEL: config.astra.smallModel,
     ASTRA_PLANNER_MODEL: config.astra.plannerModel,

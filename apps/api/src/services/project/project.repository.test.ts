@@ -29,7 +29,7 @@ describe('ProjectsRepository.listForUser cursor (mocked pool)', () => {
             user_id: 'u1',
             title: 'X',
             summary: null,
-            engine: 'anton',
+            engine: 'web',
             platform: 'web',
             astra_session_id: null,
             status: 'ready',
@@ -386,11 +386,11 @@ describe.skipIf(!TEST_DB_URL)('ProjectsRepository', () => {
         it('marks the project failed without artifact_url', async () => {
             await repo.updateOnTermination(projectId, {
                 status: 'failed',
-                termination_reason: 'failed_anton',
+                termination_reason: 'failed_engine',
             });
             const p = await repo.findByIdForUser(projectId, userId);
             expect(p?.status).toBe('failed');
-            expect(p?.termination_reason).toBe('failed_anton');
+            expect(p?.termination_reason).toBe('failed_engine');
             expect(p?.artifact_url).toBeNull();
         });
 

@@ -184,43 +184,43 @@ describe('shouldCheckTsOnly', () => {
 describe('tsOnlyGateWorkspaces', () => {
   /** decideOutputLayout's rule, restated so these cases read as the real thing. */
   const dirFor = (isDual: boolean) => (engine: string) =>
-    isDual ? (engine === 'anton' ? '/app/website' : '/app/mobile-app') : '/app';
+    isDual ? (engine === 'web' ? '/app/website' : '/app/mobile-app') : '/app';
 
   it('THE DEFECT: a mobile_app import over a web repo checks /app/mobile-app', () => {
-    // existingEngine 'anton' + target 'dax' ⇒ isDual, finalEngine 'both'.
+    // existingEngine 'web' + target 'mobile' ⇒ isDual, finalEngine 'both'.
     // Only dax RAN, so /app/mobile-app is the only thing we authored.
     expect(
-      tsOnlyGateWorkspaces({ engines: ['dax'], outputDirFor: dirFor(true) }),
-    ).toEqual([{ engine: 'dax', workDir: '/app/mobile-app' }]);
+      tsOnlyGateWorkspaces({ engines: ['mobile'], outputDirFor: dirFor(true) }),
+    ).toEqual([{ engine: 'mobile', workDir: '/app/mobile-app' }]);
   });
 
   it('a dual run that ran BOTH engines checks both directories', () => {
     expect(
-      tsOnlyGateWorkspaces({ engines: ['anton', 'dax'], outputDirFor: dirFor(true) }),
+      tsOnlyGateWorkspaces({ engines: ['web', 'mobile'], outputDirFor: dirFor(true) }),
     ).toEqual([
-      { engine: 'anton', workDir: '/app/website' },
-      { engine: 'dax', workDir: '/app/mobile-app' },
+      { engine: 'web', workDir: '/app/website' },
+      { engine: 'mobile', workDir: '/app/mobile-app' },
     ]);
   });
 
   it('a plain web run checks /app', () => {
     expect(
-      tsOnlyGateWorkspaces({ engines: ['anton'], outputDirFor: dirFor(false) }),
-    ).toEqual([{ engine: 'anton', workDir: '/app' }]);
+      tsOnlyGateWorkspaces({ engines: ['web'], outputDirFor: dirFor(false) }),
+    ).toEqual([{ engine: 'web', workDir: '/app' }]);
   });
 
   it('a mobile-only run checks /app', () => {
     expect(
-      tsOnlyGateWorkspaces({ engines: ['dax'], outputDirFor: dirFor(false) }),
-    ).toEqual([{ engine: 'dax', workDir: '/app' }]);
+      tsOnlyGateWorkspaces({ engines: ['mobile'], outputDirFor: dirFor(false) }),
+    ).toEqual([{ engine: 'mobile', workDir: '/app' }]);
   });
 
   it('never probes or repairs the same directory twice', () => {
     // A non-dual layout maps every engine to /app; two probes there would also
     // mean two repair turns rewriting the same files.
     expect(
-      tsOnlyGateWorkspaces({ engines: ['anton', 'dax'], outputDirFor: dirFor(false) }),
-    ).toEqual([{ engine: 'anton', workDir: '/app' }]);
+      tsOnlyGateWorkspaces({ engines: ['web', 'mobile'], outputDirFor: dirFor(false) }),
+    ).toEqual([{ engine: 'web', workDir: '/app' }]);
   });
 
   it('no engines ran ⇒ nothing to check', () => {

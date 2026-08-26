@@ -20,7 +20,7 @@
  *  2. Under PM2 cluster mode the cancel request can land on a **different
  *     worker** than the one driving the generation, at which point even the
  *     generation-keyed route's map is the wrong process's map.
- *  3. `anton:cancel:{projectId}`, the flag documented as the engine-readable
+ *  3. `engine:cancel:{projectId}`, the flag documented as the engine-readable
  *     cooperative cancel, has no reader anywhere — the in-container
  *     `react_agent` that polled it belongs to the retired Anton engine.
  *

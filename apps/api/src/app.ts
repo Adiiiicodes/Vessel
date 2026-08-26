@@ -155,7 +155,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   // B3 — Anton HTTP client factory + B4 — ResumeService (advisory-locked).
   // B9 — auth mode (shared-secret header vs mTLS) is selected inside the
-  // factory via buildAntonDispatcher; we pass the whole docker config so it
+  // factory via buildInternalDispatcher; we pass the whole docker config so it
   // can read both INTERNAL_SHARED_SECRET and INTERNAL_MTLS_* on demand.
   // Constructed BEFORE ResumeService: resume re-registers the preview target
   // (P3), so the registry has to exist by the time the service is built.

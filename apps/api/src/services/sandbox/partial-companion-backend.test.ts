@@ -31,7 +31,7 @@ function specFor(scope: PartialScope): ConfirmedSpec {
 }
 
 describe('engineForPartialScope', () => {
-  it('routes the mobile scopes to dax and the web scopes to anton', () => {
+  it('routes the mobile scopes to mobile and the web scopes to web', () => {
     const routed: Record<PartialScope, string> = {
       web_frontend: engineForPartialScope('web_frontend'),
       web_backend: engineForPartialScope('web_backend'),
@@ -41,16 +41,16 @@ describe('engineForPartialScope', () => {
       module: engineForPartialScope('module'),
     };
     expect(routed).toEqual({
-      web_frontend: 'anton',
-      web_backend: 'anton',
-      mobile_app: 'dax',
+      web_frontend: 'web',
+      web_backend: 'web',
+      mobile_app: 'mobile',
       // Pairing C builds a SERVER, but the source repo is the Expo app: routing it
       // to dax keeps the final engine single ⇒ outputDirFor '/app' ⇒ `server/` is
       // staged beside the cloned app rather than the app being moved to
       // /app/website by the single→dual restructure.
-      mobile_backend: 'dax',
-      admin_panel: 'anton',
-      module: 'anton',
+      mobile_backend: 'mobile',
+      admin_panel: 'web',
+      module: 'web',
     });
   });
 });

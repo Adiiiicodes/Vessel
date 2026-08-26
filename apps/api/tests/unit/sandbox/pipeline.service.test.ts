@@ -20,17 +20,17 @@ import {
 import type { PartialScope } from '../../../src/services/generation/types/partial-gen.types.js';
 
 describe('partial-gen engine routing (B-M3-05)', () => {
-  it('routes a mobile gap to Dax and web gaps to Anton', () => {
-    expect(engineForPartialScope('mobile_app' as PartialScope)).toBe('dax');
+  it('routes a mobile gap to the mobile lane and web gaps to the web lane', () => {
+    expect(engineForPartialScope('mobile_app' as PartialScope)).toBe('mobile');
     for (const s of ['web_frontend', 'web_backend', 'admin_panel', 'module'] as const) {
-      expect(engineForPartialScope(s)).toBe('anton');
+      expect(engineForPartialScope(s)).toBe('web');
     }
   });
 
-  it('detects the existing half: an Expo/RN repo is Dax, anything else is Anton', () => {
-    expect(existingEngineFromWorkspaceProbe('expo\n')).toBe('dax');
-    expect(existingEngineFromWorkspaceProbe('web\n')).toBe('anton');
-    expect(existingEngineFromWorkspaceProbe('')).toBe('anton');
+  it('detects the existing half: an Expo/RN repo is mobile, anything else is web', () => {
+    expect(existingEngineFromWorkspaceProbe('expo\n')).toBe('mobile');
+    expect(existingEngineFromWorkspaceProbe('web\n')).toBe('web');
+    expect(existingEngineFromWorkspaceProbe('')).toBe('web');
   });
 });
 

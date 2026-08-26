@@ -53,7 +53,7 @@ interface Harness {
 function makePipeline(opts: {
   layout: 'dual' | 'single' | 'website-only';
   mobileHostPort?: number | null;
-  engine?: 'anton' | 'dax' | 'both' | null;
+  engine?: 'web' | 'mobile' | 'both' | null;
   fileCount?: number;
 }): Harness {
   const setState = vi.fn().mockResolvedValue(undefined);
@@ -192,7 +192,7 @@ describe('hydrateAndBootPreview — DUAL layout', () => {
   // The probe is the gate, not the row: a project whose engine column was never
   // written back must still get both of its previews.
   it('uses the on-disk layout even when projects.engine is not "both"', async () => {
-    const { svc, boot } = makePipeline({ layout: 'dual', engine: 'anton' });
+    const { svc, boot } = makePipeline({ layout: 'dual', engine: 'web' });
     await resume(svc);
     expect(boot).toHaveBeenCalledTimes(2);
     expect(boot.mock.calls.map((c) => c[3] as string)).toEqual(['/app/website', '/app/mobile-app']);
@@ -203,7 +203,7 @@ describe('hydrateAndBootPreview — SINGLE layout is unchanged', () => {
   it('boots from /app and never touches the mobile lane', async () => {
     const { svc, boot, inspectMobileHostPort } = makePipeline({
       layout: 'single',
-      engine: 'anton',
+      engine: 'web',
     });
     const url = await resume(svc);
 
@@ -217,7 +217,7 @@ describe('hydrateAndBootPreview — SINGLE layout is unchanged', () => {
   // A resume lands in a brand-new container, so any carried-over mobilePort is
   // dead or recycled. Single-engine resumes must leave the lane cleared.
   it('clears the stale mobile lane in the container state', async () => {
-    const { svc, setState } = makePipeline({ layout: 'single', engine: 'dax' });
+    const { svc, setState } = makePipeline({ layout: 'single', engine: 'mobile' });
     await resume(svc);
     expect(setState).toHaveBeenCalledWith(PROJECT, { mobilePort: 0, mobilePreviewUrl: '' });
   });

@@ -157,7 +157,7 @@ describe('ContainerLauncher.buildCreateOptions', () => {
     expect(opts.HostConfig?.NetworkMode).toBe('microdolphin_sandbox');
     expect(opts.HostConfig?.PortBindings?.['3000/tcp']?.[0]?.HostPort).toBe('8100');
     expect(opts.HostConfig?.PortBindings?.['5000/tcp']?.[0]?.HostPort).toBe('9100');
-    // Engine source is BAKED into the image; no read-only binds by default. The
+    // Lane source is BAKED into the image; no read-only binds by default. The
     // dev-only BIND_MOUNT_SOURCE overlay (tested separately) is the only path
     // that adds Binds, so without it Binds is omitted entirely.
     expect(opts.HostConfig?.Binds).toBeUndefined();

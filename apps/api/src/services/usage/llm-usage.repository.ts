@@ -450,7 +450,7 @@ export class LlmUsageRepository {
               --                     — the refine path's side calls were left at
               --                     the default.
               --
-              -- Engine rows (call_index >= 0) are the reliable ones: the tag is
+              -- Lane rows (call_index >= 0) are the reliable ones: the tag is
               -- stated by the caller and latched for the whole generation. The
               -- (call_index < 0) sort key puts them first, since false sorts
               -- before true, so the build turn at index 0 answers. A generation

@@ -10,26 +10,26 @@
 
 import { describe, it, expect } from 'vitest';
 import { attachmentAssetTargetDir, buildAstraPrompt } from './pipeline.service.js';
-import type { Engine } from './pipeline.service.js';
+import type { Lane } from './pipeline.service.js';
 
 describe('attachmentAssetTargetDir', () => {
   const singleOutputDir = (): string => '/app';
-  const dualOutputDir = (engine: Engine): string =>
-    engine === 'dax' ? '/app/mobile-app' : '/app/website';
+  const dualOutputDir = (engine: Lane): string =>
+    engine === 'mobile' ? '/app/mobile-app' : '/app/website';
 
-  it('picks public/attachments for a web (anton) engine, single-app layout', () => {
-    expect(attachmentAssetTargetDir('anton', singleOutputDir)).toBe('/app/public/attachments');
+  it('picks public/attachments for a web-lane, single-app layout', () => {
+    expect(attachmentAssetTargetDir('web', singleOutputDir)).toBe('/app/public/attachments');
   });
 
-  it('picks assets/attachments for a mobile (dax) engine, single-app layout', () => {
-    expect(attachmentAssetTargetDir('dax', singleOutputDir)).toBe('/app/assets/attachments');
+  it('picks assets/attachments for a mobile-lane, single-app layout', () => {
+    expect(attachmentAssetTargetDir('mobile', singleOutputDir)).toBe('/app/assets/attachments');
   });
 
   it('is layout-aware — dual build nests under each engine\'s own sibling dir', () => {
-    expect(attachmentAssetTargetDir('anton', dualOutputDir)).toBe(
+    expect(attachmentAssetTargetDir('web', dualOutputDir)).toBe(
       '/app/website/public/attachments',
     );
-    expect(attachmentAssetTargetDir('dax', dualOutputDir)).toBe(
+    expect(attachmentAssetTargetDir('mobile', dualOutputDir)).toBe(
       '/app/mobile-app/assets/attachments',
     );
   });

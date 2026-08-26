@@ -125,16 +125,16 @@ describe('OnStreamEnd', () => {
         expect(m.repo.incrementRefinementCount).not.toHaveBeenCalled();
     });
 
-    it('on failed_anton: does NOT deduct, marks failed', async () => {
+    it('on failed_engine: does NOT deduct, marks failed', async () => {
         const m = makeMocks();
         const handler = new OnStreamEnd(m);
 
-        await handler.handle(makeCtx(), 'failed_anton');
+        await handler.handle(makeCtx(), 'failed_engine');
 
         expect(m.billingSvc.deductCreditsForAction).not.toHaveBeenCalled();
         expect(m.repo.updateOnTermination).toHaveBeenCalledWith('proj-1', {
             status: 'failed',
-            termination_reason: 'failed_anton',
+            termination_reason: 'failed_engine',
         });
         expect(m.titleGen.generateAndPersist).not.toHaveBeenCalled();
         expect(m.costBuffer.clear).toHaveBeenCalledWith('gen-1');

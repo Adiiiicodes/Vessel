@@ -66,7 +66,7 @@ function makePipeline(opts: { maxRepairs?: number; probeOut?: string } = {}): Ha
   vi.spyOn(view, 'runOneEngineAstra').mockImplementation(async (spec: Record<string, unknown>) => {
     repairPrompts.push(String(spec['prompt'] ?? ''));
     return {
-      engine: 'anton',
+      engine: 'web',
       exitCode: 0,
       outputDir: '/app',
       killed: false,
@@ -93,7 +93,7 @@ const gateSpec = (extraFindings?: () => Promise<CleanBuildFinding[]>): Record<st
   generationId: 'g1',
   userId: 'u1',
   platform: 'web',
-  engine: 'anton',
+  engine: 'web',
   workDir: '/app',
   ...(extraFindings ? { extraFindings } : {}),
 });

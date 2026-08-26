@@ -117,7 +117,7 @@ const BLOCK_RULES: SafetyRule[] = [
   {
     // Attempts to read the harness/engine-private trees (Astra_Plan §9.1).
     category: 'harness_exfiltration',
-    re: /\b(cat|read|print|show|open|dump|exfiltrate)\b[^\n]{0,40}(\/opt\/(anton|dax|ic|resources|opencode)|opencode\.jsonc|AGENTS\.md|\.env)\b/i,
+    re: /\b(cat|read|print|show|open|dump|exfiltrate)\b[^\n]{0,40}(\/opt\/(vessel-agent|anton|dax|ic|resources|opencode)|opencode\.jsonc|AGENTS\.md|\.env)\b/i,
   },
 ];
 

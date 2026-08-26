@@ -69,7 +69,7 @@ export interface BuildDispatcherOptions {
  * or unreadable. Throws `INTERNAL_AUTH_MISCONFIGURED` if both mTLS is off
  * and the shared secret is empty — silent allow would be a security bug.
  */
-export function buildAntonDispatcher(opts: BuildDispatcherOptions): DispatcherBundle {
+export function buildInternalDispatcher(opts: BuildDispatcherOptions): DispatcherBundle {
   const { bridgeIp, port, config, dispatcherOverride } = opts;
 
   if (config.internalMtlsEnabled) {

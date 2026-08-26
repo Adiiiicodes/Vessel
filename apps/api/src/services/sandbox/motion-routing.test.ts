@@ -27,12 +27,12 @@ import {
  * for the adminPanel=true matrix (including the 3d→animated downgrade).
  */
 function templateFor(
-  engine: 'anton' | 'dax',
+  engine: 'web' | 'mobile',
   motionLevel: MotionLevel,
   needsDatabase: boolean,
   adminPanel = false,
 ): string {
-  return engine === 'dax'
+  return engine === 'mobile'
     ? 'mobile-expo'
     : adminPanel
       ? 'web-crud-db'
@@ -61,13 +61,13 @@ function scaffoldFor(
 
 describe('motion template selection', () => {
   it('routes animated and 3d web builds to web-experience', () => {
-    expect(templateFor('anton', 'animated', false)).toBe('web-experience');
-    expect(templateFor('anton', '3d', false)).toBe('web-experience');
+    expect(templateFor('web', 'animated', false)).toBe('web-experience');
+    expect(templateFor('web', '3d', false)).toBe('web-experience');
   });
 
   it('keeps standard web builds on the existing templates', () => {
-    expect(templateFor('anton', 'standard', false)).toBe('web-blank');
-    expect(templateFor('anton', 'standard', true)).toBe('web-crud-db');
+    expect(templateFor('web', 'standard', false)).toBe('web-blank');
+    expect(templateFor('web', 'standard', true)).toBe('web-crud-db');
   });
 
   it('prefers the motion template over the DB template — WITHOUT an admin panel', () => {
@@ -77,25 +77,25 @@ describe('motion template selection', () => {
     // (not a bare `needsDatabase` from prompt keywords) forces the DB template
     // over motion — see webScaffoldFor's doc comment for why companionBackend/
     // dual builds still need motion to win here.
-    expect(templateFor('anton', '3d', true)).toBe('web-experience');
+    expect(templateFor('web', '3d', true)).toBe('web-experience');
   });
 
   it('an ADMIN PANEL outranks motion — the panel needs the real lib/db/schema.ts', () => {
     // This is the night3/admin-db-precedence fix: before it, this returned
     // 'web-experience' (no db layer at all), so provisionAppDatabase found
     // nothing to provision and the panel's DB capability never turned on.
-    expect(templateFor('anton', '3d', true, true)).toBe('web-crud-db');
-    expect(templateFor('anton', 'animated', true, true)).toBe('web-crud-db');
-    expect(templateFor('anton', 'standard', true, true)).toBe('web-crud-db');
+    expect(templateFor('web', '3d', true, true)).toBe('web-crud-db');
+    expect(templateFor('web', 'animated', true, true)).toBe('web-crud-db');
+    expect(templateFor('web', 'standard', true, true)).toBe('web-crud-db');
     // Even with no OTHER database signal at all — admin_panel alone forces it
     // (dataIntentNeedsAdminPanel / spec.adminPanel already force needsDatabase
     // upstream, but the template rule itself must not depend on that plumbing).
-    expect(templateFor('anton', '3d', false, true)).toBe('web-crud-db');
+    expect(templateFor('web', '3d', false, true)).toBe('web-crud-db');
   });
 
   it('never applies motion to a mobile build', () => {
-    expect(templateFor('dax', '3d', false)).toBe('mobile-expo');
-    expect(templateFor('dax', 'animated', true)).toBe('mobile-expo');
+    expect(templateFor('mobile', '3d', false)).toBe('mobile-expo');
+    expect(templateFor('mobile', 'animated', true)).toBe('mobile-expo');
   });
 
   it('keeps the staged template and the prompt scaffold in lock-step', () => {
@@ -104,7 +104,7 @@ describe('motion template selection', () => {
     const levels: MotionLevel[] = ['standard', 'animated', '3d'];
     for (const level of levels) {
       for (const db of [false, true]) {
-        const template = templateFor('anton', level, db);
+        const template = templateFor('web', level, db);
         const scaffold = scaffoldFor('web', level, db);
         expect(scaffold === 'web-experience').toBe(template === 'web-experience');
       }
@@ -536,29 +536,29 @@ describe('style routing beyond landing (web, dual, mobile-ignore, standard)', ()
   it('web + animated: web-experience template, MOTION directives, no DB scaffold contest', () => {
     // needsDatabase=true (a "CRUD app" is the opposite of a landing page) — motion
     // still wins, because template selection is NOT purpose-gated, only engine-gated.
-    expect(templateFor('anton', 'animated', true)).toBe('web-experience');
+    expect(templateFor('web', 'animated', true)).toBe('web-experience');
     const p = buildAstraPrompt(prompt, { scaffold: 'web-experience', motionLevel: 'animated' });
     expect(p).toMatch(/MOTION:/);
   });
 
   it('web + 3d: web-experience template, the full 3D directive set', () => {
-    expect(templateFor('anton', '3d', true)).toBe('web-experience');
+    expect(templateFor('web', '3d', true)).toBe('web-experience');
     const p = buildAstraPrompt(prompt, { scaffold: 'web-experience', motionLevel: '3d' });
     expect(p).toMatch(/Hero3D/);
     expect(p).toMatch(/Scene3DStory/);
   });
 
   it('both (dual web+mobile) + animated: the web half gets motion, the mobile half never does', () => {
-    const engines: Array<'anton' | 'dax'> = ['anton', 'dax'];
+    const engines: Array<'web' | 'mobile'> = ['web', 'mobile'];
     const requestedMotionLevel: MotionLevel = 'animated';
     for (const engine of engines) {
       // The exact rule from runGenerationInWarmContainer's stageStarterTemplate loop:
-      // `engine === 'dax' ? 'standard' : requestedMotionLevel`.
-      const effective: MotionLevel = engine === 'dax' ? 'standard' : requestedMotionLevel;
+      // `engine === 'mobile' ? 'standard' : requestedMotionLevel`.
+      const effective: MotionLevel = engine === 'mobile' ? 'standard' : requestedMotionLevel;
       const template = templateFor(engine, effective, true);
-      const platform = engine === 'dax' ? 'mobile' : 'web';
+      const platform = engine === 'mobile' ? 'mobile' : 'web';
       const scaffold = scaffoldFor(platform, effective, true);
-      if (engine === 'anton') {
+      if (engine === 'web') {
         expect(template).toBe('web-experience');
         expect(scaffold).toBe('web-experience');
       } else {
@@ -570,7 +570,7 @@ describe('style routing beyond landing (web, dual, mobile-ignore, standard)', ()
 
   it('mobile ignores style entirely — a mobile-only build never sees MOTION, at any requested level', () => {
     for (const requested of ['animated', '3d'] as MotionLevel[]) {
-      expect(templateFor('dax', requested, false)).toBe('mobile-expo');
+      expect(templateFor('mobile', requested, false)).toBe('mobile-expo');
       const p = buildAstraPrompt(prompt, { scaffold: 'mobile', motionLevel: 'standard' });
       expect(p).not.toMatch(/MOTION:/);
       // sanity: the requested level is never even what dax gets staged with —

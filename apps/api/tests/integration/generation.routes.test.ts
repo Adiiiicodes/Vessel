@@ -110,7 +110,7 @@ vi.mock('../../src/services/project/onStreamEnd.js', () => {
         // because it already billed via deductInBackground, so this must NOT
         // double-charge. (Only the legacy direct-Anton path bills here.)
         if (ctx.skipBilling) return;
-        if (reason === 'failed_anton' || reason === 'failed_pipeline') return;
+        if (reason === 'failed_engine' || reason === 'failed_pipeline') return;
         const mainCostCents = extractMainCostFromContent(ctx.assembledContent);
         await deps.billingSvc.deductCreditsForAction(ctx.userId, {
           action_type: ctx.isRefinement ? 'revision' : 'full_web_app',
@@ -632,7 +632,7 @@ function makeWarmPipelineMock(): ReturnType<typeof vi.fn> {
           engines = decision.engines;
         }
       } else {
-        engines = spec.engines ?? ['anton'];
+        engines = spec.engines ?? ['web'];
       }
       if (blocked) {
         return {
@@ -1112,7 +1112,7 @@ describe('Generation routes — billing post-deduct', () => {
 // now recognizes ONLY Anton's four actual terminal events (pipeline_complete/
 // _error/_timeout/_cancelled, confirmed against Anton-v2/server/routes/
 // stream.py) — a clean stream close with none of those present is treated as
-// a silently-died pipeline ('failed_anton', not billed), since a healthy Anton
+// a silently-died pipeline ('failed_engine', not billed), since a healthy Anton
 // run always emits pipeline_complete. `complete` was never a real Anton event
 // name; keeping these fixtures on it would now (correctly) assert a dead run
 // bills as a success, which is exactly the bug STREAM-1 fixes.
@@ -1259,7 +1259,7 @@ describe('Generation routes — scroll-video clip metering', () => {
         onEnginesResolved?: (engines: string[], reason: string) => void;
         onMediaClipGenerated?: () => void;
       }) => {
-        const engines = spec.engines ?? ['anton'];
+        const engines = spec.engines ?? ['web'];
         spec.onEnginesResolved?.(engines, 'test');
         // Fired from the media job mid-run, exactly where the real pipeline
         // fires it (after fal returned, before the generation finishes).

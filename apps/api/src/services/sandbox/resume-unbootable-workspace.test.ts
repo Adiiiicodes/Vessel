@@ -99,7 +99,7 @@ function makePipeline(opts: {
     opts.withRepo === false
       ? undefined
       : {
-          getEngine: vi.fn().mockResolvedValue(opts.layout === 'dual' ? 'both' : 'anton'),
+          getEngine: vi.fn().mockResolvedValue(opts.layout === 'dual' ? 'both' : 'web'),
           updateOnTermination,
         }
   ) as never;

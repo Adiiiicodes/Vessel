@@ -35,7 +35,7 @@ import type {
 /** Owner-scoped subset of the projects row this service needs. */
 interface OwnedProject {
   platform: 'web' | 'mobile' | null;
-  engine: 'anton' | 'dax' | 'both' | null;
+  engine: 'web' | 'mobile' | 'both' | null;
   status: string;
   title: string | null;
   artifact_url: string | null;
@@ -505,7 +505,7 @@ export class ApkBuildService {
   private isMobile(project: OwnedProject): boolean {
     if (project.platform === 'mobile') return true;
     if (project.platform === 'web') return false;
-    return project.engine === 'dax' || project.engine === 'both';
+    return project.engine === 'mobile' || project.engine === 'both';
   }
 
   /** Best transition timestamp for the FE (finished > started > created). */

@@ -104,7 +104,7 @@ async function runGateWithDeadProbe(h: Harness): Promise<{ containerLost: boolea
     generationId: 'g1',
     userId: 'u1',
     platform: 'web',
-    engine: 'anton',
+    engine: 'web',
     workDir: '/app',
     previewPort: 3000,
   });

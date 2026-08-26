@@ -151,7 +151,7 @@ describe('SandboxPipelineService.cancelEnginePipeline', () => {
     expect(result).toEqual({});
   });
 
-  it('returns note:anton_unreachable when anton.url is empty and the container bridge IP cannot be resolved (warm mode)', async () => {
+  it('returns note:engine_unreachable when anton.url is empty and the container bridge IP cannot be resolved (warm mode)', async () => {
     const { svc, setState, getState, getContainerEndpoints } = makeService({
       antonUrl: '',
       engineEndpoints: null,
@@ -161,7 +161,7 @@ describe('SandboxPipelineService.cancelEnginePipeline', () => {
     expect(getState).toHaveBeenCalledWith('p1');
     expect(getContainerEndpoints).toHaveBeenCalledWith('c1');
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(result).toEqual({ note: 'anton_unreachable' });
+    expect(result).toEqual({ note: 'engine_unreachable' });
   });
 
   it('warm mode (anton.url empty): resolves the container bridge IP via getState/getContainerEndpoints and POSTs the cancel there', async () => {
@@ -185,18 +185,18 @@ describe('SandboxPipelineService.cancelEnginePipeline', () => {
     expect(result).toEqual({});
   });
 
-  it('returns note:anton_unreachable when the Anton POST throws', async () => {
+  it('returns note:engine_unreachable when the Anton POST throws', async () => {
     fetchMock.mockRejectedValue(new Error('ECONNREFUSED'));
     const { svc } = makeService();
     const result = await svc.cancelEnginePipeline('p1', 'g1', 'u1');
-    expect(result).toEqual({ note: 'anton_unreachable' });
+    expect(result).toEqual({ note: 'engine_unreachable' });
   });
 
-  it('returns note:anton_rejected when Anton answers non-2xx', async () => {
+  it('returns note:engine_rejected when Anton answers non-2xx', async () => {
     fetchMock.mockResolvedValue({ ok: false, status: 404 });
     const { svc } = makeService();
     const result = await svc.cancelEnginePipeline('p1', 'g1', 'u1');
-    expect(result).toEqual({ note: 'anton_rejected' });
+    expect(result).toEqual({ note: 'engine_rejected' });
   });
 
   it('skips the status persist when no projectsRepo is wired (still cancels)', async () => {
@@ -291,7 +291,7 @@ describe('SandboxPipelineService.cancelEnginePipeline — grace-then-escalate ba
   // Anton's container image was deleted in P4, so the primary cancel POST
   // ALWAYS fails on a live deployment. The escalation used to be reachable
   // only after that POST succeeded, which made the entire backstop dead code:
-  // on web run-4 the cancel route returned `anton_unreachable` and nothing
+  // on web run-4 the cancel route returned `engine_unreachable` and nothing
   // ever pkilled the engine, which billed for 14 more minutes.
   // ---------------------------------------------------------------------
 
@@ -303,7 +303,7 @@ describe('SandboxPipelineService.cancelEnginePipeline — grace-then-escalate ba
     const result = await svc.cancelEnginePipeline('p1', 'g1', 'u1');
     await vi.advanceTimersByTimeAsync(20_000);
 
-    expect(result).toEqual({ note: 'anton_unreachable' });
+    expect(result).toEqual({ note: 'engine_unreachable' });
     expect(dehydrateWorkspace).toHaveBeenCalledWith('c1', 'p1');
   });
 
@@ -315,7 +315,7 @@ describe('SandboxPipelineService.cancelEnginePipeline — grace-then-escalate ba
     const result = await svc.cancelEnginePipeline('p1', 'g1', 'u1');
     await vi.advanceTimersByTimeAsync(20_000);
 
-    expect(result).toEqual({ note: 'anton_rejected' });
+    expect(result).toEqual({ note: 'engine_rejected' });
   });
 
   it('no resolvable engine endpoint still escalates on the containerId we do have', async () => {
@@ -328,7 +328,7 @@ describe('SandboxPipelineService.cancelEnginePipeline — grace-then-escalate ba
     const result = await svc.cancelEnginePipeline('p1', 'g1', 'u1');
     await vi.advanceTimersByTimeAsync(20_000);
 
-    expect(result).toEqual({ note: 'anton_unreachable' });
+    expect(result).toEqual({ note: 'engine_unreachable' });
     expect(dehydrateWorkspace).toHaveBeenCalledWith('c1', 'p1');
   });
 

@@ -82,7 +82,7 @@ function makeProjectRow(overrides: Partial<ProjectRow> = {}): ProjectRow {
         user_id: 'u1',
         title: 'My app',
         summary: null,
-        engine: 'anton',
+        engine: 'web',
         platform: 'web',
         astra_session_id: null,
         status: 'ready',
@@ -154,8 +154,8 @@ describe('ProjectsService.listForUser', () => {
             lastActivityAt: '2026-05-13T10:00:00.000Z',
             createdAt: '2026-05-13T09:00:00.000Z',
             containerStatus: null,
-            // makeProjectRow defaults: engine 'anton' / platform 'web'.
-            engine: 'anton',
+            // makeProjectRow defaults: engine 'web' / platform 'web'.
+            engine: 'web',
             platform: 'web',
         });
         expect(result.nextCursor).toBeNull();
@@ -178,7 +178,7 @@ describe('ProjectsService.listForUser', () => {
         listForUser.mockResolvedValue({
             items: [
                 makeProjectRow({ id: 'dual', engine: 'both', platform: 'web' }),
-                makeProjectRow({ id: 'mobile', engine: 'dax', platform: 'mobile' }),
+                makeProjectRow({ id: 'mobile', engine: 'mobile', platform: 'mobile' }),
             ],
             nextCursor: null,
         });
@@ -186,7 +186,7 @@ describe('ProjectsService.listForUser', () => {
         const result = await svc.listForUser('u1', { limit: 20 });
 
         expect(result.items[0]).toMatchObject({ engine: 'both', platform: 'web' });
-        expect(result.items[1]).toMatchObject({ engine: 'dax', platform: 'mobile' });
+        expect(result.items[1]).toMatchObject({ engine: 'mobile', platform: 'mobile' });
     });
 
     it('defaults engine/platform to null on a schema-drifted row missing them', async () => {

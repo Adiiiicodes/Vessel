@@ -70,7 +70,7 @@ async function driveTurn(motionLevel: MotionLevel | undefined): Promise<DrivenGu
     bridgeIp: '10.0.0.5',
     port: 8000,
     containerId: 'c1',
-    engine: 'anton',
+    engine: 'web',
     platform: 'web',
     motionLevel,
     projectId: 'p1',

@@ -1,6 +1,6 @@
 // Unit tests for the B9 internal-http helper.
 //
-// We cover both modes of `buildAntonDispatcher` and both modes of
+// We cover both modes of `buildInternalDispatcher` and both modes of
 // `validateIncomingInternal`, plus the misconfiguration guard rails.
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { MockAgent } from 'undici';
 import type { FastifyRequest } from 'fastify';
 import {
-  buildAntonDispatcher,
+  buildInternalDispatcher,
   validateIncomingInternal,
   HEADER_XFCC,
   HEADER_INTERNAL_TOKEN,
@@ -31,9 +31,9 @@ function fakeRequest(headers: Record<string, string | string[] | undefined>): Fa
   return { headers } as unknown as FastifyRequest;
 }
 
-describe('buildAntonDispatcher — shared-secret mode (V1)', () => {
+describe('buildInternalDispatcher — shared-secret mode (V1)', () => {
   it('returns http origin + token header', () => {
-    const bundle = buildAntonDispatcher({
+    const bundle = buildInternalDispatcher({
       bridgeIp: '172.30.0.5',
       port: 3000,
       config: sharedSecretConfig(),
@@ -46,7 +46,7 @@ describe('buildAntonDispatcher — shared-secret mode (V1)', () => {
   it('throws INTERNAL_AUTH_MISCONFIGURED when shared secret is empty and mTLS off', () => {
     const cfg: InternalAuthConfig = { ...sharedSecretConfig(), internalSharedSecret: '' };
     expect(() =>
-      buildAntonDispatcher({
+      buildInternalDispatcher({
         bridgeIp: '172.30.0.5',
         port: 3000,
         config: cfg,
@@ -56,12 +56,12 @@ describe('buildAntonDispatcher — shared-secret mode (V1)', () => {
   });
 });
 
-describe('buildAntonDispatcher — mTLS mode (V2)', () => {
+describe('buildInternalDispatcher — mTLS mode (V2)', () => {
   let tlsDir: string;
   let cfg: InternalAuthConfig;
 
   beforeEach(() => {
-    // Real PEM-shaped bytes aren't needed for buildAntonDispatcher's contract
+    // Real PEM-shaped bytes aren't needed for buildInternalDispatcher's contract
     // — undici only consumes the buffers when a real connection happens, and
     // we override the dispatcher.
     tlsDir = mkdtempSync(join(tmpdir(), 'mtls-test-'));
@@ -85,7 +85,7 @@ describe('buildAntonDispatcher — mTLS mode (V2)', () => {
   });
 
   it('returns https origin + no shared-secret header', () => {
-    const bundle = buildAntonDispatcher({
+    const bundle = buildInternalDispatcher({
       bridgeIp: '172.30.0.5',
       port: 3000,
       config: cfg,
@@ -98,7 +98,7 @@ describe('buildAntonDispatcher — mTLS mode (V2)', () => {
   it('throws INTERNAL_MTLS_CONFIG when a cert file is missing', () => {
     const bad: InternalAuthConfig = { ...cfg, internalMtlsCaPath: '/nope/does/not/exist.crt' };
     expect(() =>
-      buildAntonDispatcher({
+      buildInternalDispatcher({
         bridgeIp: '172.30.0.5',
         port: 3000,
         config: bad,

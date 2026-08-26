@@ -57,7 +57,7 @@ const OPTS: SchemaApplyOptions = {
   workDir: '/app',
   schemaFiles: ['lib/db/schema.ts', 'src/db/schema.ts'],
   migrationsOut: 'lib/db/migrations',
-  pushLogPath: '/tmp/anton-dbpush.log',
+  pushLogPath: '/tmp/db-push.log',
 };
 
 /**

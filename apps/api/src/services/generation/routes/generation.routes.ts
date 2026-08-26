@@ -28,7 +28,7 @@ import { CostBuffer } from '../../project/utils/cost-buffer.util.js';
 import { OnStreamEnd } from '../../project/onStreamEnd.js';
 import { TitleGenerator } from '../../project/utils/title-generator.util.js';
 import type { TerminationReason, StreamEvent } from '../../project/types/project.types.js';
-import type { Engine } from '../../sandbox/pipeline.service.js';
+import type { Lane } from '../../sandbox/pipeline.service.js';
 import { parseFigmaUrl } from '../../figma/utils/figma-client.util.js';
 import { FigmaRepository } from '../../figma/figma.repository.js';
 import { GenerationReplayBuffer } from '../utils/generation-replay-buffer.util.js';
@@ -69,9 +69,9 @@ const BILLING_DEDUPE_TTL_SECONDS = 60 * 60 * 48;
  * `project` / `routing` SSE events (preserves the original wire contract:
  * ANTON | DAX | BOTH).
  */
-function enginesToIcLabel(engines: Engine[]): 'ANTON' | 'DAX' | 'BOTH' {
+function lanesToRoutingLabel(engines: Lane[]): 'WEB' | 'MOBILE' | 'BOTH' {
   if (engines.length > 1) return 'BOTH';
-  return engines[0] === 'dax' ? 'DAX' : 'ANTON';
+  return engines[0] === 'mobile' ? 'MOBILE' : 'WEB';
 }
 
 /**
@@ -87,7 +87,7 @@ function enginesToIcLabel(engines: Engine[]): 'ANTON' | 'DAX' | 'BOTH' {
  * Consumers that never read `engine` (today's frontend) are unaffected.
  * Exported for unit testing.
  */
-export function tagEventEngine(data: string, engine: Engine): string {
+export function tagEventEngine(data: string, engine: Lane): string {
   if (!data) return data;
   let parsed: unknown;
   try {
@@ -1154,7 +1154,7 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
           'done',
           'artifacts_ready',
         ]);
-        const forwardEngineEvent = (eventName: string, data: string, engine?: Engine): void => {
+        const forwardEngineEvent = (eventName: string, data: string, engine?: Lane): void => {
           // ENGINE TAG. A one-shot `target: 'both'` run drives two engines
           // CONCURRENTLY into this one stream, so without a tag the two halves
           // interleave indistinguishably and the UI cannot attribute a row to the
@@ -1190,11 +1190,11 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
           writeSseHeaders(reply);
           stopHeartbeat = startSseHeartbeat(reply);
         };
-        const startSse = (engines: Engine[], reason: string): void => {
+        const startSse = (engines: Lane[], reason: string): void => {
           ensureSseOpen();
           if (sseIntroEmitted) return;
           sseIntroEmitted = true;
-          const engineLabel = enginesToIcLabel(engines);
+          const engineLabel = lanesToRoutingLabel(engines);
           // Emit the server-assigned projectId so the client can wire the code
           // panel, the DAX mobile-preview QR, and the /projects/<id> hand-off.
           writeSse('project', { projectId, engine: engineLabel });
@@ -1405,7 +1405,7 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
           request.log.warn({ err, projectId, generationId }, 'astra_domain_research_threw_failing_open');
         }
 
-        let resolvedEngines: Engine[] = [];
+        let resolvedEngines: Lane[] = [];
         // Termination bookkeeping for the warm path's onStreamEnd call (in the
         // finally below): defaults to failure; the success/cancel branches override.
         // (artifact_url is owned by the pipeline finaliser on initial generation,
@@ -1445,8 +1445,8 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
           // itself (anton⇒web, dax⇒mobile).
           const explicitTarget =
             (request.body as { target?: 'web' | 'mobile' | 'both' | null }).target ?? null;
-          const explicitEngines: Engine[] | null =
-            explicitTarget === 'both' ? ['anton', 'dax'] : null;
+          const explicitEngines: Lane[] | null =
+            explicitTarget === 'both' ? ['web', 'mobile'] : null;
           const explicitPlatform: 'web' | 'mobile' | null =
             explicitTarget === 'web' || explicitTarget === 'mobile' ? explicitTarget : null;
           if (explicitTarget || explicitStyle) {
@@ -1607,7 +1607,7 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
             // couldn't fix) is 'completed_no_preview' → ready_with_warnings + NOT
             // billed (the user refines/regenerates for free). A Dax-only mobile
             // run has no web preview by design (webExpected=false) → 'completed'.
-            const webExpected = resolvedEngines.includes('anton');
+            const webExpected = resolvedEngines.includes('web');
             warmTerminationReason = !result.ok
               ? 'failed_pipeline'
               : webExpected && !result.previewUrl
@@ -1674,7 +1674,7 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
           request.log.error({ err, generationId }, 'warm_generation_failed');
           // If classify/readiness threw before the stream opened, the headers
           // aren't written yet — open them now so the client gets the error.
-          startSse(resolvedEngines.length ? resolvedEngines : ['anton'], 'error');
+          startSse(resolvedEngines.length ? resolvedEngines : ['web'], 'error');
           writeSse('pipeline_error', { error: 'warm_generation_failed', reason });
           await projectsRepo
             .updateOnTermination(projectId, { status: 'failed', termination_reason: 'failed_pipeline' })

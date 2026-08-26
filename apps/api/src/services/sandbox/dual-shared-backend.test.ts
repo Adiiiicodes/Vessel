@@ -30,11 +30,11 @@ import {
   webScaffoldFor,
   promptNeedsDatabase,
 } from './pipeline.service.js';
-import type { Engine } from './pipeline.service.js';
+import type { Lane } from './pipeline.service.js';
 
-const BOTH: readonly Engine[] = ['anton', 'dax'];
-const WEB_ONLY: readonly Engine[] = ['anton'];
-const MOBILE_ONLY: readonly Engine[] = ['dax'];
+const BOTH: readonly Lane[] = ['web', 'mobile'];
+const WEB_ONLY: readonly Lane[] = ['web'];
+const MOBILE_ONLY: readonly Lane[] = ['mobile'];
 
 const BRIEF =
   'A reading tracker. Users keep a shelf of books they own and log the pages they read each day.';
@@ -89,18 +89,18 @@ describe('link 1 — a dual stages the shared backend by definition, not by keyw
 
 describe('link 2 — the one backend is staged where the preview actually boots it', () => {
   it('puts a dual backend in the WEBSITE lane', () => {
-    expect(companionBackendEngine({ partial: false, engines: BOTH, isDual: true })).toBe('anton');
+    expect(companionBackendEngine({ partial: false, engines: BOTH, isDual: true })).toBe('web');
   });
 
   it('puts a single-lane mobile backend in the app workspace, as before', () => {
     expect(companionBackendEngine({ partial: false, engines: MOBILE_ONLY, isDual: false })).toBe(
-      'dax',
+      'mobile',
     );
   });
 
   it('keeps a partial run on its own single engine', () => {
     expect(companionBackendEngine({ partial: true, engines: WEB_ONLY, isDual: false })).toBe(
-      'anton',
+      'web',
     );
   });
 });

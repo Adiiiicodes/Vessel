@@ -121,8 +121,8 @@ export const ProjectCardSchema = Type.Object({
     // Mobile) without a per-project detail fetch. MUST be declared here or
     // fast-json-stringify silently strips them from the response.
     engine: Type.Union([
-        Type.Literal('anton'),
-        Type.Literal('dax'),
+        Type.Literal('web'),
+        Type.Literal('mobile'),
         Type.Literal('both'),
         Type.Null(),
     ]),
@@ -176,8 +176,8 @@ export const ProjectDetailSchema = Type.Object({
     // undefined). `platform` supersedes `engine` post-cutover (D3) and is the
     // more reliable mobile signal (set from the composer selector, not detected).
     engine: Type.Union([
-        Type.Literal('anton'),
-        Type.Literal('dax'),
+        Type.Literal('web'),
+        Type.Literal('mobile'),
         Type.Literal('both'),
         Type.Null(),
     ]),

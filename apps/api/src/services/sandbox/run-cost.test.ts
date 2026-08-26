@@ -147,12 +147,12 @@ describe('renderCostUpdate', () => {
       media: { videoClips: 1, generatedImages: 0 },
       prices: PRICES,
     });
-    const parsed = JSON.parse(renderCostUpdate('anton', cost)) as {
+    const parsed = JSON.parse(renderCostUpdate('web', cost)) as {
       engine: string;
       data: Record<string, unknown>;
     };
 
-    expect(parsed.engine).toBe('anton');
+    expect(parsed.engine).toBe('web');
     expect(parsed.data.cost).toBeCloseTo(0.3, 6);
     // The split stays visible, so a reader never has to guess whether `cost`
     // includes media.
@@ -172,10 +172,10 @@ describe('renderCostUpdate', () => {
   // prompted this. Stating it removes the guess.
   it('states whether the run was a refinement when the caller knows', () => {
     const cost = buildRunCost({ calls: [], spentUsd: 0.01, prices: PRICES });
-    const refine = JSON.parse(renderCostUpdate('anton', cost, true)) as {
+    const refine = JSON.parse(renderCostUpdate('web', cost, true)) as {
       data: { isRefinement?: boolean };
     };
-    const fresh = JSON.parse(renderCostUpdate('anton', cost, false)) as {
+    const fresh = JSON.parse(renderCostUpdate('web', cost, false)) as {
       data: { isRefinement?: boolean };
     };
 
@@ -185,7 +185,7 @@ describe('renderCostUpdate', () => {
 
   it('omits the key entirely when the caller does not know, so the payload is unchanged', () => {
     const cost = buildRunCost({ calls: [], spentUsd: 0.01, prices: PRICES });
-    const parsed = JSON.parse(renderCostUpdate('anton', cost)) as {
+    const parsed = JSON.parse(renderCostUpdate('web', cost)) as {
       data: Record<string, unknown>;
     };
     expect('isRefinement' in parsed.data).toBe(false);
@@ -206,7 +206,7 @@ describe('renderCostUpdate', () => {
 describe('parseCostUpdateFrame', () => {
   it('reads the run-total frame renderCostUpdate actually emits', () => {
     const frame = parseCostUpdateFrame(
-      renderCostUpdate('anton', {
+      renderCostUpdate('web', {
         tokens: {
           input: 10, output: 5, reasoning: 1,
           cache: { read: 900, write: 0 }, billable: 16, total: 916,

@@ -36,7 +36,7 @@ function makeRow(over: Partial<ProjectRow> = {}): ProjectRow {
         user_id: 'user-1',
         title: 'Stuck project',
         summary: null,
-        engine: 'anton',
+        engine: 'web',
         platform: 'web',
         astra_session_id: null,
         status: 'generating',

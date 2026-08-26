@@ -143,7 +143,7 @@ describe('mainCents is populated from a real cost_update frame', () => {
             // The run total.
             {
                 event: COST_UPDATE_EVENT,
-                data: renderCostUpdate('anton', {
+                data: renderCostUpdate('web', {
                     tokens: {
                         input: 15_446, output: 2_197, reasoning: 0,
                         cache: { read: 2_179_928, write: 0 },
@@ -164,7 +164,7 @@ describe('mainCents is populated from a real cost_update frame', () => {
         // stream their own per-step frames after the total was emitted.
         const total = {
             event: COST_UPDATE_EVENT,
-            data: renderCostUpdate('anton', {
+            data: renderCostUpdate('web', {
                 tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 }, billable: 2, total: 2 },
                 llmUsd: 1.0422, mediaUsd: 0, cost: 1.0422, calls: 61,
             }),

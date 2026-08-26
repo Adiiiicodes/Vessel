@@ -333,7 +333,7 @@ export async function projectRoutes(fastify: FastifyInstance): Promise<void> {
             }
             // Web AND mobile refine through the same in-container Astra (opencode)
             // path below — there is no separate engine anymore. The old
-            // REFINE_ENGINE_MISMATCH guard (which rejected engine==='dax' and
+            // REFINE_ENGINE_MISMATCH guard (which rejected engine==='mobile' and
             // pointed at a Python Dax refine pipeline) is gone: that pipeline
             // never existed under Astra, and mobile refine is identical to web
             // refine here, just driven with platform 'mobile'.
@@ -395,7 +395,7 @@ export async function projectRoutes(fastify: FastifyInstance): Promise<void> {
                 if (sseStarted) return;
                 sseStarted = true;
                 writeSseHeaders(reply);
-                writeSse('project', { projectId, engine: 'ANTON' });
+                writeSse('project', { projectId, engine: 'WEB' });
                 writeSse('pipeline_start', { data: { project_id: projectId } });
             };
             // Relay each engine event to the browser AND accumulate it for DB
@@ -527,10 +527,10 @@ export async function projectRoutes(fastify: FastifyInstance): Promise<void> {
                     // preview. Hand the dev-server port down so the pipeline can probe
                     // it afterwards and restart it if the build took it down.
                     previewPort: row.preview_port ?? undefined,
-                    // 'dax' → mobile, 'anton'/'both' → web (matches the initial
+                    // 'mobile' → mobile, 'web'/'both' → web (matches the initial
                     // gen's platform mapping so the session's persisted platform
                     // isn't clobbered on the onSessionId re-persist).
-                    platform: project.engine === 'dax' ? 'mobile' : 'web',
+                    platform: project.engine === 'mobile' ? 'mobile' : 'web',
                     projectId,
                     generationId,
                     userId,
@@ -548,7 +548,7 @@ export async function projectRoutes(fastify: FastifyInstance): Promise<void> {
                     await fastify.containerService.touchActivity(projectId).catch(() => undefined);
                 } else if (result.outcome === 'cancelled') {
                     terminationReason = 'aborted_by_user';
-                    writeSse('pipeline_cancelled', { engine: 'ANTON' });
+                    writeSse('pipeline_cancelled', { engine: 'WEB' });
                 } else {
                     terminationReason = 'failed_pipeline';
                     writeSse('pipeline_error', { error: 'refine_failed', reason: 'Astra refine produced no clean terminal' });

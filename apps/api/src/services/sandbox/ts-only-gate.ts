@@ -109,8 +109,8 @@ export interface TsOnlyWorkspace<E extends string = string> {
  * reported a pass over code it never looked at.
  *
  * The cause is a layout assumption baked into the CALL SITE, not into the check.
- * `pipeline.service.ts` branches on `layout.finalEngine`: `!== 'dax'` takes the
- * web block (workDir `/app/website` when dual), `=== 'dax'` takes the mobile
+ * `pipeline.service.ts` branches on `layout.finalEngine`: `!== 'mobile'` takes the
+ * web block (workDir `/app/website` when dual), `=== 'mobile'` takes the mobile
  * block. A `mobile_app` import over a web repo makes `finalEngine` **'both'** —
  * existing engine anton, target engine dax — so it took the WEB block, checked
  * the user's restructured web side, and the only directory this run actually
