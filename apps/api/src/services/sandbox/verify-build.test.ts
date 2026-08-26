@@ -17,9 +17,10 @@ import {
   buildVerifyBuildCommand,
   buildVerifyDistCleanupCommand,
 } from './verify-build.js';
+import { TEMPLATES_ROOT } from '../../test-helpers/paths.js';
 
 const ROOT = process.cwd();
-const TEMPLATES = join(ROOT, 'sandbox-base/resources/templates');
+const TEMPLATES = TEMPLATES_ROOT;
 const WEB_TEMPLATES = ['web-blank', 'web-crud-db', 'web-dashboard', 'web-experience'];
 const read = (p: string): string => readFileSync(join(ROOT, p), 'utf8');
 

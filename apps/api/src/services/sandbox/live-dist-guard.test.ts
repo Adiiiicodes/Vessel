@@ -36,12 +36,15 @@ import {
   sawProdChunksInLiveDist,
   buildLiveDistResetCommand,
 } from './verify-build.js';
+import { REPO_ROOT, PACKAGE_ROOT } from '../../test-helpers/paths.js';
 
-const read = (rel: string): string => readFileSync(join(process.cwd(), rel), 'utf8');
+/** Sandbox assets live at the repo root; API source lives in this package. */
+const read = (rel: string): string =>
+  readFileSync(join(rel.startsWith('sandbox/') ? REPO_ROOT : PACKAGE_ROOT, rel), 'utf8');
 
 describe('layer 2 — the deterministic guard', () => {
   it('the sandbox image defaults NEXT_DIST_DIR to the throwaway dir', () => {
-    const dockerfile = read('sandbox-base/Dockerfile');
+    const dockerfile = read('sandbox/base/Dockerfile');
     expect(dockerfile).toContain(`${VERIFY_DIST_ENV}=${VERIFY_DIST_DIR}`);
   });
 

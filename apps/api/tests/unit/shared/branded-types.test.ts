@@ -8,7 +8,7 @@ import {
   createGenerationId,
   createSessionId,
   cents,
-} from '../../../packages/shared/src/types/branded.types.js';
+} from '@vessel/shared/types';
 
 const VALID_UUID = '550e8400-e29b-41d4-a716-446655440000';
 const VALID_UUID_2 = '660e8400-e29b-41d4-a716-446655440000';

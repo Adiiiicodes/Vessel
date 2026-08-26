@@ -27,8 +27,9 @@ import {
   validateSiteContent,
   type SiteContentFile,
 } from './site-content.js';
+import { templateDir } from '../../test-helpers/paths.js';
 
-const TEMPLATE_DIR = join(process.cwd(), 'sandbox-base/resources/templates/web-crud-db');
+const TEMPLATE_DIR = templateDir('web-crud-db');
 
 function readTemplateJson(relative: string): unknown {
   return JSON.parse(readFileSync(join(TEMPLATE_DIR, relative), 'utf8'));

@@ -13,16 +13,9 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as undici from 'undici';
+import { TEMPLATES_ROOT } from '../../test-helpers/paths.js';
 
-const TEMPLATES_DIR = join(
-    dirname(fileURLToPath(import.meta.url)),
-    '..',
-    '..',
-    '..',
-    'sandbox-base',
-    'resources',
-    'templates',
-);
+const TEMPLATES_DIR = TEMPLATES_ROOT;
 
 interface TemplatePackageJson {
     dependencies?: Record<string, string>;

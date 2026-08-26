@@ -30,16 +30,9 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TEMPLATES_ROOT } from '../../test-helpers/paths.js';
 
-const TEMPLATES_DIR = join(
-    dirname(fileURLToPath(import.meta.url)),
-    '..',
-    '..',
-    '..',
-    'sandbox-base',
-    'resources',
-    'templates',
-);
+const TEMPLATES_DIR = TEMPLATES_ROOT;
 
 function readReveal(template: string): string {
     return readFileSync(join(TEMPLATES_DIR, template, 'components', 'motion', 'Reveal.tsx'), 'utf-8');

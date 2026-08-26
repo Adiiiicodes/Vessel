@@ -27,11 +27,9 @@ import {
   renderSceneMatchPrompt,
   sceneCatalogNames,
 } from './scene-catalog.js';
+import { templateDir } from '../../test-helpers/paths.js';
 
-const THREE_DIR = join(
-  process.cwd(),
-  'sandbox-base/resources/templates/web-experience/components/three',
-);
+const THREE_DIR = join(templateDir('web-experience'), 'components', 'three');
 
 const SCENES_DIR = join(THREE_DIR, 'scenes');
 

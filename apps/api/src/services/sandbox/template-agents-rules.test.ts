@@ -8,8 +8,9 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { TEMPLATES_ROOT } from '../../test-helpers/paths.js';
 
-const TEMPLATES = join(process.cwd(), 'sandbox-base/resources/templates');
+const TEMPLATES = TEMPLATES_ROOT;
 const agentsFor = (template: string): string =>
   readFileSync(join(TEMPLATES, template, 'AGENTS.md'), 'utf8');
 

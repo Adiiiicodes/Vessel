@@ -2,7 +2,7 @@
 // These are the foundation of all error handling — any regression here breaks the API contract.
 
 import { describe, it, expect } from 'vitest';
-import { AppError } from '../../../packages/shared/src/errors/app-error.js';
+import { AppError } from '@vessel/shared/errors';
 import {
   BadRequestError,
   UnauthorizedError,
@@ -12,7 +12,7 @@ import {
   TooManyRequestsError,
   InternalServerError,
   ServiceUnavailableError,
-} from '../../../packages/shared/src/errors/http-errors.js';
+} from '@vessel/shared/errors';
 
 // ── AppError base class ────────────────────────────────────────────────────────
 

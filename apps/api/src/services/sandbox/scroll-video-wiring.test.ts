@@ -47,6 +47,7 @@ import {
 } from './pipeline.service.js';
 import { matchScene, renderSceneMatchPrompt } from './scene-catalog.js';
 import { renderScrollVideoPrompt, type ScrollVideoAsset } from '../media/index.js';
+import { templateDir } from '../../test-helpers/paths.js';
 
 /** The eligible case; each test flips exactly one field away from it. */
 const ELIGIBLE: ScrollVideoEligibilityInput = {
@@ -375,8 +376,8 @@ describe('scroll-video staging layout', () => {
  */
 describe('staging layout vs the component that reads it', () => {
   const COMPONENT = path.join(
-    process.cwd(),
-    'sandbox-base/resources/templates/web-experience/components/media/ScrollVideoFrames.tsx',
+    templateDir('web-experience'),
+    'components/media/ScrollVideoFrames.tsx',
   );
   const source = readFileSync(COMPONENT, 'utf-8');
 
@@ -414,7 +415,7 @@ describe('staging layout vs the component that reads it', () => {
  * and nothing in the type system connects the two.
  */
 describe('the prompt names a component the template actually exports', () => {
-  const TEMPLATE = path.join(process.cwd(), 'sandbox-base/resources/templates/web-experience');
+  const TEMPLATE = templateDir('web-experience');
   const barrel = readFileSync(path.join(TEMPLATE, 'components/media/index.ts'), 'utf-8');
   const background = readFileSync(
     path.join(TEMPLATE, 'components/media/ScrollVideoBackground.tsx'),
