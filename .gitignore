@@ -1,0 +1,38 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# build output
+dist/
+build/
+.next/
+.turbo/
+out/
+*.tsbuildinfo
+
+# go binaries
+apps/auth/authd
+apps/hub/hubd
+apps/*/cmd/*/[a-z]*d
+
+# environment & secrets
+.env
+.env.*
+!.env.example
+infra/compose/env/
+
+# test & coverage
+coverage/
+playwright-report/
+test-results/
+.nyc_output/
+
+# logs & scratch
+*.log
+/tmp/
+.scratch/
+
+# editors / os
+.DS_Store
+.idea/
+.vscode/
