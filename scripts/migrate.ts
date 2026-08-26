@@ -1,5 +1,12 @@
 // Database migration runner.
-// Applies SQL migrations in order from migrations/ directory.
+// Applies SQL migrations in order from the repo-root migrations/ directory.
+//
+// Naming: NNNN_name.sql — FOUR digits, zero-padded. The four-digit prefix is what
+// makes a lexical sort a numeric sort, so ordering needs no parsing. Enforced
+// below rather than assumed: the schema had accumulated 60
+// migrations with THREE-digit prefixes, two duplicate numbers (026, 030) and a
+// gap at 025, so file order was only well-defined by accident. ADR-0002 squashed
+// all of it into 0001_baseline.sql.
 //
 // Flags:
 //   --dry-run   Verify pending migrations parse + execute cleanly without
@@ -16,12 +23,47 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { loadEnvFiles } from '../src/config/load-env.js';
+import { loadEnvFiles } from '../apps/api/src/config/load-env.js';
 
 loadEnvFiles();
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS_DIR = join(__dirname, '../migrations');
+
+/** `NNNN_name.sql` — four digits, then a lowercase/underscore/dash name. */
+const MIGRATION_NAME_RE = /^(\d{4})_[a-z0-9][a-z0-9_-]*\.sql$/;
+
+/**
+ * Validate the migration set before touching the database.
+ *
+ * Order is the whole contract of a migration runner, and both failure modes here
+ * are silent: a misnamed file sorts somewhere arbitrary, and two files sharing a
+ * number apply in an order that depends on the rest of the name. Failing loudly
+ * up front is the only way either becomes visible before it has already run.
+ */
+function validateMigrationNames(files: string[]): string[] {
+  const bad = files.filter((f) => !MIGRATION_NAME_RE.test(f));
+  if (bad.length > 0) {
+    console.error(
+      `Migration filenames must be NNNN_name.sql (four digits). Offending file(s):\n` +
+        bad.map((f) => `  ${f}`).join('\n'),
+    );
+    process.exit(1);
+  }
+  const seen = new Map<string, string>();
+  const dupes: string[] = [];
+  for (const f of files) {
+    const num = MIGRATION_NAME_RE.exec(f)![1]!;
+    const prev = seen.get(num);
+    if (prev) dupes.push(`  ${num}: ${prev} and ${f}`);
+    else seen.set(num, f);
+  }
+  if (dupes.length > 0) {
+    console.error(`Duplicate migration numbers — apply order would be ambiguous:\n${dupes.join('\n')}`);
+    process.exit(1);
+  }
+  return files;
+}
 
 const { Pool } = pg;
 
@@ -39,25 +81,16 @@ async function main(): Promise<void> {
   console.log(`Migration runner — mode=${mode}`);
 
   try {
-    // Create migrations tracking table (always — dry-run still needs to read
-    // the applied set).
-    if (!DRY_RUN) {
-      await pool.query(`
-        CREATE TABLE IF NOT EXISTS schema_migrations (
-          version VARCHAR(255) PRIMARY KEY,
-          applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )
-      `);
-    } else {
-      // In dry-run we still want to read schema_migrations if it exists, but
-      // we shouldn't create it — a fresh DB simply has no applied rows.
-      await pool.query(`
-        CREATE TABLE IF NOT EXISTS schema_migrations (
-          version VARCHAR(255) PRIMARY KEY,
-          applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )
-      `);
-    }
+    // Tracking table, in BOTH modes — dry-run has to read the applied set to
+    // know what is pending, and on a fresh database the table does not exist yet.
+    // (This used to be an if/else whose two branches were identical, with the
+    // dry-run branch commented "we shouldn't create it" while creating it.)
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        version VARCHAR(255) PRIMARY KEY,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
 
     // Get list of applied migrations
     const { rows: applied } = await pool.query<{ version: string }>(
@@ -67,9 +100,7 @@ async function main(): Promise<void> {
 
     // Read migration files
     const files = await readdir(MIGRATIONS_DIR);
-    const migrations = files
-      .filter((f) => f.endsWith('.sql'))
-      .sort();
+    const migrations = validateMigrationNames(files.filter((f) => f.endsWith('.sql'))).sort();
 
     console.log(`Found ${migrations.length} migration(s)`);
 

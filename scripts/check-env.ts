@@ -32,8 +32,8 @@
 // It now goes through the same loader the server uses, pinned to production, so
 // "the gate passed" and "the workers will read this" cannot drift apart again.
 
-import { loadEnvFiles } from '../src/config/load-env.js';
-import { parseEnv, validateProductionSecrets, type Env } from '../src/config/env.js';
+import { loadEnvFiles } from '../apps/api/src/config/load-env.js';
+import { parseEnv, validateProductionSecrets, type Env } from '../apps/api/src/config/env.js';
 
 // Before any parseEnv() call below. env.ts reads process.env only when its
 // functions are invoked (inside main()), so a top-level load here is in time.
