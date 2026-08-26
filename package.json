@@ -1,0 +1,20 @@
+{
+  "name": "vessel",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@10.15.0",
+  "engines": { "node": ">=20.11.0" },
+  "scripts": {
+    "typecheck": "pnpm -r --if-present typecheck",
+    "lint": "pnpm -r --if-present lint",
+    "test": "pnpm -r --if-present test",
+    "build": "pnpm -r --if-present build",
+    "migrate": "tsx scripts/migrate.ts",
+    "check:env": "tsx scripts/check-env.ts",
+    "contract:sync": "tsx scripts/check-contract-sync.ts"
+  },
+  "devDependencies": {
+    "tsx": "4.19.2",
+    "typescript": "5.9.3"
+  }
+}
