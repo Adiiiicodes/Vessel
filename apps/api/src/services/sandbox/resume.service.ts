@@ -332,6 +332,15 @@ export class ResumeService {
 
   private async acquireAndTransition(
     projectId: string,
+    /**
+     * Re-entry depth. Two branches below re-enter this method after mutating the
+     * row; both assume the mutation took. When it does not — a dead reference
+     * that cannot be cleared, or a status write that fails — the next pass lands
+     * in the identical branch and recurses forever. One retry is enough for the
+     * legitimate case; anything beyond it is a stuck row, and a typed error is
+     * far better than a blown stack. (known defect #1.)
+     */
+    depth = 0,
   ): Promise<
     | { kind: 'already_running'; row: ProjectContainerRow }
     | { kind: 'transition_committed'; row: ProjectContainerRow }
@@ -417,8 +426,21 @@ export class ResumeService {
               { projectId, containerId: row!.container_id },
               'resume_recorded_container_gone_claiming_fresh',
             );
-            await this.deps.containerService.clearDeadContainerRef(projectId, row!.container_id);
-            return this.acquireAndTransition(projectId);
+            const cleared = await this.deps.containerService.clearDeadContainerRef(
+              projectId,
+              row!.container_id,
+            );
+            if (!cleared || depth >= 1) {
+              this.deps.log?.error(
+                { projectId, containerId: row!.container_id, cleared, depth },
+                'resume_dead_container_ref_stuck',
+              );
+              throw new AppError(
+                'The recorded container no longer exists and its reference could not be cleared',
+                { code: 'DEAD_CONTAINER_REF_STUCK', statusCode: 500 },
+              );
+            }
+            return this.acquireAndTransition(projectId, depth + 1);
           }
           let healthy = false;
           const bridgeIp = await this.deps.containerService.getProjectContainerBridgeIp(projectId);
@@ -487,11 +509,23 @@ export class ResumeService {
             await this.refreshPreviewRouting(projectId, row!.container_id, row!.preview_port);
             return { kind: 'already_running', row: row! };
           }
-          // mark_failed_then_retry: row says running but Anton isn't healthy.
+          // mark_failed_then_retry: row says running but the agent isn't healthy.
           // Mark failed (through the funnel) so the relaunch branch takes over
           // via a fresh lock.
           await this.deps.containerService.transitionStatus({ projectId }, 'failed');
-          return this.acquireAndTransition(projectId);
+          if (depth >= 1) {
+            // The row still probes unhealthy after a mark-failed that should have
+            // routed it to `begin_resume`. Same shape as the dead-ref loop above.
+            this.deps.log?.error(
+              { projectId, containerId: row!.container_id, depth },
+              'resume_mark_failed_retry_stuck',
+            );
+            throw new AppError('Container is unhealthy and could not be marked failed', {
+              code: 'RESUME_RETRY_STUCK',
+              statusCode: 500,
+            });
+          }
+          return this.acquireAndTransition(projectId, depth + 1);
         }
         case 'begin_resume': {
           // status ∈ {stopped, failed, running-without-port}. Transition to

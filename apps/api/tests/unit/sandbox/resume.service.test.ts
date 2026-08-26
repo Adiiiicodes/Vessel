@@ -138,7 +138,9 @@ function makeDeps(opts: {
   // recorded container still exists BEFORE probing it, and forgets it when it
   // doesn't. Default alive, so the already-running path is exercised as before.
   const isProjectContainerAlive = vi.fn().mockResolvedValue(opts.containerAlive ?? true);
-  const clearDeadContainerRef = vi.fn().mockResolvedValue(undefined);
+  // Resolves TRUE: the method now reports whether the dead reference was
+  // actually cleared, and the acquire path refuses to re-enter on false.
+  const clearDeadContainerRef = vi.fn().mockResolvedValue(true);
   const containerService = {
     provisionContainer: provision,
     getProjectContainerBridgeIp,

@@ -14,6 +14,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { ResumeService, type ResumeDeps } from './resume.service.js';
+import { ContainerService } from './container.service.js';
 import { resumeTransition } from './resume-fsm.js';
 import type { PreviewTarget } from '../preview/preview.types.js';
 
@@ -35,7 +36,7 @@ function makeService(over: Partial<ResumeDeps> = {}): {
     },
     containerService: {
       transitionStatus: vi.fn().mockResolvedValue(undefined),
-      clearDeadContainerRef: vi.fn().mockResolvedValue(undefined),
+      clearDeadContainerRef: vi.fn().mockResolvedValue(true),
       isProjectContainerAlive: vi.fn().mockResolvedValue(false),
     },
     warmPool: { release: vi.fn().mockResolvedValue(undefined) },
@@ -65,10 +66,11 @@ describe('P2 — a dead recorded container falls back to a fresh warm container'
 
   it('a gone container clears the stale reference and re-enters the acquire path', () => {
     expect(source).toContain('resume_recorded_container_gone_claiming_fresh');
-    expect(source).toContain('clearDeadContainerRef(projectId, row!.container_id)');
-    // Re-entry, not a hydrate against the dead id.
-    const idx = source.indexOf('clearDeadContainerRef(projectId, row!.container_id)');
-    expect(source.slice(idx, idx + 200)).toContain('return this.acquireAndTransition(projectId)');
+    expect(source).toContain('clearDeadContainerRef(');
+    // Re-entry, not a hydrate against the dead id — and BOUNDED (see the
+    // termination tests below).
+    const idx = source.indexOf('clearDeadContainerRef(');
+    expect(source.slice(idx, idx + 700)).toContain('return this.acquireAndTransition(projectId, depth + 1)');
   });
 
   it("the row is parked at 'failed', which the FSM treats as resumable → claims fresh", () => {
@@ -183,5 +185,133 @@ describe('P2 — a failed resume always leaves the row resumable', () => {
       ),
     ).resolves.toBeUndefined();
     expect(deps.log?.error).toHaveBeenCalled();
+  });
+});
+
+
+/**
+ * KNOWN DEFECT — #1.
+ *
+ * `clearDeadContainerRef` wrote `container_id = NULL` into a column declared
+ * `TEXT NOT NULL` back in migration 006. (Only `preview_port`'s NOT NULL was
+ * ever dropped, in 015.) So the UPDATE threw on every call, the catch swallowed
+ * it, the row went on naming the dead container, and the caller re-entered the
+ * same branch — forever. The observed symptom was a project stuck in
+ * "Provisioning"; the real one was an unbounded recursion.
+ *
+ * Two independent guards, tested independently: the write now reports whether it
+ * actually cleared, and the acquire path refuses to re-enter more than once.
+ */
+describe('defect #1 — the dead-container resume loop terminates', () => {
+  /** A `db` that enforces the old `container_id NOT NULL` constraint. */
+  function notNullDb(opts: { rejectSentinel?: boolean } = {}) {
+    const attempts: unknown[][] = [];
+    return {
+      attempts,
+      db: {
+        query: (_text: string, params: unknown[] = []) => {
+          attempts.push(params);
+          const value = params[2];
+          if (value === null) {
+            return Promise.reject(
+              new Error('null value in column "container_id" violates not-null constraint'),
+            );
+          }
+          if (opts.rejectSentinel) return Promise.reject(new Error('check constraint violated'));
+          return Promise.resolve({ rows: [], rowCount: 1 });
+        },
+      },
+    };
+  }
+
+  function makeContainerService(db: unknown) {
+    const svc = Object.create(ContainerService.prototype) as ContainerService;
+    Object.assign(svc, {
+      db,
+      setState: vi.fn().mockResolvedValue(undefined),
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    });
+    return svc;
+  }
+
+  it('falls back to the sentinel when the column still rejects NULL', async () => {
+    const { db, attempts } = notNullDb();
+    const svc = makeContainerService(db);
+
+    await expect(svc.clearDeadContainerRef('p1', 'dead')).resolves.toBe(true);
+
+    // NULL first (the baseline schema makes the column nullable), '' as the
+    // fallback that works against the old constraint. Both are falsy, so
+    // every `if (!row.container_id)` downstream reads them the same way.
+    expect(attempts.map((a) => a[2])).toEqual([null, '']);
+  });
+
+  it('reports failure — not silent success — when the reference cannot be cleared', async () => {
+    const { db } = notNullDb({ rejectSentinel: true });
+    const svc = makeContainerService(db);
+
+    // The old signature was `Promise<void>`, so a total failure was
+    // indistinguishable from success. That is what made the loop unbounded.
+    await expect(svc.clearDeadContainerRef('p1', 'dead')).resolves.toBe(false);
+  });
+
+  it('a rowCount of 0 still counts as cleared (a concurrent provision rebound the row)', async () => {
+    const svc = makeContainerService({
+      query: () => Promise.resolve({ rows: [], rowCount: 0 }),
+    });
+    await expect(svc.clearDeadContainerRef('p1', 'dead')).resolves.toBe(true);
+  });
+
+  /** A `db.connect()` whose client walks acquireAndTransition to `probe_running`. */
+  function runningRowDb() {
+    const client = {
+      query: (text: string) => {
+        if (text.includes('pg_try_advisory_xact_lock')) {
+          return Promise.resolve({ rows: [{ acquired: true }] });
+        }
+        if (text.includes('FROM project_containers')) {
+          return Promise.resolve({
+            rows: [{ project_id: 'p1', container_id: 'dead', status: 'running', preview_port: 8100 }],
+          });
+        }
+        return Promise.resolve({ rows: [], rowCount: 0 });
+      },
+      release: vi.fn(),
+    };
+    return { connect: () => Promise.resolve(client), query: () => Promise.resolve({ rows: [] }) };
+  }
+
+  function driveResume(clearDeadContainerRef: ReturnType<typeof vi.fn>) {
+    const { svc } = makeService({
+      db: runningRowDb() as unknown as ResumeDeps['db'],
+      containerService: {
+        isProjectContainerAlive: vi.fn().mockResolvedValue(false),
+        clearDeadContainerRef,
+        transitionStatus: vi.fn().mockResolvedValue(undefined),
+      } as unknown as ResumeDeps['containerService'],
+    });
+    return priv<(p: string) => Promise<unknown>>(svc, 'acquireAndTransition')('p1');
+  }
+
+  it('throws a typed error instead of recursing when the reference will not clear', async () => {
+    const clearDeadContainerRef = vi.fn().mockResolvedValue(false);
+
+    await expect(driveResume(clearDeadContainerRef)).rejects.toMatchObject({
+      code: 'DEAD_CONTAINER_REF_STUCK',
+    });
+    // The whole defect in one assertion: it stopped after ONE attempt. Before
+    // this fix the same call recursed until the stack overflowed.
+    expect(clearDeadContainerRef).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-enters at most once even when the row keeps naming a dead container', async () => {
+    // Clearing "succeeds" but the row never actually changes — a stuck row, and
+    // the exact shape that recursed forever.
+    const clearDeadContainerRef = vi.fn().mockResolvedValue(true);
+
+    await expect(driveResume(clearDeadContainerRef)).rejects.toMatchObject({
+      code: 'DEAD_CONTAINER_REF_STUCK',
+    });
+    expect(clearDeadContainerRef).toHaveBeenCalledTimes(2); // initial + one retry
   });
 });

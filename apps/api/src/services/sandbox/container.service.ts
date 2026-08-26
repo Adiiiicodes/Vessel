@@ -528,21 +528,49 @@ export class ContainerService {
    *
    * Guarded on the id so a concurrent provision that already rebound the row is
    * never clobbered. Idempotent; never throws.
+   *
+   * Returns whether the dead reference is actually gone. **The caller must not
+   * re-enter the acquire path on `false`.** This used to return void while
+   * writing `container_id = NULL` into a column that is `NOT NULL` in the
+   * original schema (migration 006; only `preview_port`'s NOT NULL was ever
+   * dropped, in 015). Every call therefore threw, the catch swallowed it, the
+   * row kept naming the dead container, and the caller recursed into the same
+   * branch — unbounded, until the stack blew. (known defect #1.)
+   *
+   * NULL is attempted first, because the baseline schema (T021) makes the column
+   * nullable. The `''` sentinel is the fallback so the reference is cleared even
+   * against a database still carrying the old constraint. Both values are falsy,
+   * so every `if (!row.container_id)` downstream reads them identically.
    */
-  async clearDeadContainerRef(projectId: string, deadContainerId: string): Promise<void> {
-    if (!this.db) return;
-    try {
-      await this.db.query(
-        `UPDATE project_containers
-            SET container_id = NULL, preview_port = NULL, backend_port = NULL, status = 'failed'
-          WHERE project_id = $1 AND container_id = $2`,
-        [projectId, deadContainerId] as unknown[],
-      );
-      await this.setState(projectId, { status: 'failed' }).catch(() => undefined);
-      this.log?.warn({ projectId, containerId: deadContainerId }, 'resume_dead_container_ref_cleared');
-    } catch (err) {
-      this.log?.warn({ err, projectId, containerId: deadContainerId }, 'clear_dead_container_ref_failed');
+  async clearDeadContainerRef(projectId: string, deadContainerId: string): Promise<boolean> {
+    if (!this.db) return false;
+    for (const [via, value] of [
+      ['null', null],
+      ['sentinel', ''],
+    ] as const) {
+      try {
+        const res = (await this.db.query(
+          `UPDATE project_containers
+              SET container_id = $3, preview_port = NULL, backend_port = NULL, status = 'failed'
+            WHERE project_id = $1 AND container_id = $2`,
+          [projectId, deadContainerId, value] as unknown[],
+        )) as { rowCount?: number } | null;
+        await this.setState(projectId, { status: 'failed' }).catch(() => undefined);
+        // rowCount 0 means a concurrent provision already rebound the row. The
+        // dead reference is gone either way, which is all the caller asked.
+        this.log?.warn(
+          { projectId, containerId: deadContainerId, via, rowCount: res?.rowCount ?? 0 },
+          'resume_dead_container_ref_cleared',
+        );
+        return true;
+      } catch (err) {
+        this.log?.warn(
+          { err, projectId, containerId: deadContainerId, via },
+          'clear_dead_container_ref_failed',
+        );
+      }
     }
+    return false;
   }
 
   async getProjectContainerBridgeIp(projectId: string): Promise<string | null> {
