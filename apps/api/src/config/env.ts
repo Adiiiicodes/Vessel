@@ -42,24 +42,8 @@ const EnvSchema = Type.Object({
   // Base64-encoded contents of the .p8 private key. Empty = code-exchange disabled.
   APPLE_PRIVATE_KEY: Type.String({ default: '' }),
 
-  // Anton (internal service)
-  ANTON_URL: Type.String({ default: 'http://localhost:5001' }),
-  ANTON_INTERNAL_SECRET: Type.String({ description: 'Shared secret for Core Services → Anton auth' }),
-
-  // IC (Intent Classifier — L1 routing) + DAX (mobile engine)
-  // core-services calls IC to decide web vs mobile, then dispatches.
-  IC_URL: Type.String({ default: 'http://localhost:8080' }),
-  IC_INTERNAL_AUTH_SECRET: Type.String({ default: '' }),
-  // Shared IC audit Postgres DSN injected INTO each warm container so the
-  // baked IC service (POSTGRES_DSN) reaches the ONE shared IC DB over the
-  // sandbox network. A loopback host is rewritten to host.docker.internal at
-  // injection time (see container-launcher.buildEnvVars). Local default points
-  // at the ic-postgres compose service published on host port 5434.
-  IC_POSTGRES_DSN: Type.String({ default: 'postgresql://ic:ic@localhost:5434/ic' }),
-  DAX_URL: Type.String({ default: 'http://localhost:8000' }),
-  DAX_INTERNAL_SECRET: Type.String({ default: '' }),
-  // Mobile preview transport. When 'true', core-services injects EXPO_TUNNEL=1
-  // into the sandbox container so DAX runs `expo start --tunnel` and publishes a
+  // Mobile preview transport. When 'true', the API injects EXPO_TUNNEL=1
+  // into the sandbox container so the agent runs `expo start --tunnel` and publishes a
   // PUBLIC exp://…exp.direct URL a phone can scan off-WiFi (the LAN bridge IP a
   // co-located container advertises is unreachable from a real device). Injected
   // as process env so it overrides the engine's baked .env. Needs the ngrok/
@@ -70,13 +54,13 @@ const EnvSchema = Type.Object({
   EXPO_TOKEN: Type.String({ default: '' }),
   // ngrok authtoken for `expo start --tunnel`. DIFFERENT from EXPO_TOKEN:
   // EXPO_TOKEN authenticates EAS (.apk) builds; NGROK_AUTHTOKEN authenticates the
-  // tunnel itself (DAX reads it as settings.ngrok_authtoken → NGROK_AUTHTOKEN in
+  // tunnel itself (read as settings.ngrok_authtoken → NGROK_AUTHTOKEN in
   // the expo subprocess). Without it the tunnel runs unauthenticated and fails
   // "took too long to connect". Get a free token at https://dashboard.ngrok.com
   // → Your Authtoken. Injected into the sandbox container only when set.
   NGROK_AUTHTOKEN: Type.String({ default: '' }),
   // LLM credentials forwarded INTO the generation container (IC-routing path).
-  // The container's Anton/DAX runners read these; OPENROUTER_API_KEY is reused
+  // The in-container agent reads these; OPENROUTER_API_KEY is reused
   // from the existing summary/classifier config below.
   ANTHROPIC_API_KEY: Type.String({ default: '' }),
   // STREAM-4: legacy Anton-proxy semantic stall watchdog. Anton's 15s SSE
@@ -165,15 +149,14 @@ const EnvSchema = Type.Object({
   // seccomp / AppArmor profiles — B8 ships them. Empty string skips that flag.
   SECCOMP_PROFILE_PATH: Type.String({ default: '/etc/microdolphin/seccomp.json' }),
   APPARMOR_PROFILE_NAME: Type.String({ default: 'microdolphin' }),
-  // Reachable URL for Anton -> CoreService callback path
+  // Reachable URL for the sandbox -> API callback path
   CORE_SERVICES_URL: Type.String({ default: 'http://host.docker.internal:3000' }),
-  // Host paths bind-mounted read-only into project containers
-  HOST_ANTON_PATH: Type.String({ default: '/opt/microdolphin/anton' }),
-  HOST_DAX_PATH: Type.String({ default: '/opt/microdolphin/dax' }),
-  // Token for Anton -> CoreService callback auth — V1 / fallback when
-  // INTERNAL_MTLS_ENABLED=false. With mTLS off and this empty, the
-  // callback preHandler refuses every request (loud-fail safer than
-  // silent allow).
+  // THE internal shared secret. One value authenticates every hop that does not
+  // carry a user JWT: sandbox -> API callbacks, the preview-registration
+  // callback, and the API -> in-container agent direction. Optional at boot so
+  // dev needs no secret material; validateProductionSecrets makes it mandatory
+  // in production. Empty means the callback preHandlers refuse every request
+  // (loud-fail is safer than silent allow) — see internalAuthSecrets below.
   INTERNAL_SHARED_SECRET: Type.String({ default: '' }),
 
   // mTLS for internal service hops (B9). Off by default — V1 uses the
@@ -875,8 +858,9 @@ export function validateProductionSecrets(env: Env): void {
 
   // Secrets that are optional in dev but mandatory in production
   const required: Array<keyof Env> = [
-    // Inter-service auth — an empty secret means all callers get dev_user on Anton
-    'ANTON_INTERNAL_SECRET',
+    // Inter-service auth — an empty secret makes every internal callback refuse
+    // traffic, so a production boot without it is a broken deploy, not a lax one.
+    'INTERNAL_SHARED_SECRET',
     // Vercel integration — RELAXED to optional (no Vercel creds at launch).
     // Re-add VERCEL_CLIENT_ID / VERCEL_CLIENT_SECRET / VERCEL_TOKEN_ENCRYPTION_KEY
     // to this list when the Vercel deploy integration goes live.

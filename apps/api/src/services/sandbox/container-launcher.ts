@@ -66,7 +66,7 @@ export function containerReachableRedisUrl(url: string): string {
  * Make a Postgres DSN reachable from inside a sandbox container.
  *
  * The baked IC service reads POSTGRES_DSN and connects to the ONE shared IC
- * audit Postgres. CoreService's IC_POSTGRES_DSN is typically a loopback host
+ * audit Postgres. A loopback host in a DSN is typically
  * (the compose `ic-postgres` published on the host), which inside the sandbox
  * network points at the container itself. Rewrite only loopback hosts to
  * `host.docker.internal` (resolved via the ExtraHosts gateway mapping). Real
@@ -220,20 +220,7 @@ export class ContainerLauncher {
             }
           : {}),
       },
-      // Build a single Binds array. Dev-only BIND_MOUNT_SOURCE overlays live
-      // Anton+Dax source for hot-reload (expects <path>/anton and <path>/dax
-      // on the host).
-      ...(() => {
-        const binds: string[] = [];
-        if (d.bindMountSource) {
-          binds.push(
-            `${d.bindMountSource}/anton:/opt/anton`,
-            `${d.bindMountSource}/dax:/opt/dax`,
-          );
-        }
-        return binds.length ? { Binds: binds } : {};
-      })(),
-      // /tmp must be writable. Anton + Dax both write transient files there.
+      // /tmp must be writable — the agent writes transient files there.
       Tmpfs: {
         '/tmp': 'rw,nosuid,nodev,size=512m',
       },
@@ -290,7 +277,7 @@ export class ContainerLauncher {
       // /app/mobile-app). Published to a Docker-assigned host port; see PortBindings.
       `MOBILE_PORT=${MOBILE_DEV_SERVER_PORT}`,
       `CORE_SERVICES_URL=${d.coreServicesUrl}`,
-      `INTERNAL_TOKEN=${d.internalSharedSecret}`,
+      `INTERNAL_TOKEN=${this.config.internal.sharedSecret}`,
     ];
     if (spec.projectId) {
       env.push(`PROJECT_ID=${spec.projectId}`);
@@ -303,25 +290,13 @@ export class ContainerLauncher {
     // CoreService's own Redis config.
     env.push(`REDIS_URL=${containerReachableRedisUrl(this.config.redis.url)}`);
 
-    // ── Baked IC (Intent Classifier) service env ──────────────────────────────
-    // The warm container auto-starts IC on :8080 (entrypoint.sh). IC REQUIRES a
-    // shared-audit Postgres (POSTGRES_DSN) + its internal-auth secret, and uses
-    // OPENROUTER_API_KEY for the classify LLM. All in-container IC instances
-    // share the ONE IC Postgres. Loopback hosts are rewritten so the DSN
-    // resolves to the host gateway from inside the sandbox network.
-    env.push(
-      `POSTGRES_DSN=${containerReachablePostgresDsn(this.config.ic.postgresDsn)}`,
-      `IC_INTERNAL_AUTH_SECRET=${this.config.ic.internalAuthSecret}`,
-      `IC_PORT=8080`,
-    );
-
-    // ── MinIO (artifact store) env for Anton's publish pipeline ───────────────
-    // Anton zips the generated project and uploads it to MinIO via MINIO_ENDPOINT.
-    // CoreService never injected these, so Anton fell back to its
-    // http://localhost:9000 default — which inside the sandbox network is the
-    // container itself, giving ECONNREFUSED on head_bucket/create_bucket and
-    // losing the artifact. Inject CoreService's MinIO config, loopback-rewritten
-    // to host.docker.internal so it resolves to the host-published MinIO.
+    // ── MinIO (artifact store) env for the publish pipeline ───────────────────
+    // The agent zips the generated project and uploads it via MINIO_ENDPOINT.
+    // Without these it would fall back to http://localhost:9000 — which inside
+    // the sandbox network is the container itself, giving ECONNREFUSED on
+    // head_bucket/create_bucket and losing the artifact. Inject the API's own
+    // MinIO config, loopback-rewritten to host.docker.internal so it resolves
+    // to the host-published MinIO.
     env.push(
       `MINIO_ENDPOINT=${containerReachableHttpEndpoint(this.config.minio.endpoint)}`,
       `MINIO_ACCESS_KEY=${this.config.minio.accessKey}`,
@@ -329,37 +304,29 @@ export class ContainerLauncher {
       `MINIO_BUCKET=${this.config.minio.bucket}`,
     );
 
-    // Anton's in-container service (POST /api/v1/plan/stream on :8000) validates
-    // X-Internal-Secret against ANTON_INTERNAL_SECRET. This was never injected,
-    // so Anton saw an empty secret and 401'd every generation with "Unauthorized:
-    // secret not configured". Inject the canonical anton secret — core-services
-    // sends this SAME value (pipeline.service driveEngine), so they match.
-    env.push(`ANTON_INTERNAL_SECRET=${this.config.anton.internalSecret}`);
+    // The in-container agent validates the X-Internal-Secret it receives, and
+    // signs its own callbacks with the same value. ONE secret for both
+    // directions — the three-secret split (ANTON_/DAX_/IC_) it replaces was
+    // pure env drift, and a mismatch 401'd every generation.
+    env.push(`INTERNAL_SHARED_SECRET=${this.config.internal.sharedSecret}`);
 
-    // Dax's in-container service (POST /internal/v1/generate on :8001) validates
-    // X-Internal-Secret against DAX_INTERNAL_SECRET. Inject it so core-services
-    // can drive Dax over HTTP.
-    if (this.config.dax.internalSecret) {
-      env.push(`DAX_INTERNAL_SECRET=${this.config.dax.internalSecret}`);
-    }
-
-    // Mobile preview transport. With EXPO_TUNNEL=1, DAX runs `expo start --tunnel`
+    // Mobile preview transport. With EXPO_TUNNEL=1, the agent runs `expo start --tunnel`
     // and publishes a PUBLIC exp://…exp.direct URL (the LAN bridge IP a co-located
     // container advertises is unreachable from a real phone). Injected as process
     // env so it wins over the engine's baked .env default. EXPO_TOKEN is the
     // Expo/ngrok auth token so the tunnel authenticates instead of timing out.
-    if (this.config.dax.expoTunnelEnabled) {
+    if (this.config.mobile.expoTunnelEnabled) {
       env.push('EXPO_TUNNEL=1');
     }
-    if (this.config.dax.expoToken) {
-      env.push(`EXPO_TOKEN=${this.config.dax.expoToken}`);
+    if (this.config.mobile.expoToken) {
+      env.push(`EXPO_TOKEN=${this.config.mobile.expoToken}`);
     }
     // ngrok authtoken for the tunnel itself (distinct from EXPO_TOKEN, which is
-    // for EAS .apk builds). DAX reads it as settings.ngrok_authtoken and passes
+    // for EAS .apk builds). It is read as settings.ngrok_authtoken and passed
     // NGROK_AUTHTOKEN into the `expo start --tunnel` subprocess; without it the
     // tunnel runs unauthenticated and fails "took too long to connect".
-    if (this.config.dax.ngrokAuthtoken) {
-      env.push(`NGROK_AUTHTOKEN=${this.config.dax.ngrokAuthtoken}`);
+    if (this.config.mobile.ngrokAuthtoken) {
+      env.push(`NGROK_AUTHTOKEN=${this.config.mobile.ngrokAuthtoken}`);
     }
 
     // Mobile preview via the SELF-HOSTED proxy (expo-proxy strategy) — the
@@ -367,13 +334,13 @@ export class ContainerLauncher {
     // fronts the generated app's Metro server on the preview domain
     // (`{projectId}<hostSuffix>`) and forwards to this container's own bridge IP
     // (the host reaches container bridge IPs directly — no port publish needed).
-    // We tell DAX the PUBLIC base URL its Metro must advertise (so the manifest's
+    // We tell the agent the PUBLIC base URL its Metro must advertise (so the manifest's
     // bundle/asset URLs point at the proxy, not the unreachable internal IP) and
-    // to use `auto` so it advertises its bridge IP as the proxy upstream. DAX
+    // to use `auto` so it advertises its bridge IP as the proxy upstream. The agent
     // takes the proxy path only when EXPO_TUNNEL is OFF and PREVIEW_PUBLIC_BASE is
-    // set; `{project_id}` is substituted by DAX per generation. Injected only when
+    // set; `{project_id}` is substituted per generation. Injected only when
     // a preview host suffix is configured (i.e. the proxy domain exists).
-    if (this.config.preview?.hostSuffix && !this.config.dax.expoTunnelEnabled) {
+    if (this.config.preview?.hostSuffix && !this.config.mobile.expoTunnelEnabled) {
       const scheme = this.config.preview.publicScheme || 'https';
       env.push(
         `PREVIEW_PUBLIC_BASE=${scheme}://{project_id}${this.config.preview.hostSuffix}`,

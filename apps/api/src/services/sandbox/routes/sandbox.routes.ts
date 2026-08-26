@@ -218,7 +218,7 @@ export async function sandboxRoutes(fastify: FastifyInstance): Promise<void> {
   // ── GET /containers (internal) ───────────────────────────────────────────────
   fastify.get('/containers', async (request: FastifyRequest, reply: FastifyReply) => {
     const secret = request.headers['x-internal-secret'];
-    if (secret !== fastify.config.anton.internalSecret) {
+    if (secret !== fastify.config.internal.sharedSecret) {
       return reply.status(401).send({ error: 'Unauthorized' });
     }
 
@@ -249,7 +249,7 @@ export async function sandboxRoutes(fastify: FastifyInstance): Promise<void> {
       request: FastifyRequest<{ Params: { projectId: string } }>,
       reply: FastifyReply,
     ) => {
-      if (request.headers['x-internal-secret'] !== fastify.config.anton.internalSecret) {
+      if (request.headers['x-internal-secret'] !== fastify.config.internal.sharedSecret) {
         return reply.status(401).send({ error: 'Unauthorized' });
       }
       const { projectId } = request.params;
@@ -268,7 +268,7 @@ export async function sandboxRoutes(fastify: FastifyInstance): Promise<void> {
       request: FastifyRequest<{ Params: { projectId: string } }>,
       reply: FastifyReply,
     ) => {
-      if (request.headers['x-internal-secret'] !== fastify.config.anton.internalSecret) {
+      if (request.headers['x-internal-secret'] !== fastify.config.internal.sharedSecret) {
         return reply.status(401).send({ error: 'Unauthorized' });
       }
       const { projectId } = request.params;
@@ -293,7 +293,7 @@ export async function sandboxRoutes(fastify: FastifyInstance): Promise<void> {
       request: FastifyRequest<{ Params: { projectId: string } }>,
       reply: FastifyReply,
     ) => {
-      if (request.headers['x-internal-secret'] !== fastify.config.anton.internalSecret) {
+      if (request.headers['x-internal-secret'] !== fastify.config.internal.sharedSecret) {
         return reply.status(401).send({ error: 'Unauthorized' });
       }
       const { projectId } = request.params;

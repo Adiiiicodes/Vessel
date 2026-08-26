@@ -42,7 +42,7 @@ function mapInternalError(err: unknown, reply: FastifyReply): FastifyReply | nul
 }
 
 export async function figmaInternalRoutes(fastify: FastifyInstance): Promise<void> {
-  const authConfig = fastify.config.docker;
+  const authConfig = fastify.config.internal;
   const service = new FigmaService(
     fastify.db,
     fastify.redis,

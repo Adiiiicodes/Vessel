@@ -131,7 +131,7 @@ const integrationChecks: CheckDef[] = [
     label: 'Generation Engine',
     group: 'integrations',
     critical: false,
-    run: async () => reach(config.anton.url || 'https://openrouter.ai', 'AI / LLM pipeline'),
+    run: async () => reach('https://openrouter.ai', 'AI / LLM pipeline'),
   },
   {
     key: 'source_control',

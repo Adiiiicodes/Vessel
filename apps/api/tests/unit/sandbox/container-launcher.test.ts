@@ -25,20 +25,14 @@ vi.mock('node:fs/promises', () => ({
 function makeConfig(overrides?: Partial<AppConfig['docker']>): AppConfig {
   return {
     redis: { url: 'redis://localhost:6379' },
-    ic: {
-      url: 'http://localhost:8080',
-      internalAuthSecret: 'ic-sekret',
-      routingEnabled: false,
-      postgresDsn: 'postgresql://ic:ic@localhost:5434/ic',
+    internal: {
+      sharedSecret: 'internal-sekret',
+      mtlsEnabled: false,
+      mtlsCaPath: '',
+      mtlsClientCertPath: '',
+      mtlsClientKeyPath: '',
     },
-    anton: {
-      url: 'http://localhost:8000',
-      internalSecret: 'anton-sekret',
-    },
-    dax: {
-      url: 'http://localhost:8001',
-      internalSecret: 'dax-sekret',
-    },
+    mobile: { expoTunnelEnabled: false, expoToken: '', ngrokAuthtoken: '' },
     openrouter: {
       apiKey: 'sk-or-test',
       model: 'm',
@@ -83,9 +77,7 @@ function makeConfig(overrides?: Partial<AppConfig['docker']>): AppConfig {
       seccompProfilePath: '/etc/microdolphin/seccomp.json',
       apparmorProfileName: 'microdolphin',
       coreServicesUrl: 'http://host.docker.internal:3000',
-      hostAntonPath: '/opt/microdolphin/anton',
-      hostDaxPath: '/opt/microdolphin/dax',
-      internalSharedSecret: 'sekret',
+      sharedSecret: 'sekret',
       internalMtlsEnabled: false,
       internalMtlsCaPath: '/etc/microdolphin/ca.crt',
       internalMtlsClientCertPath: '/etc/microdolphin/core-services.crt',
@@ -196,27 +188,32 @@ describe('ContainerLauncher.buildCreateOptions', () => {
     expect(opts.Env?.some((e) => e.startsWith('HTTP_PROXY='))).toBe(false);
   });
 
-  it('injects baked-IC env (POSTGRES_DSN, IC_INTERNAL_AUTH_SECRET, IC_PORT, OPENROUTER_API_KEY)', () => {
+  it('injects the ONE internal shared secret (not the retired per-engine trio)', () => {
     const { docker } = makeMockDocker();
     const launcher = new ContainerLauncher(docker, makeConfig());
     const opts = launcher.buildCreateOptions(SPEC);
-    // Loopback host in the DSN is rewritten so it resolves from the sandbox net.
-    expect(opts.Env).toContain('POSTGRES_DSN=postgresql://ic:ic@host.docker.internal:5434/ic');
-    expect(opts.Env).toContain('IC_INTERNAL_AUTH_SECRET=ic-sekret');
-    expect(opts.Env).toContain('IC_PORT=8080');
+    expect(opts.Env).toContain('INTERNAL_SHARED_SECRET=internal-sekret');
     expect(opts.Env).toContain('OPENROUTER_API_KEY=sk-or-test');
-    // Dax's in-container /internal/v1/generate validates X-Internal-Secret.
-    expect(opts.Env).toContain('DAX_INTERNAL_SECRET=dax-sekret');
-    // Anton's in-container /api/v1/plan/stream validates X-Internal-Secret against
-    // ANTON_INTERNAL_SECRET — must be injected or every generation 401s.
-    expect(opts.Env).toContain('ANTON_INTERNAL_SECRET=anton-sekret');
+
+    // The container used to receive THREE separate internal secrets, one per
+    // engine service. All three services are gone, and while they existed a
+    // drift between any of them 401'd every generation. Injecting more than one
+    // is now a regression, not a redundancy.
+    const injected = (opts.Env ?? []).map((e) => e.split('=')[0]);
+    expect(injected).not.toContain('ANTON_INTERNAL_SECRET');
+    expect(injected).not.toContain('DAX_INTERNAL_SECRET');
+    expect(injected).not.toContain('IC_INTERNAL_AUTH_SECRET');
+    expect(injected).not.toContain('IC_PORT');
+    // POSTGRES_DSN pointed the baked classifier at a shared audit database.
+    // Nothing in the container reads it now, and it is a live credential.
+    expect(injected).not.toContain('POSTGRES_DSN');
   });
 
   it('injects MinIO env with loopback endpoint rewritten to host.docker.internal', () => {
     const { docker } = makeMockDocker();
     const launcher = new ContainerLauncher(docker, makeConfig());
     const opts = launcher.buildCreateOptions(SPEC);
-    // Loopback endpoint is rewritten so Anton's publish pipeline reaches the
+    // Loopback endpoint is rewritten so the publish pipeline reaches the
     // host-published MinIO from inside the sandbox network (not the container).
     expect(opts.Env).toContain('MINIO_ENDPOINT=http://host.docker.internal:9000');
     expect(opts.Env).toContain('MINIO_ACCESS_KEY=minioadmin');

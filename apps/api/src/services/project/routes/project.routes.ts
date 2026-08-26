@@ -265,19 +265,13 @@ export async function projectRoutes(fastify: FastifyInstance): Promise<void> {
             // NOTE: the in-process inFlight AbortController map lives in the
             // generation-routes closure and is not reachable from here. The
             // engine-side cancel + container-state flip below are what actually
-            // stop the work (Anton's pipeline task survives a dropped SSE socket
-            // and is killed by the in-container/host cancel POST), so they
-            // suffice without the local abort. The streaming handler still
+            // stop the work (the agent's task survives a dropped SSE socket and
+            // is stopped by the container-state flip), so they suffice without
+            // the local abort. The streaming handler still
             // observes the 'cancelled' container state and emits the terminal
             // pipeline_cancelled + done to the live stream.
-            const result = await fastify.sandboxPipeline.cancelEnginePipeline(
-                projectId,
-                generationId,
-                userId,
-            );
-            return reply
-                .status(200)
-                .send({ cancelled: true, generationId, ...(result.note ? { note: result.note } : {}) });
+            await fastify.sandboxPipeline.cancelEnginePipeline(projectId, generationId);
+            return reply.status(200).send({ cancelled: true, generationId });
         },
     );
 

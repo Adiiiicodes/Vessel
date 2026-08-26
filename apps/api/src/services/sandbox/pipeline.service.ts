@@ -14402,17 +14402,11 @@ export class SandboxPipelineService {
    * POST /generate/plan/:generationId/cancel and the projectId-keyed
    * POST /projects/:id/cancel). Flips the container state to 'cancelled' (so a
    * late finalize is skipped) and tells the host-side Anton to kill the detached
-   * pipeline task (LLM calls + SSH sessions). Returns a note when Anton was
-   * unreachable / rejected the cancel so the caller can surface it, mirroring the
-   * existing route's degraded responses. Best-effort + non-throwing: the
-   * container-state flip is the authoritative signal; the Anton POST is a prompt
-   * stop.
+   * pipeline task (LLM calls + SSH sessions). Best-effort and non-throwing: the
+   * container-state flip is the authoritative stop signal, and the
+   * grace-then-escalate backstop is the insurance behind it.
    */
-  async cancelEnginePipeline(
-    projectId: string,
-    generationId: string,
-    userId: string,
-  ): Promise<{ note?: 'engine_unreachable' | 'engine_rejected' }> {
+  async cancelEnginePipeline(projectId: string, generationId: string): Promise<void> {
     await this.cancelGeneration(projectId, generationId);
 
     // Persist the terminal project status as a user-abort. The live streaming
@@ -14429,118 +14423,37 @@ export class SandboxPipelineService {
         });
     }
 
-    // Warm-container deployments leave anton.url empty — there is no fixed
-    // host-side Anton to call. Resolve THIS generation's container bridge IP
-    // the same way the hot generation path does it (prepareForGeneration).
-    // containerId is also what the grace-then-escalate backstop below needs
-    // to pkill/dehydrate, so it's only resolved on this branch — the legacy
-    // fixed-anton-url deployment (non-container) has no containerId and no
-    // escalation to do. Anton itself no longer runs anywhere (its container
-    // image was deleted, P4) — ANTON_PORT is the last known fixed port, kept
-    // only so this best-effort notification degrades to 'engine_unreachable'
-    // instead of throwing; the container-state flip above is authoritative.
-    let antonUrl = this.config.anton.url;
-    let containerId: string | null = null;
-    if (!antonUrl) {
-      const containerState = await this.container.getState(projectId).catch((err: unknown) => {
-        this.log.warn({ err, projectId, generationId }, 'cancel_container_state_lookup_failed');
-        return null;
-      });
-      containerId = containerState?.containerId ?? null;
-      const endpoints = containerId
-        ? await this.container.getContainerEndpoints(containerId).catch((err: unknown) => {
-            this.log.warn({ err, projectId, generationId, containerId }, 'cancel_engine_endpoints_failed');
-            return null;
-          })
-        : null;
-      if (!endpoints) {
-        // Still escalate: no Anton endpoint does not mean no engine burning
-        // money — see the scheduling comment below.
-        this.scheduleCancelEscalation(containerId, projectId, generationId, null);
-        return { note: 'engine_unreachable' };
-      }
-      antonUrl = `http://${endpoints.host}:${ANTON_PORT}`;
-    }
-
-    const cancelUrl = `${antonUrl}/api/v1/pipeline/${encodeURIComponent(generationId)}/cancel`;
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'X-Internal-Secret': this.config.anton.internalSecret,
-      'X-User-Id': userId,
-    };
-
-    let antonResponse: Response;
-    try {
-      antonResponse = await fetch(cancelUrl, { method: 'POST', headers });
-    } catch {
-      // Anton unreachable — container is already marked cancelled, so the
-      // Kafka finalizer will skip. Pipeline will timeout on Anton's side.
-      this.log.warn({ projectId, generationId }, 'engine_cancel_unreachable');
-      this.scheduleCancelEscalation(containerId, projectId, generationId, { cancelUrl, headers });
-      return { note: 'engine_unreachable' };
-    }
-
-    if (!antonResponse.ok) {
-      this.log.warn({ projectId, generationId, status: antonResponse.status }, 'engine_cancel_rejected');
-      this.scheduleCancelEscalation(containerId, projectId, generationId, { cancelUrl, headers });
-      return { note: 'engine_rejected' };
-    }
-
-    // The container ALWAYS responds 200 with {cancelled, generation_id, reason}
-    // and never throws (Anton-v2/server/routes/pipeline.py) — reason is
-    // 'cancelled' | 'not_found' | 'forbidden' | 'already_done'. Parsing is
-    // best-effort: a malformed/absent body still counts as a successful cancel.
-    let reason: string | undefined;
-    try {
-      const body = (await antonResponse.json()) as { reason?: string };
-      reason = body?.reason;
-    } catch (err) {
-      this.log.warn({ err, projectId, generationId }, 'engine_cancel_response_parse_failed');
-    }
-    this.log.info({ projectId, generationId, reason }, 'engine_cancel_ok');
-
-    // Escalation backstop — fire-and-forget so the caller (the cancel route)
-    // gets its response immediately; this is insurance on top of the primary
-    // graceful cancel, not something a Stop click waits on. Only when the task
-    // was actually live (not already 'already_done'/'not_found') AND we have a
-    // containerId to act on (warm-container branch only).
-    if (reason !== 'already_done' && reason !== 'not_found') {
-      this.scheduleCancelEscalation(containerId, projectId, generationId, { cancelUrl, headers });
-    }
-
-    return {};
+    // There used to be a POST to a separate engine HTTP service here. That
+    // service no longer exists — its image was deleted in P4 and its client in
+    // T009 — so the call could only ever fail, and the `engine_unreachable`
+    // note it produced made a SUCCESSFUL cancel look like a failed one to the
+    // caller. What actually stops a run is the container-state flip above plus
+    // the escalation backstop below, which needs a containerId and nothing else.
+    const containerState = await this.container.getState(projectId).catch((err: unknown) => {
+      this.log.warn({ err, projectId, generationId }, 'cancel_container_state_lookup_failed');
+      return null;
+    });
+    this.scheduleCancelEscalation(containerState?.containerId ?? null, projectId, generationId);
   }
 
   /**
    * Fire-and-forget the grace-then-escalate backstop.
    *
-   * Extracted because it used to be reachable ONLY after a successful Anton
-   * POST — and Anton no longer runs anywhere (its image was deleted in P4), so
-   * that POST always fails and the whole backstop had quietly become dead code.
-   * On web run-4 that is what let a stopped run keep spending: the cancel route
-   * returned `engine_unreachable` from the early return above and nothing ever
-   * pkilled the engine.
+   * Extracted because it used to be reachable ONLY after a successful POST to
+   * the retired engine service — which always failed, so the whole backstop had
+   * quietly become dead code. That is what let a stopped run keep spending: the
+   * cancel route returned early and nothing ever killed the run.
    *
-   * The thing worth escalating to is the pkill/dehydrate, which needs a
-   * containerId and nothing else. `anton` is now optional: when we have no
-   * endpoint the escalation skips its re-POST probe and goes straight to the
-   * grace window, which is the correct behaviour for a deployment whose only
-   * remaining engine is the in-container opencode server.
+   * The thing worth escalating to is the dehydrate + kill, which needs a
+   * containerId and nothing else.
    */
   private scheduleCancelEscalation(
     containerId: string | null,
     projectId: string,
     generationId: string,
-    anton: { cancelUrl: string; headers: Record<string, string> } | null,
   ): void {
     if (!containerId) return;
-    void this.escalateCancelIfStillRunning(
-      containerId,
-      projectId,
-      generationId,
-      anton?.cancelUrl ?? null,
-      anton?.headers ?? null,
-    ).catch((err: unknown) => {
+    void this.escalateCancelIfStillRunning(containerId, projectId, generationId).catch((err: unknown) => {
       this.log.warn({ err, projectId, generationId, containerId }, 'cancel_escalation_unexpected_failure');
     });
   }
@@ -14548,12 +14461,8 @@ export class SandboxPipelineService {
   /**
    * Grace-then-escalate backstop for cancelEnginePipeline, for a task wedged
    * in an uncancellable native call so even the container's direct
-   * `task.cancel()` (CancelledError injection) doesn't land. Re-POSTs the SAME
-   * cancel endpoint a few times over a short grace window — the container pops
-   * its registry entry on EVERY exit path (Anton-v2/server/routes/stream.py),
-   * so a follow-up cancel answering 'not_found' (registry entry gone — the
-   * common case) or the rarer 'already_done' race is the cheapest available
-   * "did it actually stop" signal, no new infra required.
+   * `task.cancel()` (CancelledError injection) doesn't land. Waits out a short
+   * grace window, then escalates.
    *
    * If the task is STILL live after the grace window, escalate to the hardest
    * safe primitive: reapStrayEngineProcesses (root `docker exec pkill -KILL -U
@@ -14567,35 +14476,10 @@ export class SandboxPipelineService {
     containerId: string,
     projectId: string,
     generationId: string,
-    /** null on a deployment with no reachable Anton — grace window only. */
-    cancelUrl: string | null,
-    headers: Record<string, string> | null,
   ): Promise<void> {
-    const pollMs = 3000;
-    const attempts = 5; // ~15s bound, per spec's 10-15s grace window
-    for (let attempt = 0; attempt < attempts; attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, pollMs));
-      if (!cancelUrl || !headers) continue;
-      try {
-        const res = await fetch(cancelUrl, { method: 'POST', headers });
-        if (res.ok) {
-          const body = (await res.json().catch(() => null)) as { reason?: string } | null;
-          if (body?.reason === 'already_done' || body?.reason === 'not_found') {
-            this.log.info(
-              { projectId, generationId, containerId, attempt, reason: body.reason },
-              'cancel_escalation_confirmed_stopped',
-            );
-            return;
-          }
-        }
-      } catch (err) {
-        // Transient network hiccup — keep polling rather than escalating early.
-        this.log.warn(
-          { err, projectId, generationId, containerId, attempt },
-          'cancel_escalation_poll_failed',
-        );
-      }
-    }
+    // Grace window before escalating — the cancel above is normally enough, and
+    // dehydrating a workspace that is still mid-write is worse than waiting.
+    await new Promise((resolve) => setTimeout(resolve, 15_000));
 
     this.log.warn({ projectId, generationId, containerId }, 'cancel_escalation_grace_expired');
     try {

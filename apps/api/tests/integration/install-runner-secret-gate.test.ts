@@ -25,8 +25,7 @@ const IMAGE = process.env.SANDBOX_IMAGE ?? 'microdolphin/sandbox-base:latest';
 const SECRETS: Record<string, string> = {
   OPENROUTER_API_KEY: 'LEAK_OPENROUTER_xyz',
   MINIO_ACCESS_KEY: 'LEAK_MINIO_xyz',
-  ANTON_INTERNAL_SECRET: 'LEAK_ANTON_xyz',
-  DAX_INTERNAL_SECRET: 'LEAK_DAX_xyz',
+  INTERNAL_SHARED_SECRET: 'LEAK_ANTON_xyz',
   INTERNAL_TOKEN: 'LEAK_TOKEN_xyz',
 };
 const LEAK_MARKERS = Object.values(SECRETS);

@@ -19,11 +19,11 @@ import {
 
 function sharedSecretConfig(): InternalAuthConfig {
   return {
-    internalSharedSecret: 'sekret',
-    internalMtlsEnabled: false,
-    internalMtlsCaPath: '',
-    internalMtlsClientCertPath: '',
-    internalMtlsClientKeyPath: '',
+    sharedSecret: 'sekret',
+    mtlsEnabled: false,
+    mtlsCaPath: '',
+    mtlsClientCertPath: '',
+    mtlsClientKeyPath: '',
   };
 }
 
@@ -44,7 +44,7 @@ describe('buildInternalDispatcher — shared-secret mode (V1)', () => {
   });
 
   it('throws INTERNAL_AUTH_MISCONFIGURED when shared secret is empty and mTLS off', () => {
-    const cfg: InternalAuthConfig = { ...sharedSecretConfig(), internalSharedSecret: '' };
+    const cfg: InternalAuthConfig = { ...sharedSecretConfig(), sharedSecret: '' };
     expect(() =>
       buildInternalDispatcher({
         bridgeIp: '172.30.0.5',
@@ -72,11 +72,11 @@ describe('buildInternalDispatcher — mTLS mode (V2)', () => {
     writeFileSync(cert, 'CERT-PEM');
     writeFileSync(key, 'KEY-PEM');
     cfg = {
-      internalSharedSecret: '',
-      internalMtlsEnabled: true,
-      internalMtlsCaPath: ca,
-      internalMtlsClientCertPath: cert,
-      internalMtlsClientKeyPath: key,
+      sharedSecret: '',
+      mtlsEnabled: true,
+      mtlsCaPath: ca,
+      mtlsClientCertPath: cert,
+      mtlsClientKeyPath: key,
     };
   });
 
@@ -96,7 +96,7 @@ describe('buildInternalDispatcher — mTLS mode (V2)', () => {
   });
 
   it('throws INTERNAL_MTLS_CONFIG when a cert file is missing', () => {
-    const bad: InternalAuthConfig = { ...cfg, internalMtlsCaPath: '/nope/does/not/exist.crt' };
+    const bad: InternalAuthConfig = { ...cfg, mtlsCaPath: '/nope/does/not/exist.crt' };
     expect(() =>
       buildInternalDispatcher({
         bridgeIp: '172.30.0.5',
@@ -143,7 +143,7 @@ describe('validateIncomingInternal — shared-secret mode', () => {
   it('rejects when shared secret is unconfigured (silent allow would be a bug)', () => {
     const res = validateIncomingInternal(
       fakeRequest({ [HEADER_INTERNAL_TOKEN]: 'anything' }),
-      { ...cfg, internalSharedSecret: '' },
+      { ...cfg, sharedSecret: '' },
     );
     expect(res).toEqual({ ok: false, reason: 'shared_secret_unconfigured' });
   });
@@ -151,11 +151,11 @@ describe('validateIncomingInternal — shared-secret mode', () => {
 
 describe('validateIncomingInternal — mTLS mode', () => {
   const cfg: InternalAuthConfig = {
-    internalSharedSecret: '',
-    internalMtlsEnabled: true,
-    internalMtlsCaPath: '/etc/ca.crt',
-    internalMtlsClientCertPath: '/etc/x.crt',
-    internalMtlsClientKeyPath: '/etc/x.key',
+    sharedSecret: '',
+    mtlsEnabled: true,
+    mtlsCaPath: '/etc/ca.crt',
+    mtlsClientCertPath: '/etc/x.crt',
+    mtlsClientKeyPath: '/etc/x.key',
   };
 
   it('accepts a request with a valid XFCC header + parses Subject', () => {

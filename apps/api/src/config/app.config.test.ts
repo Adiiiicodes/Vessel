@@ -21,7 +21,7 @@ const REQUIRED_ENV: Record<string, string> = {
   REDIS_URL: 'redis://localhost:6379',
   JWT_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----',
   JWT_PUBLIC_KEY: '-----BEGIN PUBLIC KEY-----\nx\n-----END PUBLIC KEY-----',
-  ANTON_INTERNAL_SECRET: 'test-secret',
+  INTERNAL_SHARED_SECRET: 'test-secret',
   SUPABASE_S3_ENDPOINT: 'https://s3.test',
   SUPABASE_S3_ACCESS_KEY_ID: 'key',
   SUPABASE_S3_SECRET_ACCESS_KEY: 'secret',

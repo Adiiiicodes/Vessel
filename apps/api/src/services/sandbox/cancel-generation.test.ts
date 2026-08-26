@@ -1,12 +1,12 @@
 // Cancel helpers on SandboxPipelineService — the project↔generation bindings
-// and the shared engine-cancel mechanism used by both cancel routes
+// and the shared cancel mechanism used by both cancel routes
 // (POST /generate/plan/:generationId/cancel and POST /projects/:id/cancel).
 //
 // The service's real constructor instantiates VolumeService / NeonClient /
 // the volume service (heavy, side-effecting). These helpers only touch redis,
-// container.setState, config.anton and projectsRepo, so we build the instance
-// via Object.create and assign just those private fields — the same isolation
-// other unit tests get by stubbing constructor deps.
+// container state, the volume service and projectsRepo, so we build the
+// instance via Object.create and assign just those private fields — the same
+// isolation other unit tests get by stubbing constructor deps.
 
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
 import { SandboxPipelineService } from './pipeline.service.js';
@@ -17,20 +17,15 @@ interface Harness {
   setState: MockInstance;
   updateOnTermination: MockInstance;
   getState: MockInstance;
-  getContainerEndpoints: MockInstance;
   dehydrateWorkspace: MockInstance;
-  reapStrayEngineProcesses: MockInstance;
   log: { info: MockInstance; warn: MockInstance; error: MockInstance };
 }
 
 function makeService(
   opts: {
-    antonUrl?: string;
     withRepo?: boolean;
     /** container.getState resolution — defaults to a claimed warm container. */
     containerState?: { containerId?: string } | null;
-    /** container.getContainerEndpoints resolution — defaults to a resolved bridge IP. */
-    engineEndpoints?: { host: string; ports: { astra: number } } | null;
   } = {},
 ): Harness {
   const redisStore = new Map<string, string>();
@@ -46,45 +41,17 @@ function makeService(
   const getState = vi.fn().mockResolvedValue(
     opts.containerState === undefined ? { containerId: 'c1' } : opts.containerState,
   );
-  const getContainerEndpoints = vi.fn().mockResolvedValue(
-    opts.engineEndpoints === undefined
-      ? { host: '10.0.0.5', ports: { astra: 8000 } }
-      : opts.engineEndpoints,
-  );
-  const container = { setState, getState, getContainerEndpoints };
+  const container = { setState, getState };
   const dehydrateWorkspace = vi.fn().mockResolvedValue(undefined);
   const volumes = { dehydrateWorkspace };
-  const reapStrayEngineProcesses = vi.fn().mockResolvedValue(undefined);
-  const pipelineLauncher = { reapStrayEngineProcesses };
   const updateOnTermination = vi.fn().mockResolvedValue(undefined);
   const projectsRepo = opts.withRepo === false ? undefined : { updateOnTermination };
   const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-  const config = {
-    anton: { url: opts.antonUrl ?? 'http://anton.local', internalSecret: 'sek' },
-  };
 
   const svc = Object.create(SandboxPipelineService.prototype) as SandboxPipelineService;
-  Object.assign(svc, {
-    redis,
-    container,
-    volumes,
-    pipelineLauncher,
-    config,
-    log,
-    projectsRepo,
-  });
+  Object.assign(svc, { redis, container, volumes, config: {}, log, projectsRepo });
 
-  return {
-    svc,
-    redisStore,
-    setState,
-    updateOnTermination,
-    getState,
-    getContainerEndpoints,
-    dehydrateWorkspace,
-    reapStrayEngineProcesses,
-    log,
-  };
+  return { svc, redisStore, setState, updateOnTermination, getState, dehydrateWorkspace, log };
 }
 
 describe('SandboxPipelineService — project↔generation active binding', () => {
@@ -129,231 +96,120 @@ describe('SandboxPipelineService.cancelEnginePipeline', () => {
   });
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
-  it('flips state, persists aborted_by_user, and POSTs Anton cancel on the happy path', async () => {
-    fetchMock.mockResolvedValue({ ok: true });
-    const { svc, setState, updateOnTermination } = makeService();
+  it('flips the container to cancelled and clears the active-gen binding', async () => {
+    const { svc, setState, redisStore } = makeService();
+    redisStore.set('project:p1:active_gen', 'g1');
 
-    const result = await svc.cancelEnginePipeline('p1', 'g1', 'u1');
+    await svc.cancelEnginePipeline('p1', 'g1');
 
     expect(setState).toHaveBeenCalledWith('p1', expect.objectContaining({ status: 'cancelled' }));
+    expect(redisStore.has('project:p1:active_gen')).toBe(false);
+  });
+
+  it('records the terminal status as a user abort, not a pipeline failure', async () => {
+    const { svc, updateOnTermination } = makeService();
+
+    await svc.cancelEnginePipeline('p1', 'g1');
+
+    // A project-keyed cancel cannot reach the streaming handler's in-process
+    // AbortController, so without this write the run would land as
+    // failed_pipeline — a user's own Stop click showing up as a crash.
     expect(updateOnTermination).toHaveBeenCalledWith('p1', {
       status: 'ready',
       termination_reason: 'aborted_by_user',
     });
-    expect(fetchMock).toHaveBeenCalledOnce();
-    const [url, init] = fetchMock.mock.calls[0] as [string, { method: string; headers: Record<string, string> }];
-    expect(url).toBe('http://anton.local/api/v1/pipeline/g1/cancel');
-    expect(init.method).toBe('POST');
-    expect(init.headers['X-Internal-Secret']).toBe('sek');
-    expect(init.headers['X-User-Id']).toBe('u1');
-    expect(result).toEqual({});
   });
 
-  it('returns note:engine_unreachable when anton.url is empty and the container bridge IP cannot be resolved (warm mode)', async () => {
-    const { svc, setState, getState, getContainerEndpoints } = makeService({
-      antonUrl: '',
-      engineEndpoints: null,
-    });
-    const result = await svc.cancelEnginePipeline('p1', 'g1', 'u1');
-    expect(setState).toHaveBeenCalledWith('p1', expect.objectContaining({ status: 'cancelled' }));
-    expect(getState).toHaveBeenCalledWith('p1');
-    expect(getContainerEndpoints).toHaveBeenCalledWith('c1');
+  // REGRESSION GUARD. This used to POST a cancel to a separate engine HTTP
+  // service. That service was deleted (its image in P4, its client in T009), so
+  // the POST could only ever fail — and its failure was reported to the caller
+  // as `note: 'engine_unreachable'`, making a SUCCESSFUL cancel look broken.
+  // Cancelling must now touch no network at all.
+  it('performs no HTTP call — the container-state flip is the whole mechanism', async () => {
+    const { svc } = makeService();
+
+    await svc.cancelEnginePipeline('p1', 'g1');
+
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(result).toEqual({ note: 'engine_unreachable' });
   });
 
-  it('warm mode (anton.url empty): resolves the container bridge IP via getState/getContainerEndpoints and POSTs the cancel there', async () => {
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve({ cancelled: true, generation_id: 'g1', reason: 'already_done' }),
-    });
-    const { svc, setState, getState, getContainerEndpoints } = makeService({ antonUrl: '' });
-
-    const result = await svc.cancelEnginePipeline('p1', 'g1', 'u1');
-
-    expect(getState).toHaveBeenCalledWith('p1');
-    expect(getContainerEndpoints).toHaveBeenCalledWith('c1');
-    expect(setState).toHaveBeenCalledWith('p1', expect.objectContaining({ status: 'cancelled' }));
-    expect(fetchMock).toHaveBeenCalledOnce();
-    const [url, init] = fetchMock.mock.calls[0] as [string, { method: string; headers: Record<string, string> }];
-    expect(url).toBe('http://10.0.0.5:8000/api/v1/pipeline/g1/cancel');
-    expect(init.method).toBe('POST');
-    expect(init.headers['X-Internal-Secret']).toBe('sek');
-    expect(init.headers['X-User-Id']).toBe('u1');
-    expect(result).toEqual({});
-  });
-
-  it('returns note:engine_unreachable when the Anton POST throws', async () => {
-    fetchMock.mockRejectedValue(new Error('ECONNREFUSED'));
+  it('resolves to undefined — there is no degraded outcome left to report', async () => {
     const { svc } = makeService();
-    const result = await svc.cancelEnginePipeline('p1', 'g1', 'u1');
-    expect(result).toEqual({ note: 'engine_unreachable' });
+    await expect(svc.cancelEnginePipeline('p1', 'g1')).resolves.toBeUndefined();
   });
 
-  it('returns note:engine_rejected when Anton answers non-2xx', async () => {
-    fetchMock.mockResolvedValue({ ok: false, status: 404 });
-    const { svc } = makeService();
-    const result = await svc.cancelEnginePipeline('p1', 'g1', 'u1');
-    expect(result).toEqual({ note: 'engine_rejected' });
+  it('works without a projects repository (it is an optional dependency)', async () => {
+    const { svc } = makeService({ withRepo: false });
+    await expect(svc.cancelEnginePipeline('p1', 'g1')).resolves.toBeUndefined();
   });
 
-  it('skips the status persist when no projectsRepo is wired (still cancels)', async () => {
-    fetchMock.mockResolvedValue({ ok: true });
-    const { svc, setState, updateOnTermination } = makeService({ withRepo: false });
-    const result = await svc.cancelEnginePipeline('p1', 'g1', 'u1');
+  it('a failing termination write never breaks the cancel', async () => {
+    const { svc, updateOnTermination, setState } = makeService();
+    updateOnTermination.mockRejectedValue(new Error('db down'));
+
+    await expect(svc.cancelEnginePipeline('p1', 'g1')).resolves.toBeUndefined();
+    // The authoritative signal still landed.
     expect(setState).toHaveBeenCalledWith('p1', expect.objectContaining({ status: 'cancelled' }));
-    expect(updateOnTermination).not.toHaveBeenCalled();
-    expect(result).toEqual({});
+  });
+
+  it('a failing container-state lookup never breaks the cancel', async () => {
+    const { svc, getState } = makeService();
+    getState.mockRejectedValue(new Error('redis down'));
+
+    await expect(svc.cancelEnginePipeline('p1', 'g1')).resolves.toBeUndefined();
   });
 });
 
-// Grace-then-escalate backstop (warm mode only — it needs a containerId to
-// pkill/dehydrate). The primary POST above already returns synchronously;
-// these tests use fake timers to drive the fire-and-forget escalation
-// polling loop without the ~15s of real wall-clock time it schedules.
 describe('SandboxPipelineService.cancelEnginePipeline — grace-then-escalate backstop', () => {
-  const fetchMock = vi.fn();
-
-  beforeEach(() => {
-    fetchMock.mockReset();
-    vi.stubGlobal('fetch', fetchMock);
-  });
   afterEach(() => {
-    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
-  it('already_done: no escalation is scheduled even after the grace window elapses', async () => {
-    fetchMock.mockResolvedValue({ ok: true, json: () => Promise.resolve({ reason: 'already_done' }) });
-    const { svc, reapStrayEngineProcesses, dehydrateWorkspace } = makeService({ antonUrl: '' });
+  it('dehydrates the workspace once the grace window expires', async () => {
+    const { svc, dehydrateWorkspace } = makeService();
 
     vi.useFakeTimers();
-    const result = await svc.cancelEnginePipeline('p1', 'g1', 'u1');
+    await svc.cancelEnginePipeline('p1', 'g1');
     await vi.advanceTimersByTimeAsync(20_000);
 
-    expect(result).toEqual({});
-    // Only the primary cancel POST fired — no escalation polls scheduled.
-    expect(fetchMock).toHaveBeenCalledOnce();
-    expect(reapStrayEngineProcesses).not.toHaveBeenCalled();
-    expect(dehydrateWorkspace).not.toHaveBeenCalled();
-  });
-
-  it('not_found: no escalation is scheduled (task had already ended before the cancel POST)', async () => {
-    fetchMock.mockResolvedValue({ ok: true, json: () => Promise.resolve({ reason: 'not_found' }) });
-    const { svc, reapStrayEngineProcesses, dehydrateWorkspace } = makeService({ antonUrl: '' });
-
-    vi.useFakeTimers();
-    await svc.cancelEnginePipeline('p1', 'g1', 'u1');
-    await vi.advanceTimersByTimeAsync(20_000);
-
-    expect(fetchMock).toHaveBeenCalledOnce();
-    expect(reapStrayEngineProcesses).not.toHaveBeenCalled();
-    expect(dehydrateWorkspace).not.toHaveBeenCalled();
-  });
-
-  it('a live task that stops within the grace window: polling confirms not_found and skips the pkill', async () => {
-    let call = 0;
-    fetchMock.mockImplementation(() => {
-      call += 1;
-      // Primary POST + first poll: still running. Second poll: registry
-      // entry gone (stream.py pops it on every exit path) — confirmed stopped.
-      const reason = call <= 2 ? 'cancelled' : 'not_found';
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({ reason }) });
-    });
-    const { svc, reapStrayEngineProcesses, dehydrateWorkspace } = makeService({ antonUrl: '' });
-
-    vi.useFakeTimers();
-    const result = await svc.cancelEnginePipeline('p1', 'g1', 'u1');
-    await vi.advanceTimersByTimeAsync(20_000);
-
-    expect(result).toEqual({}); // primary response unaffected by the background escalation
-    expect(call).toBeGreaterThanOrEqual(3); // primary POST + at least 2 escalation polls
-    expect(reapStrayEngineProcesses).not.toHaveBeenCalled();
-    expect(dehydrateWorkspace).not.toHaveBeenCalled();
-  });
-
-  it('a task that stays alive past the whole grace window: dehydrates the workspace (T009: the engine pkill was removed — it targeted unix users absent from the image)', async () => {
-    fetchMock.mockResolvedValue({ ok: true, json: () => Promise.resolve({ reason: 'cancelled' }) });
-    const { svc, reapStrayEngineProcesses, dehydrateWorkspace } = makeService({ antonUrl: '' });
-
-    vi.useFakeTimers();
-    await svc.cancelEnginePipeline('p1', 'g1', 'u1');
-    await vi.advanceTimersByTimeAsync(20_000);
-
-    expect(dehydrateWorkspace).toHaveBeenCalledWith('c1', 'p1');
-    // The partial /app must be persisted BEFORE the hard kill — same
-    // ordering as the existing dehydrate-on-user-cancel behavior.
-  });
-
-  // ---------------------------------------------------------------------
-  // Anton's container image was deleted in P4, so the primary cancel POST
-  // ALWAYS fails on a live deployment. The escalation used to be reachable
-  // only after that POST succeeded, which made the entire backstop dead code:
-  // on web run-4 the cancel route returned `engine_unreachable` and nothing
-  // ever pkilled the engine, which billed for 14 more minutes.
-  // ---------------------------------------------------------------------
-
-  it('an unreachable engine still escalates — the backstop is not gated on a dead engine', async () => {
-    fetchMock.mockRejectedValue(new Error('ECONNREFUSED'));
-    const { svc, reapStrayEngineProcesses, dehydrateWorkspace } = makeService({ antonUrl: '' });
-
-    vi.useFakeTimers();
-    const result = await svc.cancelEnginePipeline('p1', 'g1', 'u1');
-    await vi.advanceTimersByTimeAsync(20_000);
-
-    expect(result).toEqual({ note: 'engine_unreachable' });
+    // Dehydrate runs BEFORE any kill so the partial /app is persisted to the
+    // project volume — a stopped run's files stay inspectable.
     expect(dehydrateWorkspace).toHaveBeenCalledWith('c1', 'p1');
   });
 
-  it('a rejected engine cancel still escalates', async () => {
-    fetchMock.mockResolvedValue({ ok: false, status: 500, json: () => Promise.resolve({}) });
-    const { svc, reapStrayEngineProcesses } = makeService({ antonUrl: '' });
+  it('does not touch the workspace before the grace window elapses', async () => {
+    const { svc, dehydrateWorkspace } = makeService();
 
     vi.useFakeTimers();
-    const result = await svc.cancelEnginePipeline('p1', 'g1', 'u1');
-    await vi.advanceTimersByTimeAsync(20_000);
+    await svc.cancelEnginePipeline('p1', 'g1');
+    await vi.advanceTimersByTimeAsync(5_000);
 
-    expect(result).toEqual({ note: 'engine_rejected' });
-  });
-
-  it('no resolvable engine endpoint still escalates on the containerId we do have', async () => {
-    const { svc, reapStrayEngineProcesses, dehydrateWorkspace } = makeService({
-      antonUrl: '',
-      engineEndpoints: null,
-    });
-
-    vi.useFakeTimers();
-    const result = await svc.cancelEnginePipeline('p1', 'g1', 'u1');
-    await vi.advanceTimersByTimeAsync(20_000);
-
-    expect(result).toEqual({ note: 'engine_unreachable' });
-    expect(dehydrateWorkspace).toHaveBeenCalledWith('c1', 'p1');
+    expect(dehydrateWorkspace).not.toHaveBeenCalled();
   });
 
   it('no containerId ⇒ nothing to escalate against, and no crash', async () => {
-    const { svc, reapStrayEngineProcesses } = makeService({ antonUrl: '', containerState: null });
+    const { svc, dehydrateWorkspace } = makeService({ containerState: null });
 
     vi.useFakeTimers();
-    await svc.cancelEnginePipeline('p1', 'g1', 'u1');
+    await svc.cancelEnginePipeline('p1', 'g1');
     await vi.advanceTimersByTimeAsync(20_000);
 
-    expect(reapStrayEngineProcesses).not.toHaveBeenCalled();
+    expect(dehydrateWorkspace).not.toHaveBeenCalled();
   });
 
   it('escalation failure (dehydrate rejects) never throws out of the background task', async () => {
-    fetchMock.mockResolvedValue({ ok: true, json: () => Promise.resolve({ reason: 'cancelled' }) });
-    const { svc, reapStrayEngineProcesses, dehydrateWorkspace } = makeService({ antonUrl: '' });
+    const { svc, dehydrateWorkspace } = makeService();
     dehydrateWorkspace.mockRejectedValue(new Error('volume offline'));
-    reapStrayEngineProcesses.mockRejectedValue(new Error('docker exec failed'));
 
     vi.useFakeTimers();
-    const result = await svc.cancelEnginePipeline('p1', 'g1', 'u1');
+    // The escalation is deliberately fire-and-forget: the Stop click must not
+    // wait ~15s for it, so a rejection here has no caller to surface it to.
+    await expect(svc.cancelEnginePipeline('p1', 'g1')).resolves.toBeUndefined();
     await vi.advanceTimersByTimeAsync(20_000);
 
-    // The route-facing result is unaffected — the failures are swallowed.
-    expect(result).toEqual({});
     expect(dehydrateWorkspace).toHaveBeenCalled();
   });
 });

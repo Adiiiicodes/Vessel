@@ -73,8 +73,8 @@ async function buildTestApp(overrides?: {
   const mockGetRow = overrides?.getProjectContainerRow ?? vi.fn().mockResolvedValue({ container_id: 'cid', status: 'running' });
 
   app.decorate('config', {
-    anton: { internalSecret: 'test-secret' },
     docker: { previewTokenSecret: TEST_PREVIEW_SECRET },
+    internal: { sharedSecret: 'test-secret' },
     server: { env: overrides?.serverEnv ?? 'test' },
   });
 

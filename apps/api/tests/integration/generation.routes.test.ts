@@ -299,7 +299,6 @@ async function buildTestApp(opts: {
   });
 
   app.decorate('config', {
-    anton: { url: ANTON_URL, internalSecret: INTERNAL_SECRET },
     docker: {
       previewTokenSecret: 'test-preview-secret-32bytes!!!!!!',
       containerTtlMinutes: 60,
@@ -328,16 +327,6 @@ async function buildTestApp(opts: {
     // IC routing OFF in these tests → the route takes the legacy direct-Anton
     // proxy path that this suite exercises. (The warm-container IC path has its
     // own coverage.) Without this block `config.ic.routingEnabled` throws → 500.
-    ic: {
-      url: 'http://localhost:8080',
-      internalAuthSecret: 'test-ic-secret',
-      routingEnabled: opts.icRoutingEnabled ?? false,
-      postgresDsn: 'postgresql://ic:ic@localhost:5434/ic',
-    },
-    dax: {
-      url: 'http://localhost:8001',
-      internalSecret: 'test-dax-secret',
-    },
     // Read at REGISTRATION time — `creditsMetered` decides whether the measured
     // generation cost bills, and the fallback constant is logged next to it. An
     // absent block throws while the plugin loads, so every test in the file
@@ -887,15 +876,12 @@ describe('Cancel via inFlight — early cancel during provisioning (stream)', ()
     });
 
     app.decorate('config', {
-      anton: { url: ANTON_URL, internalSecret: INTERNAL_SECRET },
       docker: {
         previewTokenSecret: 'test-preview-secret-32bytes!!!!!!',
         containerTtlMinutes: 60,
       },
       openrouter: { apiKey: '', model: 'test', url: 'https://openrouter.ai/api/v1/chat/completions', timeoutMs: 5000 },
       github: { frontendUrl: 'https://app.test.local' },
-      ic: { url: 'http://localhost:8080', internalAuthSecret: 'test-ic-secret', routingEnabled: false, postgresDsn: 'postgresql://ic:ic@localhost:5434/ic' },
-      dax: { url: 'http://localhost:8001', internalSecret: 'test-dax-secret' },
       // See the note on the other fixture's billing block — read at plugin
       // registration, so its absence fails the whole file at boot.
       billing: { creditsMetered: false, pricing: { antonFallbackCostCents: 5 } },

@@ -137,35 +137,26 @@ export interface AppConfig {
     refreshExpiryMs: number;
     issuer: string;
   };
-  anton: {
-    url: string;
-    internalSecret: string;
+  /**
+   * Internal service-to-service auth. Every hop that carries no user JWT — the
+   * sandbox -> API callbacks, preview registration, and the API -> in-container
+   * agent direction — authenticates with `sharedSecret`, or with mTLS when
+   * `mtlsEnabled` is on (the shared secret is then the fallback, not the path).
+   */
+  internal: {
+    sharedSecret: string;
+    mtlsEnabled: boolean;
+    mtlsCaPath: string;
+    mtlsClientCertPath: string;
+    mtlsClientKeyPath: string;
   };
-  ic: {
-    /**
-     * Central/standalone IC base URL. DEV/FALLBACK ONLY — UNUSED on the warm
-     * hot path. With the warm-container model IC runs INSIDE each claimed
-     * container and classification is done against `http://<bridgeIp>:8080`
-     * (see generation.routes.ts `classify` hook). Kept for the non-warm /
-     * standalone classifier client and tests.
-     */
-    url: string;
-    internalAuthSecret: string;
-    /**
-     * Shared IC audit Postgres DSN injected as POSTGRES_DSN into each warm
-     * container so the baked IC service reaches the ONE shared IC DB. Loopback
-     * hosts are rewritten to host.docker.internal at injection time.
-     */
-    postgresDsn: string;
-  };
-  dax: {
-    url: string;
-    internalSecret: string;
+  /** Mobile-lane runtime knobs (Expo dev server + tunnel transport). */
+  mobile: {
     expoTunnelEnabled: boolean;
     expoToken: string;
     ngrokAuthtoken: string;
   };
-  /** DAX Expo preview reverse-proxy (Lane A web iframe + Lane B Expo Go). */
+  /** Expo preview reverse-proxy (web iframe + Expo Go). */
   preview: {
     /** Master switch — when false the proxy server never binds a port. */
     proxyEnabled: boolean;
@@ -178,10 +169,11 @@ export interface AppConfig {
     /** Redis TTL (seconds) for a registered preview target. */
     targetTtlS: number;
     /**
-     * Acceptable shared secrets for the internal `/internal/dax/preview` callback.
-     * DAX sends `x-internal-auth`; we accept any configured internal secret so a
-     * single value (IC / DAX / Anton) works without env drift. Empty = endpoint
-     * refuses every request (loud-fail safer than silent allow).
+     * Acceptable shared secrets for the internal preview-registration callback.
+     * The caller sends `x-internal-auth`. Kept as an array so a secret rotation
+     * can accept old+new for one deploy; today it holds INTERNAL_SHARED_SECRET
+     * alone. Empty = endpoint refuses every request (loud-fail safer than
+     * silent allow).
      */
     internalAuthSecrets: string[];
   };
@@ -190,10 +182,10 @@ export interface AppConfig {
     anthropicApiKey: string;
     openrouterApiKey: string;
     /**
-     * STREAM-4: legacy Anton-proxy semantic stall watchdog — minutes of no
-     * non-heartbeat SSE activity before streamWithSummary aborts the upstream
-     * fetch and classifies the run `timed_out`. Anton's 15s heartbeat keeps
-     * the transport alive even when the pipeline itself makes no progress.
+     * Semantic stall watchdog — minutes of no non-heartbeat SSE activity before
+     * streamWithSummary aborts the upstream fetch and classifies the run
+     * `timed_out`. The agent's heartbeat keeps the transport alive even when the
+     * pipeline itself makes no progress, so idle-timeout alone never fires.
      */
     stallTimeoutMinutes: number;
   };
@@ -241,17 +233,6 @@ export interface AppConfig {
     seccompProfilePath: string;    // empty string = skip seccomp flag
     apparmorProfileName: string;   // empty string = skip apparmor flag
     coreServicesUrl: string;
-    hostAntonPath: string;
-    hostDaxPath: string;
-    internalSharedSecret: string;
-    // mTLS for internal calls (B9). When enabled, the Anton client uses the
-    // cert/key pair to authenticate to Anton and the callback preHandler
-    // validates the peer cert (via Envoy's X-Forwarded-Client-Cert in front
-    // of CoreService). V1 default is false — shared-secret fallback.
-    internalMtlsEnabled: boolean;
-    internalMtlsCaPath: string;
-    internalMtlsClientCertPath: string;
-    internalMtlsClientKeyPath: string;
     backendPortMin: number;
     backendPortMax: number;
     warmPoolTargetSize: number;
@@ -660,18 +641,14 @@ export const config = {
     refreshExpiryMs: parseTimeToMs(env.JWT_REFRESH_EXPIRY),
     issuer: env.JWT_ISSUER,
   },
-  anton: {
-    url: env.ANTON_URL,
-    internalSecret: env.ANTON_INTERNAL_SECRET,
+  internal: {
+    sharedSecret: env.INTERNAL_SHARED_SECRET,
+    mtlsEnabled: env.INTERNAL_MTLS_ENABLED === 'true',
+    mtlsCaPath: env.INTERNAL_MTLS_CA_PATH,
+    mtlsClientCertPath: env.INTERNAL_MTLS_CLIENT_CERT_PATH,
+    mtlsClientKeyPath: env.INTERNAL_MTLS_CLIENT_KEY_PATH,
   },
-  ic: {
-    url: env.IC_URL,
-    internalAuthSecret: env.IC_INTERNAL_AUTH_SECRET,
-    postgresDsn: env.IC_POSTGRES_DSN,
-  },
-  dax: {
-    url: env.DAX_URL,
-    internalSecret: env.DAX_INTERNAL_SECRET,
+  mobile: {
     expoTunnelEnabled: env.EXPO_TUNNEL_ENABLED === 'true',
     expoToken: env.EXPO_TOKEN,
     ngrokAuthtoken: env.NGROK_AUTHTOKEN,
@@ -682,12 +659,8 @@ export const config = {
     hostSuffix: env.PREVIEW_HOST_SUFFIX,
     publicScheme: env.PREVIEW_PUBLIC_SCHEME,
     targetTtlS: parseInt(env.PREVIEW_TARGET_TTL_S, 10),
-    // De-duped, non-empty internal secrets accepted on the DAX callback.
-    internalAuthSecrets: [
-      env.IC_INTERNAL_AUTH_SECRET,
-      env.DAX_INTERNAL_SECRET,
-      env.INTERNAL_SHARED_SECRET,
-    ].filter((s, i, arr) => s !== '' && arr.indexOf(s) === i),
+    // Non-empty internal secrets accepted on the preview-registration callback.
+    internalAuthSecrets: [env.INTERNAL_SHARED_SECRET].filter((s) => s !== ''),
   },
   generation: {
     anthropicApiKey: env.ANTHROPIC_API_KEY,
@@ -738,13 +711,6 @@ export const config = {
     seccompProfilePath: env.SECCOMP_PROFILE_PATH,
     apparmorProfileName: env.APPARMOR_PROFILE_NAME,
     coreServicesUrl: env.CORE_SERVICES_URL,
-    hostAntonPath: env.HOST_ANTON_PATH,
-    hostDaxPath: env.HOST_DAX_PATH,
-    internalSharedSecret: env.INTERNAL_SHARED_SECRET,
-    internalMtlsEnabled: env.INTERNAL_MTLS_ENABLED === 'true',
-    internalMtlsCaPath: env.INTERNAL_MTLS_CA_PATH,
-    internalMtlsClientCertPath: env.INTERNAL_MTLS_CLIENT_CERT_PATH,
-    internalMtlsClientKeyPath: env.INTERNAL_MTLS_CLIENT_KEY_PATH,
     backendPortMin: parseInt(env.BACKEND_PORT_MIN, 10),
     backendPortMax: parseInt(env.BACKEND_PORT_MAX, 10),
     warmPoolTargetSize: parseInt(env.WARM_POOL_TARGET_SIZE, 10),

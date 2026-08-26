@@ -22,7 +22,7 @@ function minimalEnv(): Record<string, string> {
     REDIS_URL: 'redis://localhost:6379',
     JWT_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----',
     JWT_PUBLIC_KEY: '-----BEGIN PUBLIC KEY-----\nfake\n-----END PUBLIC KEY-----',
-    ANTON_INTERNAL_SECRET: 'super-secret-internal-key',
+    INTERNAL_SHARED_SECRET: 'super-secret-internal-key',
     SUPABASE_S3_ENDPOINT: 'https://storage.supabase.co',
     SUPABASE_S3_ACCESS_KEY_ID: 'access-key',
     SUPABASE_S3_SECRET_ACCESS_KEY: 'secret-key',
@@ -245,10 +245,10 @@ describe('validateProductionSecrets', () => {
     }
   });
 
-  it('throws in production when ANTON_INTERNAL_SECRET is empty', () => {
+  it('throws in production when INTERNAL_SHARED_SECRET is empty', () => {
     Object.assign(process.env, minimalEnv(), {
       NODE_ENV: 'production',
-      ANTON_INTERNAL_SECRET: '', // explicitly blank — auth bypass risk
+      INTERNAL_SHARED_SECRET: '', // explicitly blank — auth bypass risk
       GITHUB_APP_ID: 'app-12345',
       GITHUB_PRIVATE_KEY: FAKE_GITHUB_PRIVATE_KEY_B64,
       GITHUB_WEBHOOK_SECRET: 'webhook-secret',
@@ -263,14 +263,14 @@ describe('validateProductionSecrets', () => {
       validateProductionSecrets(env);
       expect.fail('should have thrown');
     } catch (e) {
-      expect((e as Error).message).toContain('ANTON_INTERNAL_SECRET');
+      expect((e as Error).message).toContain('INTERNAL_SHARED_SECRET');
     }
   });
 
-  it('lists ANTON_INTERNAL_SECRET among missing secrets in the error message', () => {
+  it('lists INTERNAL_SHARED_SECRET among missing secrets in the error message', () => {
     Object.assign(process.env, minimalEnv(), {
       NODE_ENV: 'production',
-      ANTON_INTERNAL_SECRET: '',
+      INTERNAL_SHARED_SECRET: '',
       // leave all GitHub/Vercel/Preview blank too so multiple are listed
     });
     const env = parseEnv();
@@ -278,15 +278,15 @@ describe('validateProductionSecrets', () => {
       validateProductionSecrets(env);
       expect.fail('should have thrown');
     } catch (e) {
-      expect((e as Error).message).toContain('ANTON_INTERNAL_SECRET');
+      expect((e as Error).message).toContain('INTERNAL_SHARED_SECRET');
       expect((e as Error).message).toContain('Production secrets are missing');
     }
   });
 
-  it('passes in production when ANTON_INTERNAL_SECRET is set alongside other required secrets', () => {
+  it('passes in production when INTERNAL_SHARED_SECRET is set alongside other required secrets', () => {
     Object.assign(process.env, minimalEnv(), {
       NODE_ENV: 'production',
-      ANTON_INTERNAL_SECRET: 'a-strong-secret-value-that-is-set',
+      INTERNAL_SHARED_SECRET: 'a-strong-secret-value-that-is-set',
       GITHUB_APP_ID: 'app-12345',
       GITHUB_PRIVATE_KEY: FAKE_GITHUB_PRIVATE_KEY_B64,
       GITHUB_WEBHOOK_SECRET: 'webhook-secret-value',
@@ -314,7 +314,7 @@ describe('validateProductionSecrets', () => {
     return {
       ...minimalEnv(),
       NODE_ENV: 'production',
-      ANTON_INTERNAL_SECRET: 'a-strong-secret',
+      INTERNAL_SHARED_SECRET: 'a-strong-secret',
       GITHUB_APP_ID: 'app-12345',
       GITHUB_PRIVATE_KEY: FAKE_GITHUB_PRIVATE_KEY_B64,
       GITHUB_WEBHOOK_SECRET: 'webhook-secret',

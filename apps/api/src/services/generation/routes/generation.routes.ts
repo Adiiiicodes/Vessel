@@ -2113,14 +2113,8 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
         }
         // 3. Flip container state to 'cancelled' (skip a late finalize) and tell
         //    Anton to kill the detached pipeline task — shared mechanism.
-        const result = await fastify.sandboxPipeline.cancelEnginePipeline(
-          projectId,
-          generationId,
-          request.userId!,
-        );
-        return reply
-          .status(200)
-          .send({ cancelled: true, generationId, ...(result.note ? { note: result.note } : {}) });
+        await fastify.sandboxPipeline.cancelEnginePipeline(projectId, generationId);
+        return reply.status(200).send({ cancelled: true, generationId });
       }
 
       // No (generationId -> projectId) binding yet — the in-process abort above is

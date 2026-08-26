@@ -3,7 +3,7 @@
 // A cloned repo's install step runs UNTRUSTED code: npm/pnpm/yarn `postinstall`
 // hooks, pip `setup.py`, a Gemfile's native extensions — all author-controlled.
 // The sandbox container is provisioned with the platform's secrets in its env
-// (OPENROUTER_API_KEY, MINIO_ACCESS_KEY, ANTON_INTERNAL_SECRET, INTERNAL_TOKEN, …
+// (OPENROUTER_API_KEY, MINIO_ACCESS_KEY, INTERNAL_SHARED_SECRET, INTERNAL_TOKEN, …
 // — the engines need them), so a naive `docker exec npm install` would hand every
 // one of those to arbitrary author code. This module runs the install in a CLEAN
 // environment (`env -i` + a tiny allowlist), under a hard per-step timeout, with

@@ -34,11 +34,11 @@ export const HEADER_INTERNAL_TOKEN = 'x-internal-token';
 export const HEADER_XFCC = 'x-forwarded-client-cert';
 
 export interface InternalAuthConfig {
-  internalSharedSecret: string;
-  internalMtlsEnabled: boolean;
-  internalMtlsCaPath: string;
-  internalMtlsClientCertPath: string;
-  internalMtlsClientKeyPath: string;
+  sharedSecret: string;
+  mtlsEnabled: boolean;
+  mtlsCaPath: string;
+  mtlsClientCertPath: string;
+  mtlsClientKeyPath: string;
 }
 
 export interface DispatcherBundle {
@@ -72,7 +72,7 @@ export interface BuildDispatcherOptions {
 export function buildInternalDispatcher(opts: BuildDispatcherOptions): DispatcherBundle {
   const { bridgeIp, port, config, dispatcherOverride } = opts;
 
-  if (config.internalMtlsEnabled) {
+  if (config.mtlsEnabled) {
     const tls = loadTlsMaterial(config);
     const origin = `https://${bridgeIp}:${port}`;
     if (dispatcherOverride) {
@@ -98,7 +98,7 @@ export function buildInternalDispatcher(opts: BuildDispatcherOptions): Dispatche
   }
 
   // V1 / shared-secret mode
-  if (!config.internalSharedSecret) {
+  if (!config.sharedSecret) {
     throw new AppError(
       'INTERNAL_SHARED_SECRET is empty and INTERNAL_MTLS_ENABLED is false — set one or the other before serving traffic',
       { code: 'INTERNAL_AUTH_MISCONFIGURED', statusCode: 500 },
@@ -109,7 +109,7 @@ export function buildInternalDispatcher(opts: BuildDispatcherOptions): Dispatche
     return {
       dispatcher: dispatcherOverride,
       origin,
-      headers: { [HEADER_INTERNAL_TOKEN]: config.internalSharedSecret },
+      headers: { [HEADER_INTERNAL_TOKEN]: config.sharedSecret },
       close: async () => undefined,
     };
   }
@@ -121,7 +121,7 @@ export function buildInternalDispatcher(opts: BuildDispatcherOptions): Dispatche
   return {
     dispatcher: pool,
     origin,
-    headers: { [HEADER_INTERNAL_TOKEN]: config.internalSharedSecret },
+    headers: { [HEADER_INTERNAL_TOKEN]: config.sharedSecret },
     close: () => pool.close(),
   };
 }
@@ -135,17 +135,17 @@ interface LoadedTls {
 function loadTlsMaterial(config: InternalAuthConfig): LoadedTls {
   try {
     return {
-      ca: readFileSync(config.internalMtlsCaPath),
-      cert: readFileSync(config.internalMtlsClientCertPath),
-      key: readFileSync(config.internalMtlsClientKeyPath),
+      ca: readFileSync(config.mtlsCaPath),
+      cert: readFileSync(config.mtlsClientCertPath),
+      key: readFileSync(config.mtlsClientKeyPath),
     };
   } catch (err) {
     const cause = err instanceof Error ? err.message : String(err);
     throw new AppError(
       `Failed to load mTLS material: ${cause}. Verify the files exist and are readable: ${[
-        config.internalMtlsCaPath,
-        config.internalMtlsClientCertPath,
-        config.internalMtlsClientKeyPath,
+        config.mtlsCaPath,
+        config.mtlsClientCertPath,
+        config.mtlsClientKeyPath,
       ].join(', ')}`,
       { code: 'INTERNAL_MTLS_CONFIG', statusCode: 500 },
     );
@@ -171,7 +171,7 @@ export function validateIncomingInternal(
   request: FastifyRequest,
   config: InternalAuthConfig,
 ): InboundAuthResult {
-  if (config.internalMtlsEnabled) {
+  if (config.mtlsEnabled) {
     const raw = request.headers[HEADER_XFCC];
     const xfcc = Array.isArray(raw) ? raw[0] : raw;
     if (!xfcc) return { ok: false, reason: 'mtls_xfcc_missing' };
@@ -180,14 +180,14 @@ export function validateIncomingInternal(
     return { ok: true, subject };
   }
 
-  if (!config.internalSharedSecret) return { ok: false, reason: 'shared_secret_unconfigured' };
+  if (!config.sharedSecret) return { ok: false, reason: 'shared_secret_unconfigured' };
 
   const raw = request.headers[HEADER_INTERNAL_TOKEN];
   const provided = Array.isArray(raw) ? raw[0] : raw;
   if (!provided) return { ok: false, reason: 'missing_token' };
 
   const a = Buffer.from(provided);
-  const b = Buffer.from(config.internalSharedSecret);
+  const b = Buffer.from(config.sharedSecret);
   if (a.length !== b.length) return { ok: false, reason: 'token_length_mismatch' };
   if (!timingSafeEqual(a, b)) return { ok: false, reason: 'token_mismatch' };
   return { ok: true };
