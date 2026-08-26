@@ -14611,15 +14611,6 @@ export class SandboxPipelineService {
     }
   }
 
-  async provisionForGeneration(
-    _projectId: string,
-    _userId: string,
-    _generationId: string,
-  ): Promise<void> {
-    // Demolished 2026-05-21: SSH-based provisioning removed. BUILD phase
-    // rewrites this to spawn an in-container Anton via Docker exec.
-    throw new Error('provisionForGeneration: SSH provisioning demolished; BUILD phase will rebuild');
-  }
 
   /** Resolve projectId for a given generationId (stored during provisioning). */
   async getProjectIdForGeneration(generationId: string): Promise<string | null> {

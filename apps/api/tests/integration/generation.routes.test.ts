@@ -1,5 +1,5 @@
 // Integration tests for generation proxy routes
-// POST /generate/plan, /generate/plan/stream, /generate/plan/resume
+// POST /generate/plan/stream (+ cancel, billing)
 //
 // Anton is never started — all fetch() calls are intercepted by vi.stubGlobal.
 // fastify.authenticate is stubbed to control auth without real JWTs or Redis.
@@ -419,29 +419,11 @@ describe('Generation routes — auth enforcement', () => {
     vi.unstubAllGlobals();
   });
 
-  it('POST /generate/plan returns 401 without auth', async () => {
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan',
-      payload: { prompt: VALID_PROMPT },
-    });
-    expect(res.statusCode).toBe(401);
-  });
-
   it('POST /generate/plan/stream returns 401 without auth', async () => {
     const res = await app.inject({
       method: 'POST',
       url: '/generate/plan/stream',
       payload: { prompt: VALID_PROMPT },
-    });
-    expect(res.statusCode).toBe(401);
-  });
-
-  it('POST /generate/plan/resume returns 401 without auth', async () => {
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan/resume',
-      payload: { project_id: VALID_PROJECT_ID },
     });
     expect(res.statusCode).toBe(401);
   });
@@ -454,102 +436,6 @@ describe('Generation routes — auth enforcement', () => {
 
 // ── POST /generate/plan ────────────────────────────────────────────────────────
 
-describe('POST /generate/plan', () => {
-  let app: FastifyInstance;
-
-  beforeEach(async () => {
-    app = await buildTestApp({ authenticated: true });
-  });
-
-  afterEach(async () => {
-    await app?.close();
-    vi.unstubAllGlobals();
-  });
-
-  it('returns 200 and proxies Anton response', async () => {
-    const antonResult = antonProjectResponse();
-    stubAntonJson(antonResult);
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan',
-      payload: { prompt: VALID_PROMPT },
-    });
-
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body) as typeof antonResult;
-    expect(body.project_id).toBe(VALID_PROJECT_ID);
-    expect(body.status).toBe('success');
-  });
-
-  it('forwards X-Internal-Secret and X-User-Id headers to Anton', async () => {
-    const mockFetch = stubAntonJson(antonProjectResponse());
-
-    await app.inject({
-      method: 'POST',
-      url: '/generate/plan',
-      payload: { prompt: VALID_PROMPT },
-    });
-
-    const [_url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
-    const headers = init.headers as Record<string, string>;
-    expect(headers['X-Internal-Secret']).toBe(INTERNAL_SECRET);
-    expect(headers['X-User-Id']).toBe(TEST_USER_ID);
-  });
-
-  it('forces stream: false in the forwarded body', async () => {
-    const mockFetch = stubAntonJson(antonProjectResponse());
-
-    await app.inject({
-      method: 'POST',
-      url: '/generate/plan',
-      payload: { prompt: VALID_PROMPT },
-    });
-
-    const [_url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
-    const forwarded = JSON.parse(init.body as string) as { stream: boolean };
-    expect(forwarded.stream).toBe(false);
-  });
-
-  it('calls the correct Anton endpoint', async () => {
-    const mockFetch = stubAntonJson(antonProjectResponse());
-
-    await app.inject({
-      method: 'POST',
-      url: '/generate/plan',
-      payload: { prompt: VALID_PROMPT },
-    });
-
-    const [url] = mockFetch.mock.calls[0] as [string];
-    expect(url).toBe(`${ANTON_URL}/api/v1/plan`);
-  });
-
-  it('propagates the HTTP status code from Anton errors', async () => {
-    stubAntonError(422, 'Prompt rejected by Anton');
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan',
-      payload: { prompt: VALID_PROMPT },
-    });
-
-    // Status is proxied from Anton; body format is governed by ErrorResponseSchema serializer
-    expect(res.statusCode).toBe(422);
-  });
-
-  it('returns 400 when prompt is too short (Fastify schema validation)', async () => {
-    vi.stubGlobal('fetch', vi.fn()); // should not reach Anton
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan',
-      payload: { prompt: 'tiny' },
-    });
-
-    expect(res.statusCode).toBe(400);
-    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
-  });
-});
 
 // ── POST /generate/plan/stream ─────────────────────────────────────────────────
 
@@ -839,129 +725,6 @@ describe.skip('Warm-path IC safety screen — explicit target must not bypass BL
 
 // ── POST /generate/plan/resume ─────────────────────────────────────────────────
 
-describe('POST /generate/plan/resume', () => {
-  let app: FastifyInstance;
-
-  beforeEach(async () => {
-    app = await buildTestApp({ authenticated: true });
-  });
-
-  afterEach(async () => {
-    await app?.close();
-    vi.unstubAllGlobals();
-  });
-
-  it('returns 200 with text/event-stream content-type', async () => {
-    stubAntonSse(['event: pipeline_resume\ndata: {}\n\n', 'event: done\ndata: {}\n\n']);
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan/resume',
-      payload: { project_id: VALID_PROJECT_ID },
-    });
-
-    expect(res.statusCode).toBe(200);
-    expect(res.headers['content-type']).toContain('text/event-stream');
-  });
-
-  it('pipes SSE chunks from Anton through to the client', async () => {
-    const sseChunk = 'event: agent_complete\ndata: {"agent_name":"deployer"}\n\n';
-    stubAntonSse([sseChunk]);
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan/resume',
-      payload: { project_id: VALID_PROJECT_ID },
-    });
-
-    expect(res.body).toContain('event: agent_complete');
-    expect(res.body).toContain('"agent_name":"deployer"');
-  });
-
-  it('sets Cache-Control: no-cache and X-Accel-Buffering: no headers', async () => {
-    stubAntonSse([]);
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan/resume',
-      payload: { project_id: VALID_PROJECT_ID },
-    });
-
-    expect(res.headers['cache-control']).toBe('no-cache');
-    expect(res.headers['x-accel-buffering']).toBe('no');
-  });
-
-  it('calls the correct Anton endpoint', async () => {
-    const mockFetch = stubAntonSse([]);
-
-    await app.inject({
-      method: 'POST',
-      url: '/generate/plan/resume',
-      payload: { project_id: VALID_PROJECT_ID },
-    });
-
-    const [url] = mockFetch.mock.calls[0] as [string];
-    expect(url).toBe(`${ANTON_URL}/api/v1/plan/resume`);
-  });
-
-  it('forwards X-Internal-Secret, X-User-Id, and project_id to Anton', async () => {
-    const mockFetch = stubAntonSse([]);
-
-    await app.inject({
-      method: 'POST',
-      url: '/generate/plan/resume',
-      payload: { project_id: VALID_PROJECT_ID },
-    });
-
-    const [_url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
-    const headers = init.headers as Record<string, string>;
-    expect(headers['X-Internal-Secret']).toBe(INTERNAL_SECRET);
-    expect(headers['X-User-Id']).toBe(TEST_USER_ID);
-
-    const forwarded = JSON.parse(init.body as string) as { project_id: string };
-    expect(forwarded.project_id).toBe(VALID_PROJECT_ID);
-  });
-
-  it('returns 502 when Anton resume stream is unavailable', async () => {
-    stubAntonError(503);
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan/resume',
-      payload: { project_id: VALID_PROJECT_ID },
-    });
-
-    expect(res.statusCode).toBe(502);
-    const body = JSON.parse(res.body) as { detail: string };
-    expect(body.detail).toBe('Anton resume stream unavailable');
-  });
-
-  it('returns 400 when project_id is absent (schema validation)', async () => {
-    vi.stubGlobal('fetch', vi.fn());
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan/resume',
-      payload: {},
-    });
-
-    expect(res.statusCode).toBe(400);
-    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
-  });
-
-  it('returns 400 when project_id is an empty string (schema validation)', async () => {
-    vi.stubGlobal('fetch', vi.fn());
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan/resume',
-      payload: { project_id: '' },
-    });
-
-    expect(res.statusCode).toBe(400);
-    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
-  });
-});
 
 // ── Summary behavior — SSE flows ───────────────────────────────────────────────
 
@@ -1102,57 +865,6 @@ describe('SSE summary — /generate/plan/stream', () => {
   });
 });
 
-describe('SSE summary — /generate/plan/resume', () => {
-  let app: FastifyInstance;
-
-  afterEach(async () => {
-    await app?.close();
-    vi.unstubAllGlobals();
-  });
-
-  it('omits "User asked:" prefix from the OpenRouter prompt', async () => {
-    app = await buildTestApp({ authenticated: true, openrouterApiKey: 'sk-test' });
-    const mockFetch = stubFetchByUrl({
-      anton: () => sseResponse(['event: complete\ndata: {"resume":true}\n\n']),
-      openrouter: () => jsonResponse({ choices: [{ message: { content: 'Resumed.' } }] }),
-    });
-
-    await app.inject({
-      method: 'POST',
-      url: '/generate/plan/resume',
-      payload: { project_id: VALID_PROJECT_ID },
-    });
-
-    const openrouterCall = mockFetch.mock.calls.find(
-      (c) => typeof c[0] === 'string' && (c[0] as string).includes('/chat/completions'),
-    );
-    expect(openrouterCall).toBeDefined();
-    const init = openrouterCall![1] as RequestInit;
-    const body = JSON.parse(init.body as string) as {
-      messages: Array<{ role: string; content: string }>;
-    };
-    expect(body.messages[1]!.content).not.toContain('User asked:');
-    expect(body.messages[1]!.content).toContain('Generated artifact:');
-  });
-
-  it('appends event: summary with { text } on success', async () => {
-    app = await buildTestApp({ authenticated: true, openrouterApiKey: 'sk-test' });
-    stubFetchByUrl({
-      anton: () => sseResponse(['event: complete\ndata: {}\n\n']),
-      openrouter: () => jsonResponse({ choices: [{ message: { content: 'Pipeline resumed.' } }] }),
-    });
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan/resume',
-      payload: { project_id: VALID_PROJECT_ID },
-    });
-
-    const m = res.body.match(/event: summary\ndata: (.+)\n\n/);
-    const payload = JSON.parse(m![1]!) as { text?: string };
-    expect(payload.text).toBe('Pipeline resumed.');
-  });
-});
 
 // ── Cancel integration — inFlight abort for stream, resume, refine ─────────
 
@@ -1262,150 +974,7 @@ describe('Cancel via inFlight — early cancel during provisioning (stream)', ()
   });
 });
 
-describe('Cancel via inFlight — resume cancel', () => {
-  let app: FastifyInstance;
 
-  beforeEach(async () => {
-    app = await buildTestApp({ authenticated: true });
-  });
-
-  afterEach(async () => {
-    await app?.close();
-    vi.unstubAllGlobals();
-  });
-
-  it('cancel aborts an in-flight resume and forwards to Anton cancel endpoint', async () => {
-    const generationId = 'gen-resume-cancel-001';
-
-    // Anton resume returns a slow SSE stream that never closes by itself.
-    let streamController!: ReadableStreamDefaultController<Uint8Array>;
-    const slowStream = new ReadableStream<Uint8Array>({
-      start(ctrl) { streamController = ctrl; },
-    });
-
-    const mockFetch = vi.fn().mockImplementation((url: unknown) => {
-      const u = typeof url === 'string' ? url : String(url);
-      if (u === `${ANTON_URL}/api/v1/plan/resume`) {
-        return Promise.resolve(new Response(slowStream, {
-          status: 200, headers: { 'Content-Type': 'text/event-stream' },
-        }));
-      }
-      if (u.includes('/api/v1/pipeline/') && u.endsWith('/cancel')) {
-        return Promise.resolve(new Response(JSON.stringify({ cancelled: true }), { status: 200 }));
-      }
-      return Promise.reject(new Error(`Unexpected fetch: ${u}`));
-    });
-    vi.stubGlobal('fetch', mockFetch);
-
-    const resumePromise = app.inject({
-      method: 'POST',
-      url: '/generate/plan/resume',
-      payload: { project_id: VALID_PROJECT_ID, generation_id: generationId },
-    });
-
-    // Wait for the resume handler to call Anton
-    while (!mockFetch.mock.calls.some(([u]) => u === `${ANTON_URL}/api/v1/plan/resume`)) {
-      await new Promise((r) => setImmediate(r));
-    }
-
-    // Fire cancel
-    const cancelRes = await app.inject({
-      method: 'POST',
-      url: `/generate/plan/${generationId}/cancel`,
-    });
-    expect(cancelRes.statusCode).toBe(200);
-
-    // Close the slow stream so the resume handler can finish
-    streamController.close();
-    await resumePromise;
-
-    // Verify Anton cancel endpoint was called with the correct generationId
-    const antonCancelCall = mockFetch.mock.calls.find(
-      ([u]) => typeof u === 'string' && u.includes(`/api/v1/pipeline/${generationId}/cancel`),
-    );
-    expect(antonCancelCall).toBeDefined();
-  });
-});
-
-// P1-8: /plan/resume kept the OLD onClientClose -> abort()+cancel handler
-// after the other stream routes in this file moved to the disconnect-safe
-// pattern (T1: disconnect != cancel) — a mid-run socket close (reload, tab
-// close, laptop sleep) must not abort a healthy, already-paid-for resumed
-// run. Only the explicit POST /generate/plan/:generationId/cancel route
-// (covered above) may abort it.
-describe('POST /generate/plan/resume — disconnect must not cancel a healthy run (P1-8)', () => {
-  let app: FastifyInstance;
-  let capturedRaw: NodeJS.EventEmitter | null;
-
-  beforeEach(async () => {
-    capturedRaw = null;
-    app = await buildTestApp({
-      authenticated: true,
-      onRequestHook: (request) => {
-        if (request.url === '/generate/plan/resume') {
-          capturedRaw = request.raw as unknown as NodeJS.EventEmitter;
-        }
-      },
-    });
-  });
-
-  afterEach(async () => {
-    await app?.close();
-    vi.unstubAllGlobals();
-  });
-
-  it('a mid-stream socket close does not abort the Anton fetch or call its cancel endpoint', async () => {
-    const generationId = 'gen-resume-disconnect-001';
-
-    let streamController!: ReadableStreamDefaultController<Uint8Array>;
-    const slowStream = new ReadableStream<Uint8Array>({
-      start(ctrl) {
-        streamController = ctrl;
-      },
-    });
-
-    const mockFetch = vi.fn().mockImplementation((url: unknown) => {
-      const u = typeof url === 'string' ? url : String(url);
-      if (u === `${ANTON_URL}/api/v1/plan/resume`) {
-        return Promise.resolve(
-          new Response(slowStream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
-        );
-      }
-      if (u.includes('/api/v1/pipeline/') && u.endsWith('/cancel')) {
-        return Promise.resolve(new Response(JSON.stringify({ cancelled: true }), { status: 200 }));
-      }
-      return Promise.reject(new Error(`Unexpected fetch: ${u}`));
-    });
-    vi.stubGlobal('fetch', mockFetch);
-
-    const resumePromise = app.inject({
-      method: 'POST',
-      url: '/generate/plan/resume',
-      payload: { project_id: VALID_PROJECT_ID, generation_id: generationId },
-    });
-
-    // Wait for the resume handler to reach Anton (and register onClientClose).
-    while (!mockFetch.mock.calls.some(([u]) => u === `${ANTON_URL}/api/v1/plan/resume`)) {
-      await new Promise((r) => setImmediate(r));
-    }
-    expect(capturedRaw).not.toBeNull();
-
-    // Simulate the client disconnecting mid-stream (tab close / reload) —
-    // NOT the explicit cancel route.
-    capturedRaw!.emit('close');
-    await new Promise((r) => setImmediate(r));
-
-    // Let the still-running Anton stream finish naturally.
-    streamController.close();
-    await resumePromise;
-
-    // The disconnect must NOT have triggered Anton's own pipeline cancel.
-    const antonCancelCall = mockFetch.mock.calls.find(
-      ([u]) => typeof u === 'string' && u.includes(`/api/v1/pipeline/${generationId}/cancel`),
-    );
-    expect(antonCancelCall).toBeUndefined();
-  });
-});
 
 // ── Cancel edge cases ──────────────────────────────────────────────────────────
 
@@ -1458,38 +1027,6 @@ describe('Cancel edge cases', () => {
     expect(second.statusCode).toBe(200);
   });
 
-  it('returns 200 with anton_rejected note when Anton cancel responds non-200', async () => {
-    const mockFetch = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ error: 'internal' }), { status: 500 }),
-    );
-    vi.stubGlobal('fetch', mockFetch);
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan/gen-anton-rejects-001/cancel',
-    });
-
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body) as { cancelled: boolean; note?: string };
-    expect(body.cancelled).toBe(true);
-    expect(body.note).toBe('anton_rejected');
-  });
-
-  it('returns 200 with anton_unreachable note when Anton cancel network-fails', async () => {
-    const mockFetch = vi.fn().mockRejectedValue(new Error('ECONNREFUSED'));
-    vi.stubGlobal('fetch', mockFetch);
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan/gen-anton-down-001/cancel',
-    });
-
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body) as { cancelled: boolean; note?: string };
-    expect(body.cancelled).toBe(true);
-    expect(body.note).toBe('anton_unreachable');
-  });
-
 });
 
 // ── Billing integration ────────────────────────────────────────────────────────
@@ -1504,33 +1041,6 @@ describe('Generation routes — billing pre-check', () => {
   let app: FastifyInstance;
   beforeEach(async () => { app = await buildTestApp(); });
   afterEach(async () => { await app?.close(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
-
-  it('returns 402 INSUFFICIENT_CREDITS on /plan when wallet is short', async () => {
-    getMockBilling().estimateAndCheckWallet.mockResolvedValueOnce({
-      has_enough_balance: false,
-      estimated_credits: 50,
-      estimated_cost_cents: 500,
-      estimate_source: 'historical',
-      sample_size: 10,
-      wallet_total_credits: 5,
-      payg_enabled: false,
-      classifier_cost_cents: 0,
-    });
-    const fetchMock = stubAntonJson(antonProjectResponse());
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan',
-      payload: { prompt: VALID_PROMPT },
-    });
-
-    expect(res.statusCode).toBe(402);
-    const body = JSON.parse(res.body) as { error: { code: string; details: { wallet_total_credits: number } } };
-    expect(body.error.code).toBe('INSUFFICIENT_CREDITS');
-    expect(body.error.details.wallet_total_credits).toBe(5);
-    // Crucial: Anton was never called — no LLM cost burned.
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
 
   it('returns 402 on /plan/stream when wallet is short — no container provisioned', async () => {
     getMockBilling().estimateAndCheckWallet.mockResolvedValueOnce({
@@ -1558,195 +1068,12 @@ describe('Generation routes — billing pre-check', () => {
       .sandboxPipeline;
     expect(stub.provisionForGeneration).not.toHaveBeenCalled();
   });
-
-  it('proceeds normally when balance is sufficient (default mock allows)', async () => {
-    stubAntonJson(antonProjectResponse());
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan',
-      payload: { prompt: VALID_PROMPT },
-    });
-
-    expect(res.statusCode).toBe(200);
-    expect(getMockBilling().estimateAndCheckWallet).toHaveBeenCalledWith({
-      userId: TEST_USER_ID,
-      projectId: null,
-      prompt: VALID_PROMPT,
-    });
-  });
-
-  it('omits the prompt for /plan/resume (resume bodies have no prompt)', async () => {
-    stubAntonSse(['data: {}\n\n']);
-
-    await app.inject({
-      method: 'POST',
-      url: '/generate/plan/resume',
-      payload: { project_id: VALID_PROJECT_ID },
-    });
-
-    expect(getMockBilling().estimateAndCheckWallet).toHaveBeenCalledWith({
-      userId: TEST_USER_ID,
-      projectId: VALID_PROJECT_ID,
-    });
-  });
-
-  it('proceeds even when pre-check throws (degrades gracefully)', async () => {
-    getMockBilling().estimateAndCheckWallet.mockRejectedValueOnce(new Error('db down'));
-    stubAntonJson(antonProjectResponse());
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan',
-      payload: { prompt: VALID_PROMPT },
-    });
-
-    expect(res.statusCode).toBe(200);
-    // Authoritative gate is still the post-deduct wallet lock; pre-check
-    // is just a courtesy. A pre-check crash must not block the user.
-  });
 });
 
 describe('Generation routes — billing post-deduct', () => {
   let app: FastifyInstance;
   beforeEach(async () => { app = await buildTestApp(); });
   afterEach(async () => { await app?.close(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
-
-  it('fires deduction after /plan with cost from Anton response', async () => {
-    stubAntonJson({
-      ...antonProjectResponse(),
-      total_cost_estimate_usd: 0.0875, // → 9 cents
-      total_tokens_used: 1500,
-    });
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan',
-      payload: { prompt: VALID_PROMPT },
-    });
-
-    expect(res.statusCode).toBe(200);
-    // Wait for fire-and-forget deduction to fire.
-    await new Promise((r) => setImmediate(r));
-
-    const deductCall = getMockBilling().deductCreditsForAction.mock.calls[0];
-    expect(deductCall?.[0]).toBe(TEST_USER_ID);
-    const body = deductCall?.[1] as {
-      action_type: string;
-      cost_inputs: { main_gen_cost_cents: number; summary_cost_cents: number | null; classifier_cost_cents: number | null };
-      project_id?: string;
-    };
-    expect(body.action_type).toBe('full_web_app');
-    expect(body.cost_inputs.main_gen_cost_cents).toBe(9);
-    expect(body.cost_inputs.summary_cost_cents).toBeNull();
-    expect(body.project_id).toBe(VALID_PROJECT_ID);
-  });
-
-  it('forwards classifier cost from pre-check to deduction', async () => {
-    getMockBilling().estimateAndCheckWallet.mockResolvedValueOnce({
-      has_enough_balance: true,
-      estimated_credits: 10,
-      estimated_cost_cents: 100,
-      estimate_source: 'classifier',
-      sample_size: 0,
-      wallet_total_credits: 100,
-      payg_enabled: false,
-      classifier_cost_cents: 2,
-    });
-    stubAntonJson(antonProjectResponse());
-
-    await app.inject({
-      method: 'POST',
-      url: '/generate/plan',
-      payload: { prompt: VALID_PROMPT },
-    });
-    await new Promise((r) => setImmediate(r));
-
-    const deductCall = getMockBilling().deductCreditsForAction.mock.calls[0];
-    const body = deductCall?.[1] as { cost_inputs: { classifier_cost_cents: number | null } };
-    expect(body.cost_inputs.classifier_cost_cents).toBe(2);
-  });
-
-  it('passes null classifier cost when classifier did not run', async () => {
-    stubAntonJson(antonProjectResponse());
-
-    await app.inject({
-      method: 'POST',
-      url: '/generate/plan',
-      payload: { prompt: VALID_PROMPT },
-    });
-    await new Promise((r) => setImmediate(r));
-
-    const deductCall = getMockBilling().deductCreditsForAction.mock.calls[0];
-    const body = deductCall?.[1] as { cost_inputs: { classifier_cost_cents: number | null } };
-    expect(body.cost_inputs.classifier_cost_cents).toBeNull();
-  });
-
-  it('forwards estimate_source and estimate_cents for retro-comparison', async () => {
-    getMockBilling().estimateAndCheckWallet.mockResolvedValueOnce({
-      has_enough_balance: true,
-      estimated_credits: 13,
-      estimated_cost_cents: 130,
-      estimate_source: 'historical',
-      sample_size: 7,
-      wallet_total_credits: 100,
-      payg_enabled: false,
-      classifier_cost_cents: 0,
-    });
-    stubAntonJson(antonProjectResponse());
-
-    await app.inject({
-      method: 'POST',
-      url: '/generate/plan',
-      payload: { prompt: VALID_PROMPT },
-    });
-    await new Promise((r) => setImmediate(r));
-
-    const body = getMockBilling().deductCreditsForAction.mock.calls[0]?.[1] as {
-      estimate_cents: number;
-      estimate_source: string;
-    };
-    expect(body.estimate_cents).toBe(130);
-    expect(body.estimate_source).toBe('historical');
-  });
-
-  it('does not break user response when deduction throws', async () => {
-    getMockBilling().deductCreditsForAction.mockRejectedValueOnce(new Error('wallet locked'));
-    stubAntonJson(antonProjectResponse());
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan',
-      payload: { prompt: VALID_PROMPT },
-    });
-
-    expect(res.statusCode).toBe(200);
-    // No crash, no user-facing error — deduction failure is logged for
-    // reconciliation but the user already got their generation.
-  });
-
-  it('handles a null Anton response without crashing the route', async () => {
-    // Defensive: if Anton ever returns literal null JSON, optional chains in
-    // the cost extraction must keep the route alive. Cost falls back.
-    stubAntonJson(null);
-
-    const res = await app.inject({
-      method: 'POST',
-      url: '/generate/plan',
-      payload: { prompt: VALID_PROMPT },
-    });
-
-    expect(res.statusCode).toBe(200);
-    await new Promise((r) => setImmediate(r));
-
-    // Deduction still fires — main_cost_cents is null (extracted from null body),
-    // formula falls back to ANTON_FALLBACK_COST_CENTS.
-    expect(getMockBilling().deductCreditsForAction).toHaveBeenCalledOnce();
-    const body = getMockBilling().deductCreditsForAction.mock.calls[0]?.[1] as {
-      cost_inputs: { main_gen_cost_cents: number | null };
-    };
-    expect(body.cost_inputs.main_gen_cost_cents).toBeNull();
-  });
 
   // TODO(astra-cutover): rewrite for the in-process Astra pipeline + safety gate (was Anton HTTP-proxy / IC-classify behavior).
   it.skip('skips deduction when SSE stream errored mid-flight (no clean completion)', async () => {
@@ -1879,39 +1206,6 @@ describe('Generation routes — SSE billing post-deduct', () => {
       cost_inputs: { main_gen_cost_cents: number | null };
     };
     expect(body.cost_inputs.main_gen_cost_cents).toBeNull();
-  });
-
-  it('deducts on /plan/resume too with action_type=full_web_app', async () => {
-    const finalData = JSON.stringify({
-      project_id: VALID_PROJECT_ID,
-      total_cost_estimate_usd: 0.03,
-    });
-    // `pipeline_complete` (Anton's real terminal event), not the legacy
-    // `complete` fixture: resume billing now requires a REAL terminal event
-    // (classifyEngineTerminal !== null) — a terminal-less close means the
-    // pipeline died silently or the run was already billed on the original
-    // stream, and must not deduct.
-    stubFetchByUrl({
-      anton: () => sseResponse([`event: pipeline_complete\ndata: ${finalData}\n\n`]),
-      openrouter: () => jsonResponse({ choices: [{ message: { content: 'OK' } }] }),
-    });
-
-    await app.inject({
-      method: 'POST',
-      url: '/generate/plan/resume',
-      payload: { project_id: VALID_PROJECT_ID },
-    });
-    await new Promise((r) => setImmediate(r));
-
-    expect(getMockBilling().deductCreditsForAction).toHaveBeenCalledOnce();
-    const body = getMockBilling().deductCreditsForAction.mock.calls[0]?.[1] as {
-      action_type: string;
-      project_id?: string;
-      cost_inputs: { main_gen_cost_cents: number | null };
-    };
-    expect(body.action_type).toBe('full_web_app');
-    expect(body.project_id).toBe(VALID_PROJECT_ID);
-    expect(body.cost_inputs.main_gen_cost_cents).toBe(3);
   });
 
   it('forwards classifier cost from pre-check through SSE deduction', async () => {
