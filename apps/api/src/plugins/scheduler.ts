@@ -25,7 +25,6 @@ import type { FastifyInstance } from 'fastify';
 import { runMonthlyPaygBilling } from '../services/billing/jobs/monthly-payg-billing.job.js';
 import { runSubscriptionExpiry } from '../services/billing/jobs/subscription-expiry.job.js';
 import { runAbandonedCheckoutSweep } from '../services/billing/jobs/abandoned-checkout.job.js';
-import { runMaintenanceExpiry } from '../services/maintenance/jobs/maintenance-expiry.job.js';
 import { ProjectsJanitor } from '../services/project/jobs/janitor.job.js';
 import { ProjectsRepository } from '../services/project/project.repository.js';
 import { AttachmentJanitor } from '../services/generation/jobs/attachment-janitor.job.js';
@@ -41,10 +40,6 @@ const MONTHLY_PAYG_INTERVAL_MS = 60 * 60 * 1000;
 // PM5 landed) carried rollover credits would never expire either. Registering
 // it here is a bug fix, not just new wiring.
 const SUBSCRIPTION_EXPIRY_INTERVAL_MS = 60 * 60 * 1000;
-// App-maintenance grace-window enforcement. Grace windows are day-granularity
-// (7 days Free / 30 days paid), so hourly is far more often than needed and
-// cheap; it keeps the tick uniform with the other billing jobs.
-const MAINTENANCE_EXPIRY_INTERVAL_MS = 60 * 60 * 1000;
 // Abandoned-checkout sweep. Much finer than the hourly billing jobs on purpose:
 // this one is what stops a user being LOCKED OUT of buying anything (a stuck
 // `pending` row trips the one-non-terminal-subscription-per-user index), so the
@@ -64,12 +59,6 @@ const ATTACHMENT_JANITOR_INTERVAL_MS = 30 * 60 * 1000;
 // loaded in Kafka-less deployments — so without this the reaper never runs and
 // generation containers leak forever holding a preview. Idempotent.
 const CONTAINER_REAPER_INTERVAL_MS = 2 * 60 * 1000;
-// Store-submission review poller. Google Play exposes no "review status" endpoint,
-// so the only observable signal that review finished is the version appearing on
-// its target track. Review takes hours to days — a 15-minute tick is already far
-// finer than the thing it observes, and the sweep is idempotent (markLive is a
-// guarded UPDATE), so running it in every PM2 worker is harmless.
-const STORE_SUBMISSION_POLL_INTERVAL_MS = 15 * 60 * 1000;
 
 async function schedulerPlugin(fastify: FastifyInstance): Promise<void> {
   const workerId = `core-${hostname()}-${process.pid}`;
@@ -93,16 +82,6 @@ async function schedulerPlugin(fastify: FastifyInstance): Promise<void> {
     SUBSCRIPTION_EXPIRY_INTERVAL_MS,
   );
 
-  // ── App-maintenance grace-window enforcement (hourly tick) ─────────────────
-  const maintenanceExpiryTick = (): void => {
-    void runMaintenanceExpiry(fastify.db, fastify.log).catch((err: unknown) => {
-      fastify.log.error({ err }, 'maintenance_expiry_job_unhandled_error');
-    });
-  };
-  const maintenanceExpiryInterval = setInterval(
-    maintenanceExpiryTick,
-    MAINTENANCE_EXPIRY_INTERVAL_MS,
-  );
 
   // ── Abandoned-checkout sweep (5-minute tick) ──────────────────────────────
   const abandonedCheckoutTick = (): void => {
@@ -119,20 +98,6 @@ async function schedulerPlugin(fastify: FastifyInstance): Promise<void> {
     ABANDONED_CHECKOUT_INTERVAL_MS,
   );
 
-  // ── Store-submission review poller (15-minute tick) ───────────────────────
-  // Reads `fastify.storePublishing` at TICK time, not here: the store-publishing
-  // plugin registers after the scheduler, and it self-guards to register nothing
-  // at all when STORE_PUBLISHING_ENABLED is false. Optional-chaining means this
-  // tick is a no-op in that case rather than a boot-order crash.
-  const storeSubmissionPollTick = (): void => {
-    void fastify.storePublishing?.pollInReviewSubmissions().catch((err: unknown) => {
-      fastify.log.error({ err }, 'store_submission_poll_unhandled_error');
-    });
-  };
-  const storeSubmissionPollInterval = setInterval(
-    storeSubmissionPollTick,
-    STORE_SUBMISSION_POLL_INTERVAL_MS,
-  );
 
   // (B7 retry-poller removed in demolition — Kafka surface; Wave-2 will rebuild
   //  durable billing event processing.)
@@ -206,12 +171,10 @@ async function schedulerPlugin(fastify: FastifyInstance): Promise<void> {
   fastify.addHook('onClose', async () => {
     clearInterval(monthlyInterval);
     clearInterval(subscriptionExpiryInterval);
-    clearInterval(maintenanceExpiryInterval);
     clearInterval(abandonedCheckoutInterval);
     clearInterval(janitorInterval);
     clearInterval(attachmentJanitorInterval);
     clearInterval(containerReaperInterval);
-    clearInterval(storeSubmissionPollInterval);
   });
 }
 

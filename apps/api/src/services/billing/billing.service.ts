@@ -39,7 +39,6 @@ import {
   type DodoProrationMode,
 } from './gateway/dodo.client.js';
 import { adapters } from './gateway/adapters/index.js';
-import { MaintenanceService } from '../maintenance/maintenance.service.js';
 import type {
   PaymentGateway,
   DeductionResult,
@@ -333,20 +332,6 @@ export class BillingService {
   private readonly gatewaySvc: GatewayService;
   private readonly razorpayClient: RazorpayClient | null;
 
-  /**
-   * PM6: maintenance webhooks arrive on the shared /webhooks/dodo endpoint, so
-   * the dispatcher needs to reach MaintenanceService. Constructed lazily rather
-   * than in the constructor for two reasons: billing -> maintenance -> billing
-   * (repository/gateway) is an import cycle waiting to happen at module load,
-   * and the many existing unit tests that mock only billing's own dependencies
-   * keep working untouched because nothing is instantiated unless a maintenance
-   * event actually arrives.
-   */
-  private maintenanceSvcInstance: MaintenanceService | null = null;
-  private get maintenanceSvc(): MaintenanceService {
-    this.maintenanceSvcInstance ??= new MaintenanceService(this.db, this.log);
-    return this.maintenanceSvcInstance;
-  }
 
   constructor(
     private readonly db: Pool,
@@ -2223,16 +2208,16 @@ export class BillingService {
       case 'subscription_plan_changed':
         await this.handleDodoPlanChanged(payload, provider);
         break;
-      // PM6: app-maintenance is a separate Dodo subscription (quantity = live
-      // app count) delivered on the same webhook endpoint. It shares this
-      // dispatcher purely to reuse the `payment_webhook_events` dedup — the
-      // state itself lives in MaintenanceService and never touches wallets.
+      // (T015) The app-maintenance product was removed from v1 scope. Its events
+      // still arrive on the shared webhook endpoint if the provider has any live
+      // maintenance subscriptions, so they are acknowledged and ignored rather
+      // than falling through to the unhandled branch and being retried forever.
       case 'maintenance_subscription_activated':
       case 'maintenance_subscription_renewed':
       case 'maintenance_subscription_updated':
       case 'maintenance_subscription_cancelled':
       case 'maintenance_payment_failed':
-        await this.maintenanceSvc.syncFromDodoWebhook(action, payload);
+        this.log.info({ action, event_type: eventType }, 'maintenance_event_ignored_out_of_scope');
         break;
       default:
         this.log.info({ action, event_type: eventType }, 'unhandled_billing_event_type');

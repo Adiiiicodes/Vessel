@@ -34,15 +34,12 @@ import { registerPreviewRoutes } from './services/preview/routes/index.js';
 import { registerBillingRoutes } from './services/billing/routes/index.js';
 import { registerUsageRoutes } from './services/usage/routes/index.js';
 import { registerGitHubRoutes } from './services/github/routes/index.js';
-import { registerVercelRoutes } from './services/vercel/routes/index.js';
 import { registerFigmaRoutes } from './services/figma/routes/index.js';
 import { registerProjectRoutes } from './services/project/routes/index.js';
 import { registerApkBuildRoutes } from './services/apk/routes/index.js';
-import { registerStorePublishingRoutes } from './services/store-publishing/routes/index.js';
 import { registerDbViewerRoutes } from './services/dbviewer/routes/index.js';
 import { registerAdminPanelRoutes } from './services/admin-panel/routes/index.js';
 import { registerStatusRoutes } from './services/status/routes/index.js';
-import { registerPaymentsRoutes } from './services/payments/routes/index.js';
 
 // Sandbox services
 import { StorageService } from './services/sandbox/storage.service.js';
@@ -259,24 +256,15 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(registerBillingRoutes);
   await app.register(registerUsageRoutes);
   await app.register(registerGitHubRoutes);
-  await app.register(registerVercelRoutes);
   await app.register(registerFigmaRoutes);
   await app.register(registerProjectRoutes);
   // On-demand APK build (mobile projects) — dedicated build worker + MinIO delivery.
   await app.register(registerApkBuildRoutes);
-  // Google Play publishing (paid tiers) — signed AAB + androidpublisher upload
-  // into the USER'S OWN developer account. Self-guards: with
-  // STORE_PUBLISHING_ENABLED off it registers nothing, so every path 404s.
-  await app.register(registerStorePublishingRoutes);
   // Live Database tab — owner-scoped read/edit of each app's own Neon branch.
   await app.register(registerDbViewerRoutes);
   // Hosted admin panel for the user's generated app. Self-guards: with
   // ADMIN_PANEL_ENABLED off it registers nothing at all, so every path 404s.
   await app.register(registerAdminPanelRoutes);
-  // App payments — the user's own Stripe/Razorpay account, connected once in
-  // settings and used by every app they generate. Self-guards: with
-  // PAYMENTS_ENABLED off it registers nothing at all.
-  await app.register(registerPaymentsRoutes);
   // Public status page — poller writes snapshots to Redis; routes read from it.
   await app.register(registerStatusRoutes);
   // Lab routes — test-mode only; the plugin self-guards with 404 in production.
