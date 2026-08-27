@@ -25,6 +25,10 @@ import (
 
 	"vessel/apps/auth/internal/config"
 	"vessel/apps/auth/internal/health"
+	"vessel/apps/auth/internal/httpapi"
+	"vessel/apps/auth/internal/store/pg"
+	"vessel/apps/auth/internal/store/rds"
+	"vessel/apps/auth/internal/token"
 )
 
 // Set at build time: -ldflags "-X main.version=..."
@@ -126,7 +130,42 @@ func run(cfg *config.Config, log *slog.Logger) error {
 
 	checker := &health.Checker{DB: pool, Redis: rdb}
 
+	// A malformed key IS a configuration error and does stop the boot, unlike an
+	// unreachable datastore above. There is no useful degraded mode: a service
+	// that cannot sign cannot answer a single one of its own endpoints, and the
+	// TypeScript API verifies with the matching public key on every request.
+	signer, err := token.New(token.Config{
+		PrivateKeyPEM: cfg.JWTPrivateKey,
+		PublicKeyPEM:  cfg.JWTPublicKey,
+		Issuer:        cfg.JWTIssuer,
+		AccessTTL:     cfg.AccessTTL,
+		RefreshTTL:    cfg.RefreshTTL,
+	})
+	if err != nil {
+		return fmt.Errorf("token signer: %w", err)
+	}
+	log.Info("token signer ready",
+		"issuer", cfg.JWTIssuer,
+		"access_ttl", cfg.AccessTTL.String(),
+		"refresh_ttl", cfg.RefreshTTL.String())
+
+	authAPI := httpapi.NewRouter(
+		&httpapi.Handler{
+			Users:      pg.New(pool),
+			Cache:      rds.New(rdb),
+			Signer:     signer,
+			Log:        log,
+			Production: cfg.IsProduction(),
+		},
+		httpapi.NewLimiter(rdb, log),
+		log,
+	)
+
 	mux := http.NewServeMux()
+	// Mounted as a subtree so the auth router owns every /auth/* path — including
+	// the ones it does not serve yet, which get its JSON 404 rather than the
+	// mux's text one.
+	mux.Handle("/auth/", authAPI)
 	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": version})
 	})

@@ -113,8 +113,27 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 		sort.Strings(invalid)
 		return nil, fmt.Errorf("invalid environment value(s): %s", strings.Join(invalid, ", "))
 	}
+
+	// The PEM keys arrive with LITERAL backslash-n, not newlines.
+	//
+	// `infra/compose/env/api.env` holds each key on ONE line, because a
+	// docker-compose `env_file` has no multi-line value syntax. The TypeScript
+	// API un-escapes them on load — `env.JWT_PRIVATE_KEY.replace(/\\n/g, '\n')`
+	// in `config/app.config.ts` — and this service reads THE SAME FILE, so it
+	// has to do the same thing or it cannot parse the key at all.
+	//
+	// Getting this wrong does not produce a subtle bug; it produces
+	// `private key: no PEM block found` at boot, which reads like a bad key
+	// rather than a bad transcription of a good one. A key that already has real
+	// newlines passes through untouched, so both spellings work.
+	cfg.JWTPrivateKey = unescapeNewlines(cfg.JWTPrivateKey)
+	cfg.JWTPublicKey = unescapeNewlines(cfg.JWTPublicKey)
+
 	return cfg, nil
 }
+
+// unescapeNewlines turns the two-character sequence `\n` into a newline.
+func unescapeNewlines(s string) string { return strings.ReplaceAll(s, `\n`, "\n") }
 
 // MustLoad is Load, but exits the process on failure — the only correct
 // behaviour for a service that cannot serve a single request without its

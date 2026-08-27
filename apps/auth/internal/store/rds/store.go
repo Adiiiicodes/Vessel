@@ -32,14 +32,14 @@ import (
 
 // Key prefixes — verbatim from the spec.
 const (
-	prefixRevokedJTI   = "revoked:"          // revoked:{jti}
-	prefixRevokedUser  = "revoked:user:"     // revoked:user:{userId}
-	prefixRefreshReplay = "refresh:replay:"  // refresh:replay:{sha256(refreshToken)}
-	prefixPasswordReset = "pwreset:"         // pwreset:{sha256(token)}
-	prefixOTPVerify    = "otp:verify:"       // otp:verify:{email}
-	prefixOTPAttempts  = "otp:attempts:"     // otp:attempts:{email}
-	prefixOTPLocked    = "otp:locked:"       // otp:locked:{email}
-	prefixOTPCooldown  = "otp:cooldown:"     // otp:cooldown:{email}
+	prefixRevokedJTI    = "revoked:"        // revoked:{jti}
+	prefixRevokedUser   = "revoked:user:"   // revoked:user:{userId}
+	prefixRefreshReplay = "refresh:replay:" // refresh:replay:{sha256(refreshToken)}
+	prefixPasswordReset = "pwreset:"        // pwreset:{sha256(token)}
+	prefixOTPVerify     = "otp:verify:"     // otp:verify:{email}
+	prefixOTPAttempts   = "otp:attempts:"   // otp:attempts:{email}
+	prefixOTPLocked     = "otp:locked:"     // otp:locked:{email}
+	prefixOTPCooldown   = "otp:cooldown:"   // otp:cooldown:{email}
 )
 
 // TTLs — verbatim from the spec.

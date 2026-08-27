@@ -126,8 +126,28 @@ func (s *Store) UpdatePasswordHash(ctx context.Context, userID, passwordHash str
 // ── Sessions ─────────────────────────────────────────────────────────────────
 
 // CreateSession stores a refresh token's HASH against a new session row.
+//
+// For a session whose id must be known BEFORE the token is signed — which is
+// every session this service creates, because a refresh token's jti IS the
+// session id — use CreateSessionWithID.
 func (s *Store) CreateSession(ctx context.Context, userID, refreshToken string, expiresAt time.Time, userAgent, ipAddress *string) (*Session, error) {
-	id := uuid.NewString()
+	return s.CreateSessionWithID(ctx, uuid.NewString(), userID, refreshToken, expiresAt, userAgent, ipAddress)
+}
+
+// CreateSessionWithID stores a session under an id the CALLER chose.
+//
+// The ordering this enables is the point, and `createSession` in
+// `auth.service.ts` does the same thing for the same reason:
+//
+//	sessionId := uuid()                    // 1. the id exists first
+//	refresh   := SignRefresh(user, sessionId)  // 2. it becomes the token's jti
+//	CreateSessionWithID(sessionId, ..., refresh) // 3. the row stores its hash
+//
+// Letting the database mint the id instead would mean signing a token AFTER the
+// row that must contain that token's hash already exists — an UPDATE to repair
+// what the INSERT could not know, and a window in which the row holds the hash
+// of a token nobody was ever given.
+func (s *Store) CreateSessionWithID(ctx context.Context, id, userID, refreshToken string, expiresAt time.Time, userAgent, ipAddress *string) (*Session, error) {
 	return scanSession(s.db.QueryRow(ctx,
 		`INSERT INTO sessions (id, user_id, refresh_token_hash, user_agent, ip_address, expires_at, created_at, last_used_at)
 		 VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
