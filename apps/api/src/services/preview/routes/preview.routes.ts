@@ -22,6 +22,7 @@ import { toString as renderQrCodeSvg } from 'qrcode';
 import { verifyPreviewToken, previewCookieName } from '../../../utils/preview-token.util.js';
 import { isSafeUpstreamHost } from '../preview-proxy.util.js';
 import type { PreviewNotifyBody, PreviewTarget } from '../preview.types.js';
+import { publishPreviewReadiness } from '../../sandbox/preview-readiness.js';
 
 /**
  * Where the "Preview on your phone" tab's content comes from — one of two
@@ -168,19 +169,19 @@ export async function previewRoutes(fastify: FastifyInstance): Promise<void> {
 
       try {
         await fastify.previewRegistry.set(target);
-        // Mirror the readiness contract (sandbox:ready:{projectId}) so existing
-        // SSE relays / buildNotReadyResponse keep working for DAX too.
-        await fastify.redis.setex(
-          `sandbox:ready:${projectId}`,
-          preview.targetTtlS,
-          JSON.stringify({
+        // Same readiness contract the web boot path publishes — via the shared
+        // module, not a second inline copy of the JSON shape. Two writers
+        // open-coding one format is how the fields drift apart.
+        await publishPreviewReadiness(
+          fastify.redis,
+          projectId,
+          {
             state: 'ready',
             strategyLabel: target.strategy,
-            previewUrl: target.expUrl ?? null,
-            webUrl: target.webUrl ?? null,
-            devLogTail: body.dev_log_tail ?? '',
-            publishedAt: target.updatedAt,
-          }),
+            ...(target.expUrl ? { previewUrl: target.expUrl } : {}),
+            ...(body.dev_log_tail ? { devLogTail: body.dev_log_tail } : {}),
+          },
+          preview.targetTtlS,
         );
       } catch (err) {
         fastify.log.error({ err, projectId }, 'preview_target_register_failed');

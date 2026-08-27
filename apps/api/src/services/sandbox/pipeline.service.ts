@@ -344,6 +344,7 @@ import { analyzeRepository } from '../ingestion/analyzer.js';
 import type { AnalysisResult } from '../ingestion/types.js';
 import { sampleDesignFiles, sampleSourceDataFiles, type SampledFile } from '../ingestion/design-sampler.js';
 import { SOURCE_DATA_STAGE_DIR } from '../conversion/prompt-builder.js';
+import { publishPreviewReadiness } from './preview-readiness.js';
 
 /** In-container path of the staged Figma context (pinned cross-repo contract). */
 const FIGMA_CONTEXT_CONTAINER_PATH = '/app/.figma/figma-context.json';
@@ -13980,6 +13981,8 @@ export class SandboxPipelineService {
     projectId: string;
     previewPort: number;
     signal: AbortSignal;
+    /** Dev-server strategy serving this preview, surfaced in the 503 body. */
+    strategyLabel?: string;
     // Emits `preview_ready` into the SSE stream the moment the dev server
     // answers, so the browser can mount the iframe MID-run. The Postgres
     // container row stays 'provisioning' until finalize (the idle-reaper only
@@ -14005,6 +14008,15 @@ export class SandboxPipelineService {
               port: spec.previewPort,
               previewUrl,
             });
+            // defect #3: publish the readiness payload the 503 body reads. Before
+            // this, NOTHING wrote it for a web preview, so `buildNotReadyResponse`
+            // reported state 'unknown' with a null reason for every project.
+            await publishPreviewReadiness(this.redis, spec.projectId, {
+              state: 'ready',
+              strategyLabel: spec.strategyLabel ?? 'dev-server',
+              previewPort: spec.previewPort,
+              previewUrl,
+            });
             this.log.info(
               { projectId: spec.projectId, previewPort: spec.previewPort, previewUrl },
               'preview_early_registered',
@@ -14025,10 +14037,43 @@ export class SandboxPipelineService {
           }
           await new Promise((r) => setTimeout(r, 3_000));
         }
+        // Fell out of the loop without the dev server ever answering. This is
+        // the case the user actually SEES — the 503 interstitial — so it is the
+        // one worth explaining. An aborted probe is not a failure: Phase 2
+        // returned and finalizeGeneration is authoritative from there.
+        if (!spec.signal.aborted) {
+          await publishPreviewReadiness(this.redis, spec.projectId, {
+            state: 'failed',
+            reason: 'dev_server_never_answered',
+            strategyLabel: spec.strategyLabel ?? 'dev-server',
+            previewPort: spec.previewPort,
+            devLogTail: await this.readDevLogTail(spec.containerId),
+          });
+        }
       } catch (err) {
         this.log.warn({ err, projectId: spec.projectId }, 'preview_early_register_probe_failed');
       }
     })();
+  }
+
+  /**
+   * Last few dev-server log lines, for a `failed` readiness payload.
+   *
+   * One-shot and best-effort — deliberately NOT `tailDevLogs`, which is a
+   * streaming generator built for the live log route. Here the process has
+   * already given up waiting; all that is wanted is the tail that explains why,
+   * and an empty string is an acceptable answer.
+   */
+  private async readDevLogTail(containerId: string, lines = 5): Promise<string> {
+    const paths = ['/app/.dev.log', '/app/website/.dev.log'];
+    try {
+      const out = await this.makeExec(containerId)(
+        paths.map((p) => `[ -f ${p} ] && tail -n ${lines} ${p}`).join('; ') + '; true',
+      );
+      return out.trim().slice(-2000);
+    } catch {
+      return '';
+    }
   }
 
   /** Extract sanitised npm package names from a bundler "module not found" page. */

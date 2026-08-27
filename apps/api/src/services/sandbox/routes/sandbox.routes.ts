@@ -15,6 +15,7 @@ import type { ContainerState, BuildProgress, ProjectContainerRow } from '../sand
 import { signPreviewToken, verifyPreviewToken, previewCookieName } from '../../../utils/preview-token.util.js';
 import { buildProxyHeaders } from '../utils/proxy-headers.util.js';
 import { tailDevLogs } from '../dev-log-tailer.js';
+import { previewReadinessKey, type PreviewReadinessPayload } from '../preview-readiness.js';
 
 /**
  * Pick the upstream container port for a given proxy subpath.
@@ -35,21 +36,20 @@ export function resolveUpstreamPort(state: ContainerState, subpath: string): num
   return state.port as number;
 }
 
-interface ReadinessPayloadFromRedis {
-  state?: 'ready' | 'failed' | 'none';
-  strategyLabel?: string;
-  reason?: string;
-  devLogTail?: string;
-  previewPort?: number;
-  publishedAt?: number;
-}
+/** Shape as stored. Every field is optional here on purpose: this is parsed
+ *  from Redis, which may hold a payload written by an older deploy. */
+type ReadinessPayloadFromRedis = Partial<PreviewReadinessPayload>;
 
 /**
- * Build the 503 body for /sandbox/proxy when the sandbox isn't ready. Pulls
- * the readiness payload published by ContainerService (see
- * docs/contracts/preview-readiness.contract.md) so the client sees the
- * actual reason (npm script missing, healthcheck timeout, no strategy
- * matched) instead of a bare "Preview not ready".
+ * Build the 503 body for /sandbox/proxy when the sandbox isn't ready. Pulls the
+ * readiness payload published by the dev-server boot path and the preview
+ * registration callback (see sandbox/preview-readiness.ts) so the client sees
+ * the actual reason instead of a bare "Preview not ready".
+ *
+ * This docblock used to cite `ContainerService` and a
+ * docs/contracts/preview-readiness.contract.md that does not exist. Neither ever
+ * wrote the key, which is why the body said state 'unknown' for every web
+ * preview (defect #3, fixed in T029).
  */
 async function buildNotReadyResponse(
   fastify: FastifyInstance,
@@ -63,7 +63,7 @@ async function buildNotReadyResponse(
 }> {
   let parsed: ReadinessPayloadFromRedis | null = null;
   try {
-    const raw = await fastify.redis.get(`sandbox:ready:${projectId}`);
+    const raw = await fastify.redis.get(previewReadinessKey(projectId));
     if (raw) parsed = JSON.parse(raw) as ReadinessPayloadFromRedis;
   } catch {
     // GET or JSON parse failure — treat as unknown.

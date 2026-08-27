@@ -21,6 +21,7 @@ import {
 import { DiagnosticBuffer } from './diagnostic-buffer.js';
 import { VolumeService } from './volume.service.js';
 import { dehydrationFailuresTotal } from '../project/metrics.js';
+import { clearPreviewReadiness } from './preview-readiness.js';
 
 // ── ContainerService ─────────────────────────────────────────────────────────
 
@@ -2078,6 +2079,11 @@ export class ContainerService {
     if (!state) return;
 
     if (state.status === 'stopped' || state.status === 'expired') return;
+
+    // A stopped container must stop claiming its preview is ready. Leaving the
+    // key to expire on its own TTL is worse than never writing it: it points the
+    // user at a preview that is definitely gone.
+    await clearPreviewReadiness(this.redis, projectId);
 
     if (state.containerId) {
       try {
