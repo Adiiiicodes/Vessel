@@ -154,6 +154,9 @@ export interface TerminalSession {
   /** null until a command has finished. 0 is a real value and is not null. */
   exitCode: number | null;
   cwd: string;
+  /** Last size reported to the hub, so a resize that changes nothing is not sent. */
+  cols: number;
+  rows: number;
 }
 
 /** Someone else's caret, keyed by connection — a user with two tabs has two. */
@@ -308,6 +311,9 @@ export interface WorkspaceStore {
   ): void;
   setTerminalExit(id: string, exitCode: number): void;
   setTerminalCwd(id: string, cwd: string): void;
+  setTerminalSize(id: string, cols: number, rows: number): void;
+  renameTerminal(id: string, name: string): void;
+  removeTerminal(id: string): void;
   clearTerminal(id: string): void;
   setActiveTerminal(id: string): void;
 
@@ -879,6 +885,8 @@ export const useWorkspaceStore = create<WorkspaceStore>()((set, get) => ({
             lines: [],
             exitCode: null,
             cwd: '/workspace',
+            cols: 80,
+            rows: 24,
           },
         },
         terminalOrder: [...state.terminalOrder, id],
@@ -896,6 +904,10 @@ export const useWorkspaceStore = create<WorkspaceStore>()((set, get) => ({
    * rather than pushed as new entries; the source did the same thing inside a
    * `setOutput` updater, and without it a `pnpm install` produces one React
    * element per write() syscall.
+   *
+   * The xterm view reads this list as an APPEND-ONLY byte stream (see
+   * `terminal/xterm-view.tsx`): coalescing only ever extends the last entry, so
+   * a writer that remembers "line i, byte j" can emit exactly the new bytes.
    */
   appendTerminalOutput: (id, stream, data, seq) =>
     set((state) => {
@@ -927,6 +939,38 @@ export const useWorkspaceStore = create<WorkspaceStore>()((set, get) => ({
       const terminal = state.terminals[id];
       if (!terminal || terminal.cwd === cwd) return state;
       return { terminals: { ...state.terminals, [id]: { ...terminal, cwd } } };
+    }),
+
+  /** The identity check is the debounce's teeth: a resize to the size we already
+   *  reported produces no state change and therefore no `terminal:resize`. */
+  setTerminalSize: (id, cols, rows) =>
+    set((state) => {
+      const terminal = state.terminals[id];
+      if (!terminal || (terminal.cols === cols && terminal.rows === rows)) return state;
+      return { terminals: { ...state.terminals, [id]: { ...terminal, cols, rows } } };
+    }),
+
+  renameTerminal: (id, name) =>
+    set((state) => {
+      const terminal = state.terminals[id];
+      if (!terminal || terminal.name === name || !name.trim()) return state;
+      return {
+        terminals: { ...state.terminals, [id]: { ...terminal, name: name.trim() } },
+      };
+    }),
+
+  removeTerminal: (id) =>
+    set((state) => {
+      if (!state.terminals[id]) return state;
+      const terminals = { ...state.terminals };
+      delete terminals[id];
+      const index = state.terminalOrder.indexOf(id);
+      const terminalOrder = state.terminalOrder.filter((t) => t !== id);
+      const activeTerminalId =
+        state.activeTerminalId === id
+          ? (terminalOrder[index] ?? terminalOrder[index - 1] ?? null)
+          : state.activeTerminalId;
+      return { terminals, terminalOrder, activeTerminalId };
     }),
 
   clearTerminal: (id) =>

@@ -14,6 +14,15 @@
  * `useRenderCount` counter the browser check reads — and the assertion is
  * **zero** additional editor renders for the same 200 frames.
  *
+ * T087 MOVED THE CONTROL. The terminal panel used to be the one component that
+ * DID re-render per chunk — 200 frames, 200 renders, which was the honest cost
+ * of rendering output as React elements. It renders a screen xterm.js owns now,
+ * and nothing in its JSX changes when a byte arrives, so the bytes reach the
+ * emulator through a store subscription outside React and the panel's count is
+ * zero too. The control is no longer a render count: it is that the emulator
+ * received all 200 writes. A test that only asserted zeroes would pass just as
+ * well against a component that had stopped listening.
+ *
  * The frames are dispatched one `act()` at a time on purpose. React batches
  * everything inside a single `act`, so 200 appends in one block would commit
  * once and the test would pass for the wrong reason.
@@ -52,6 +61,26 @@ vi.mock('@monaco-editor/react', async () => {
   };
 });
 
+// xterm measures a character cell against a real layout engine and asks
+// `window.matchMedia` for the device pixel ratio; jsdom has neither. What this
+// file is about is render counts, so the emulator is a recorder.
+const xterm = vi.hoisted(() => ({ terms: [] as { written: string[] }[] }));
+
+vi.mock('@xterm/xterm', async () => {
+  const { createFakeTerminal } = await import('@/test/fake-xterm');
+  return {
+    Terminal: class {
+      constructor() {
+        const term = createFakeTerminal();
+        xterm.terms.push(term);
+        return term as unknown as object;
+      }
+    },
+  };
+});
+vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }));
+vi.mock('@xterm/addon-web-links', () => ({ WebLinksAddon: class {} }));
+
 vi.mock('next-themes', () => ({ useTheme: () => ({ resolvedTheme: 'dark' }) }));
 vi.mock('@/components/ai/AISuggestions', () => ({ AISuggestions: () => null }));
 vi.mock('@/components/code-editor/service/editor-service', () => ({
@@ -68,6 +97,7 @@ const counts = () => window.__vesselRenderCounts ?? {};
 beforeEach(() => {
   useWorkspaceStore.getState().reset();
   window.__vesselRenderCounts = {};
+  xterm.terms = [];
 });
 
 afterEach(cleanup);
@@ -106,8 +136,15 @@ describe('a streaming terminal does not re-render the editor', () => {
 
     // The number this whole refactor exists for.
     expect(editorAfter - editorBefore).toBe(0);
-    // …and the control: the panel that IS showing the output did the work.
-    expect(terminalAfter - terminalBefore).toBe(200);
+    // T087: the terminal panel does not re-render either. Its screen belongs to
+    // xterm.js, so a byte changes nothing React draws.
+    expect(terminalAfter - terminalBefore).toBe(0);
+    // THE CONTROL. Zero renders everywhere would also be what a component that
+    // stopped listening looks like; this is the assertion that the 200 frames
+    // actually arrived, one write each, with no chunk written twice.
+    expect(xterm.terms[0].written.slice(-200)).toEqual(
+      Array.from({ length: 200 }, (_, i) => `line ${i}\n`),
+    );
   });
 
   it('a lock on somebody else’s file does not re-render the terminal', () => {

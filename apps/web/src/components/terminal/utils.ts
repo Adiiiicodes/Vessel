@@ -1,18 +1,25 @@
 /**
- * Utility functions for formatting terminal output.
- * Features:
- * - Execution time formatting
- * - Timestamp formatting
- * - Message type coloring
+ * What is left of the terminal's text handling after xterm.js took the screen.
  *
- * 
+ * `sanitizeTerminalOutput` was the imported terminal's ANSI handling: a
+ * character-by-character walk that kept SGR colour codes for a React renderer,
+ * turned `\r`, `\x1b[K` and `\x1b[G` into "clear the current line" so npm's
+ * spinner would overwrite, and DELETED every other CSI sequence. That last arm
+ * is why nothing full-screen ever worked: `\x1b[2;1H` — put the cursor on row 2
+ * — was thrown away, because a line list has no cursor to put anywhere.
+ *
+ * The pty no longer goes through it. xterm.js interprets those sequences
+ * instead of stripping them, and `registry.screenText()` reads the RESULT —
+ * `translateToString()` on the buffer's rows, which is the text the escape
+ * codes drew rather than the text left over once they were deleted.
+ *
+ * The function survives for the one job it is still the right tool for: text
+ * that is going somewhere with no terminal on the other end. Today that is the
+ * assistant — a model reading `\x1b[1;32m` learns nothing from it — and the
+ * caller is `AIErrorDetective` by way of the panel's diagnose request.
  */
 
-import {
-  ExecutionResultType,
-  type ExecutionResult,
-} from '@/types/terminal';
-
+/** OSC — window title, hyperlinks. Never printable, always safe to drop. */
 const ANSI_OSC_REGEX = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 
 function isPrintableChar(char: string) {
@@ -22,12 +29,7 @@ function isPrintableChar(char: string) {
 export const sanitizeTerminalOutput = (value: string): string => {
   if (!value) return '';
 
-  // Only strip OSC sequences up-front (window title, hyperlinks, etc.)
-  // Everything else is handled char-by-char so we never accidentally split
-  // a multi-byte escape sequence and leave its tail as visible garbage.
-  const normalized = value
-    .replace(/\r\n/g, '\n')
-    .replace(ANSI_OSC_REGEX, '');
+  const normalized = value.replace(/\r\n/g, '\n').replace(ANSI_OSC_REGEX, '');
 
   let result = '';
   let currentLine = '';
@@ -39,17 +41,8 @@ export const sanitizeTerminalOutput = (value: string): string => {
     if (char === '\x1b') {
       const remaining = normalized.slice(index);
 
-      // SGR color code (e.g. \x1b[1;32m, \x1b[0m) — keep for renderAnsi
-      const sgrMatch = remaining.match(/^\x1b\[([0-9;]*)m/);
-      if (sgrMatch) {
-        currentLine += sgrMatch[0];
-        index += sgrMatch[0].length;
-        continue;
-      }
-
-      // Cursor-to-column-0 (\x1b[G, \x1b[0G) or erase-line (\x1b[K, \x1b[2K)
-      // These are how PTY programs (npm, yarn) implement spinner overwrites.
-      // Treat them as \r so the current line is cleared, not appended.
+      // Cursor-to-column-0 (\x1b[G) or erase-line (\x1b[K): treat as \r so a
+      // progress line is replaced rather than appended.
       const lineResetMatch = remaining.match(/^\x1b\[[0-9;]*[GK]/);
       if (lineResetMatch) {
         currentLine = '';
@@ -57,7 +50,8 @@ export const sanitizeTerminalOutput = (value: string): string => {
         continue;
       }
 
-      // Any other CSI sequence (\x1b[ ... final-byte) — skip entirely
+      // Every other CSI sequence, SGR colours included — the destination is
+      // plain text now, so a colour is as meaningless as a cursor move.
       const csiMatch = remaining.match(/^\x1b\[[0-9;?<>!=]*[A-Za-z@`~\\^_{}|]/);
       if (csiMatch) {
         index += csiMatch[0].length;
@@ -97,75 +91,23 @@ export const sanitizeTerminalOutput = (value: string): string => {
   return result + currentLine;
 };
 
-export const formatExecutionTime = (ms: number) => {
-  if (ms < 1000) {
-    return `${ms}ms`;
-  }
-  return `${(ms / 1000).toFixed(2)}s`;
-};
-
-export const formatTimestamp = (date: Date) => {
-  return date.toLocaleTimeString('en-US', {
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    fractionalSecondDigits: 3,
-  });
-};
-
-export const getMessageColor = (type?: ExecutionResultType) => {
-  switch (type) {
-    case ExecutionResultType.WARNING:
-      return 'text-yellow-500';
-    case ExecutionResultType.ERROR:
-      return 'text-red-500';
-    case ExecutionResultType.INFO:
-      return 'text-blue-500';
-    default:
-      return '';
-  }
-};
-
-const formatLogEntry = (result: ExecutionResult): string => {
-  const timestamp = formatTimestamp(result.timestamp ?? new Date());
-
-  // Add execution details if available
-  const executionDetails =
-    result.language && result.version && result.executionTime
-      ? ` - ${result.language} v${result.version} (${result.executionTime}ms)`
-      : '';
-
-  // For error messages
-  if (result.run.stderr) {
-    return `[${timestamp}]${executionDetails}\n${sanitizeTerminalOutput(result.run.stdout || 'Error:')} ${sanitizeTerminalOutput(result.run.stderr)}${
-      result.run.code ? `\nProcess exited with code ${result.run.code}` : ''
-    }`;
-  }
-
-  // For regular output
-  const message = result.run.stdout
-    ? sanitizeTerminalOutput(result.run.stdout).trimEnd()
-    : 'No output';
-
-  return `[${timestamp}]${executionDetails}\n${message}`;
-};
-
-export const handleDownloadLogs = (results: ExecutionResult[]) => {
-  const logs = results.map(formatLogEntry).join('\n\n');
-
-  const blob = new Blob([logs], { type: 'text/plain' });
+/**
+ * Save some text as a file.
+ *
+ * What it is GIVEN is the difference from the version this replaces. The old
+ * download walked an `ExecutionResult[]` — the React renderer's own shape — and
+ * ran every entry back through the sanitiser, so the file contained the
+ * half-interpreted text the list had managed to show. The caller now passes
+ * `screenText(id)`: the emulator's own rendering of its buffer.
+ */
+export const downloadText = (filename: string, text: string): void => {
+  const blob = new Blob([text], { type: 'text/plain' });
   const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-
-  const now = new Date();
-  const datePart = `${String(now.getDate()).padStart(2, '0')}-${String(now.getMonth() + 1).padStart(2, '0')}-${now.getFullYear()}`;
-  const timePart = `${String(now.getHours()).padStart(2, '0')}-${String(now.getMinutes()).padStart(2, '0')}-${String(now.getSeconds()).padStart(2, '0')}`;
-  a.download = `codex-terminal-${datePart}--${timePart}.txt`;
-
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
   URL.revokeObjectURL(url);
 };
