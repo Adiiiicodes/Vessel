@@ -2,42 +2,38 @@ package heartbeat_test
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
+	"vessel/apps/hub/internal/engine"
 	"vessel/apps/hub/internal/heartbeat"
 	"vessel/apps/hub/internal/hub"
 )
 
-type recorded struct {
-	path string
-	auth string
+type beat struct {
+	workspaceID string
+	actor       string
 }
 
-type recorder struct {
-	mu     sync.Mutex
-	hits   []recorded
-	status int
+type fakeEngine struct {
+	mu   sync.Mutex
+	hits []beat
+	err  error
 }
 
-func (r *recorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	r.mu.Lock()
-	r.hits = append(r.hits, recorded{path: req.URL.Path, auth: req.Header.Get("authorization")})
-	status := r.status
-	r.mu.Unlock()
-	if status == 0 {
-		status = http.StatusNoContent
-	}
-	w.WriteHeader(status)
+func (f *fakeEngine) Heartbeat(_ context.Context, workspaceID, actingUserID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hits = append(f.hits, beat{workspaceID: workspaceID, actor: actingUserID})
+	return f.err
 }
 
-func (r *recorder) snapshot() []recorded {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]recorded(nil), r.hits...)
+func (f *fakeEngine) snapshot() []beat {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]beat(nil), f.hits...)
 }
 
 type touchCounter struct {
@@ -58,41 +54,40 @@ func (t *touchCounter) count() int {
 	return t.n
 }
 
-// The credential is the CONNECTED USER'S. The endpoint is membership-checked per
-// user precisely so an unchecked heartbeat cannot be used to hold somebody
-// else's container awake, and the hub has no service credential of its own yet —
-// so this test pins the fact that the bearer on the wire is the client's.
-func TestBeatUsesTheConnectedUsersBearerToken(t *testing.T) {
+// THE CUT-OVER, PINNED. T067 beat the public route with a connected user's
+// BEARER TOKEN; there is no token on this path at all. What crosses the seam is
+// the workspace and the id of the user whose authority is being spent, and the
+// service credential rides in internal/engine's header — so this test asserts
+// the actor is a USER ID and nothing resembling a credential is passed.
+func TestBeatNamesTheConnectedUserAsTheActor(t *testing.T) {
 	t.Parallel()
-	rec := &recorder{}
-	srv := httptest.NewServer(rec)
-	defer srv.Close()
+	eng := &fakeEngine{}
+	d := heartbeat.New(heartbeat.Driver{Engine: eng, Hub: hub.New(hub.Options{})})
+	d.Beat(context.Background(), "6f1d8e2c-0000-4000-8000-000000000001", "user-42")
 
-	d := heartbeat.New(heartbeat.Driver{BaseURL: srv.URL, Hub: hub.New(hub.Options{})})
-	d.Beat(context.Background(), "6f1d8e2c-0000-4000-8000-000000000001", "the-users-token")
-
-	hits := rec.snapshot()
+	hits := eng.snapshot()
 	if len(hits) != 1 {
 		t.Fatalf("want one call, got %d", len(hits))
 	}
-	if hits[0].path != "/workspaces/6f1d8e2c-0000-4000-8000-000000000001/heartbeat" {
-		t.Fatalf("path %q", hits[0].path)
+	if hits[0].workspaceID != "6f1d8e2c-0000-4000-8000-000000000001" {
+		t.Fatalf("workspace %q", hits[0].workspaceID)
 	}
-	if hits[0].auth != "Bearer the-users-token" {
-		t.Fatalf("authorization %q", hits[0].auth)
+	if hits[0].actor != "user-42" {
+		t.Fatalf("actor %q", hits[0].actor)
 	}
 }
 
-func TestBeatIsANoOpWithoutACredential(t *testing.T) {
+// A room with nobody to attribute the beat to is not beaten. The route
+// membership-checks the actor precisely so an unattributed heartbeat cannot hold
+// somebody else's container awake, so a beat naming nobody is one the API would
+// refuse anyway — and sending it would put a 400 in its log every 30 seconds.
+func TestBeatIsANoOpWithoutAnActor(t *testing.T) {
 	t.Parallel()
-	rec := &recorder{}
-	srv := httptest.NewServer(rec)
-	defer srv.Close()
-
-	d := heartbeat.New(heartbeat.Driver{BaseURL: srv.URL, Hub: hub.New(hub.Options{})})
+	eng := &fakeEngine{}
+	d := heartbeat.New(heartbeat.Driver{Engine: eng, Hub: hub.New(hub.Options{})})
 	d.Beat(context.Background(), "ws-1", "")
-	if n := len(rec.snapshot()); n != 0 {
-		t.Fatalf("beat with no token made %d calls", n)
+	if n := len(eng.snapshot()); n != 0 {
+		t.Fatalf("beat with no actor made %d calls", n)
 	}
 }
 
@@ -101,12 +96,19 @@ func TestBeatIsANoOpWithoutACredential(t *testing.T) {
 // working socket because a bookkeeping call did not land.
 func TestBeatSwallowsRejections(t *testing.T) {
 	t.Parallel()
-	for _, status := range []int{http.StatusNotFound, http.StatusUnauthorized, http.StatusInternalServerError} {
-		rec := &recorder{status: status}
-		srv := httptest.NewServer(rec)
-		d := heartbeat.New(heartbeat.Driver{BaseURL: srv.URL, Hub: hub.New(hub.Options{})})
-		d.Beat(context.Background(), "ws-1", "tok") // must not panic
-		srv.Close()
+	for _, err := range []error{
+		engine.ErrNotFound,
+		engine.ErrUnauthorized,
+		engine.ErrNotConfigured,
+		engine.ErrUnreachable,
+		errors.New("something else entirely"),
+	} {
+		eng := &fakeEngine{err: err}
+		d := heartbeat.New(heartbeat.Driver{Engine: eng, Hub: hub.New(hub.Options{})})
+		d.Beat(context.Background(), "ws-1", "user-1") // must not panic
+		if n := len(eng.snapshot()); n != 1 {
+			t.Fatalf("%v: want the call to have been made, got %d", err, n)
+		}
 	}
 }
 
@@ -115,19 +117,17 @@ func TestBeatSwallowsRejections(t *testing.T) {
 // would delete rows for connections that are very much alive.
 func TestTickBeatsEveryOccupiedRoomAndTouchesSessions(t *testing.T) {
 	t.Parallel()
-	rec := &recorder{}
-	srv := httptest.NewServer(rec)
-	defer srv.Close()
+	eng := &fakeEngine{}
 
 	h := hub.New(hub.Options{InstanceID: "test"})
 	ctx := context.Background()
-	h.Join(ctx, hub.NewClient("c1", "u1", "alice", "tok-a", 8), "ws-a")
-	h.Join(ctx, hub.NewClient("c2", "u2", "bob", "tok-b", 8), "ws-a")
-	h.Join(ctx, hub.NewClient("c3", "u3", "carol", "tok-c", 8), "ws-b")
+	h.Join(ctx, hub.NewClient("c1", "u1", "alice", 8), "ws-a")
+	h.Join(ctx, hub.NewClient("c2", "u2", "bob", 8), "ws-a")
+	h.Join(ctx, hub.NewClient("c3", "u3", "carol", 8), "ws-b")
 
 	touches := &touchCounter{}
 	d := heartbeat.New(heartbeat.Driver{
-		BaseURL:  srv.URL,
+		Engine:   eng,
 		Hub:      h,
 		Sessions: touches,
 		Instance: "test",
@@ -140,14 +140,14 @@ func TestTickBeatsEveryOccupiedRoomAndTouchesSessions(t *testing.T) {
 
 	deadline := time.After(3 * time.Second)
 	for {
-		if len(rec.snapshot()) >= 2 && touches.count() >= 1 {
+		if len(eng.snapshot()) >= 2 && touches.count() >= 1 {
 			break
 		}
 		select {
 		case <-deadline:
 			cancel()
 			<-done
-			t.Fatalf("driver never beat: %d calls, %d touches", len(rec.snapshot()), touches.count())
+			t.Fatalf("driver never beat: %d calls, %d touches", len(eng.snapshot()), touches.count())
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
@@ -157,14 +157,16 @@ func TestTickBeatsEveryOccupiedRoomAndTouchesSessions(t *testing.T) {
 	// TWO rooms, not three clients: a room is beaten once regardless of how many
 	// people are in it. The API throttles the write anyway, but sending N
 	// requests for one workspace would be a self-inflicted herd.
-	seen := map[string]int{}
-	for _, hit := range rec.snapshot() {
-		seen[hit.path]++
-	}
-	if seen["/workspaces/ws-a/heartbeat"] == 0 || seen["/workspaces/ws-b/heartbeat"] == 0 {
-		t.Fatalf("not every occupied room was beaten: %+v", seen)
+	seen := map[string]string{}
+	for _, hit := range eng.snapshot() {
+		seen[hit.workspaceID] = hit.actor
 	}
 	if len(seen) != 2 {
-		t.Fatalf("unexpected paths: %+v", seen)
+		t.Fatalf("unexpected rooms beaten: %+v", seen)
+	}
+	// The stable pick is the lowest connection id, so ws-a is always attributed
+	// to c1's user and never flaps between members every 30 seconds.
+	if seen["ws-a"] != "u1" || seen["ws-b"] != "u3" {
+		t.Fatalf("attribution is not the stable pick: %+v", seen)
 	}
 }

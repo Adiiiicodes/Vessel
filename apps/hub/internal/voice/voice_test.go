@@ -38,7 +38,7 @@ func newRig(t *testing.T, ice ...ICEServer) *rig {
 // causes, so a test's assertions only ever see voice frames it provoked.
 func (r *rig) connect(connectionID, workspaceID string) *hub.Client {
 	r.t.Helper()
-	c := hub.NewClient(connectionID, "user-"+connectionID, "name-"+connectionID, "", 64)
+	c := hub.NewClient(connectionID, "user-"+connectionID, "name-"+connectionID, 64)
 	r.hub.Join(r.ctx, c, workspaceID)
 	drain(c)
 	return c
@@ -174,7 +174,7 @@ func TestJoinWithoutAWorkspaceIsRefused(t *testing.T) {
 	r := newRig(t)
 	// Registered with the hub, never in a room — a connection that has upgraded
 	// but not sent workspace:join.
-	c := hub.NewClient("conn-loose", "user-loose", "loose", "", 64)
+	c := hub.NewClient("conn-loose", "user-loose", "loose", 64)
 	r.hub.Register(c)
 
 	if err := r.reg.Join(r.ctx, c); err != ErrNoWorkspace {

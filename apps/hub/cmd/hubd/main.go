@@ -33,6 +33,7 @@ import (
 	"vessel/apps/hub/internal/bus"
 	"vessel/apps/hub/internal/collab"
 	"vessel/apps/hub/internal/config"
+	"vessel/apps/hub/internal/engine"
 	"vessel/apps/hub/internal/fs"
 	"vessel/apps/hub/internal/health"
 	"vessel/apps/hub/internal/heartbeat"
@@ -104,7 +105,20 @@ required variable is missing — reporting all of them at once.
     HUB_INSTANCE_ID          default the hostname
     HUB_SEND_BUFFER          default 256 frames per connection
     HUB_ALLOWED_ORIGINS      comma-separated browser Origins; empty = same-origin
-    HUB_API_BASE_URL         default http://localhost:3000
+    HUB_API_BASE_URL         default http://localhost:3000 — the API. Heartbeats,
+                             workspace lifecycle and the assistant all live here
+    HUB_API_INTERNAL_URL     defaults to HUB_API_BASE_URL; override only when the
+                             /internal/* surface is behind a different address
+    INTERNAL_SHARED_SECRET   the hub's SERVICE credential, shared with the API.
+                             Without it, heartbeats, workspace:stop/resume/status
+                             and the assistant are all disabled and the service
+                             says so, loudly, at boot
+    HUB_ENGINE_TIMEOUT       default 5s — a workspace status read or heartbeat
+    HUB_ENGINE_WAKE_TIMEOUT  default 30s — a workspace stop or resume
+    HUB_RESUME_ON_JOIN       default true — wake a hibernated workspace when
+                             somebody opens it, and stream the transitions
+    HUB_RESUME_POLL_INTERVAL default 1s
+    HUB_RESUME_POLL_BOUND    default 30s — how long a resume is watched for
     HUB_HEARTBEAT_INTERVAL   default 30s
     HUB_SESSION_STALE_AFTER  default 10m
     JWT_ISSUER               default vessel
@@ -324,8 +338,36 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		Log:        log,
 	})
 
+	// THE INTERNAL API SEAM (T073). The client authenticates as a SERVICE with
+	// INTERNAL_SHARED_SECRET and names the connected user it is acting for; it
+	// never touches a container directly.
+	lifecycle := engine.New(engine.Options{
+		BaseURL:     cfg.APIInternalURL,
+		Secret:      cfg.InternalSecret,
+		Timeout:     cfg.EngineTimeout,
+		WakeTimeout: cfg.EngineWakeTimeout,
+		Log:         log,
+	})
+	if lifecycle.Configured() {
+		log.Info("internal API seam ready",
+			"url", cfg.APIInternalURL,
+			"auth_header", engine.HeaderInternalToken, "actor_header", engine.HeaderActingUser,
+			"status_timeout", cfg.EngineTimeout.String(),
+			"wake_timeout", cfg.EngineWakeTimeout.String(),
+			"resume_on_join", cfg.ResumeOnJoin)
+	} else {
+		// ONCE, AT WARN, AND SAYING WHAT IT COSTS — the same shape as the terminal
+		// fallback warning. Two features are off and the API's reaper will stop
+		// containers that people are typing in, which is not a thing to discover
+		// from an ABSENCE of log lines.
+		log.Warn("NO INTERNAL_SHARED_SECRET: workspace heartbeats and lifecycle "+
+			"commands (workspace:stop/resume/status) are DISABLED. "+
+			"The API's reaper will stop containers that are being worked in.",
+			"expected_from", "infra/compose/env/api.env", "url", cfg.APIInternalURL)
+	}
+
 	beats := heartbeat.New(heartbeat.Driver{
-		BaseURL:  cfg.APIBaseURL,
+		Engine:   lifecycle,
 		Hub:      h,
 		Sessions: store,
 		Instance: cfg.InstanceID,
@@ -346,6 +388,17 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		OriginPatterns: cfg.OriginPatterns(),
 		Heartbeat:      beats.Beat,
 		Voice:          calls,
+
+		ResumeOnJoin:       cfg.ResumeOnJoin,
+		ResumePollInterval: cfg.ResumePollInterval,
+		ResumePollBound:    cfg.ResumePollBound,
+	}
+	// NIL RATHER THAN AN UNUSABLE CLIENT when there is no secret. The dispatch
+	// answers `not_implemented` for a nil collaborator, which is the honest
+	// reply; a configured-but-credential-less client would answer every stop
+	// with an internal error and put a 401 in the API's log for each one.
+	if lifecycle.Configured() {
+		socket.Engine = lifecycle
 	}
 	if err := socket.Validate(); err != nil {
 		return err

@@ -844,12 +844,30 @@ export interface WorkspaceStatusPayload {
   state: WorkspaceState;
   previewUrl: string | null;
   updatedAt: number;
+  /**
+   * Who caused it, when somebody did. The same frame is produced by a person
+   * pressing stop, by the resume the hub starts when somebody opens a
+   * hibernated workspace, and by the poll that watches a container settle;
+   * without this a client cannot say "Alex hibernated this workspace" and
+   * cannot tell whether the spinner it should show is its own. Absent means
+   * nobody asked — the hub observed the change.
+   */
+  actedBy?: ActorRef;
 }
 
 export interface WorkspaceErrorPayload {
   workspaceId: string;
   code: string;
   message: string;
+  /**
+   * The client event that caused it, and whether sending it again could ever
+   * work — the two fields §2 adds to the generic `error` and this one was
+   * missing. A client with a stop and a resume in flight cannot otherwise tell
+   * which refused, or tell "you are not a member" from "the workspace service
+   * did not answer".
+   */
+  event?: string;
+  retryable?: boolean;
 }
 
 /**

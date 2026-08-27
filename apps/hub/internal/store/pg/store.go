@@ -15,6 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"vessel/apps/hub/internal/hub"
 )
 
 // Store is the Postgres half of the hub's datastore.
@@ -161,50 +163,34 @@ func (s *Store) Username(ctx context.Context, userID string) (string, error) {
 	return u.Username(), nil
 }
 
-// WorkspaceState maps `project_containers.status` onto the contract's
-// `WorkspaceState` union, which is what `workspace:joined.state` carries.
+// WorkspaceState reads `project_containers.status` and maps it onto the
+// contract's `WorkspaceState` union, which is what `workspace:joined.state`
+// carries.
 //
-// The mapping is not one-to-one and the two collapses are deliberate:
-//
-//   - `provisioning` and `resuming` are both `starting`. The distinction is
-//     "was there a container before", which is history, not state; the client's
-//     question is "can I use it yet".
-//   - `stopped` is `hibernated`, not `stopped`. A stopped container in this
-//     system is resumable with its filesystem intact, which is exactly what the
-//     contract's `hibernated` means; `stopped` there is a real teardown. Getting
-//     this backwards is what let codex's UI offer "resume" on a workspace that
-//     no longer existed.
+// THE MAPPING ITSELF LIVES IN internal/hub (StateForContainerStatus) and is
+// deliberately not repeated here. T073 added a second reader of the same
+// statuses — the API's internal lifecycle routes return
+// `project_containers.status` verbatim — and two translations of one union is
+// how a join and a `workspace:status` frame end up disagreeing about whether a
+// workspace is resumable.
 //
 // No row at all is `unassigned`: the workspace is real but has never had a
 // container. That is a normal state, not an error.
 func (s *Store) WorkspaceState(ctx context.Context, workspaceID string) (string, error) {
 	if !looksLikeUUID(workspaceID) {
-		return "unassigned", nil
+		return hub.StateUnassigned, nil
 	}
 	var status string
 	err := s.pool.QueryRow(ctx,
 		`SELECT status FROM project_containers WHERE project_id = $1`, workspaceID,
 	).Scan(&status)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "unassigned", nil
+		return hub.StateUnassigned, nil
 	}
 	if err != nil {
-		return "unassigned", err
+		return hub.StateUnassigned, err
 	}
-	switch status {
-	case "running":
-		return "running", nil
-	case "provisioning", "resuming":
-		return "starting", nil
-	case "stopped":
-		return "hibernated", nil
-	case "failed":
-		return "error", nil
-	case "destroyed":
-		return "stopped", nil
-	default:
-		return "unassigned", nil
-	}
+	return hub.StateForContainerStatus(status), nil
 }
 
 // looksLikeUUID is a shape check, not a validity check.

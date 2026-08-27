@@ -7,36 +7,34 @@
 // preview being watched and a poor one for a workspace being WORKED IN: an
 // editor tab with no preview open generates none of it, so a user typing in the
 // IDE for twenty minutes looked exactly like an abandoned tab, and the container
-// was stopped underneath them. `POST /workspaces/:id/heartbeat` (T047) exists to
-// carry the other signal, and this is what sends it.
+// was stopped underneath them. The heartbeat carries the other signal, and this
+// is what sends it.
 //
-// > [!warning] IT BEATS WITH A CONNECTED USER'S BEARER TOKEN.
-// > The endpoint is membership-checked per user — deliberately, because a
-// > heartbeat holds a container awake and an unchecked one is a
-// > resource-exhaustion primitive against somebody else's account. The hub has
-// > no service credential of its own yet, so it reuses the credential of a user
-// > who is *already in the room* and therefore already passed the same check to
-// > get there. It grants the hub nothing it did not already have.
-// >
-// > This is a stopgap, and its two costs are real: a beat stops working the
-// > moment that user's token expires mid-session (the socket survives on the
-// > handshake's verification, the HTTP call does not), and the API's audit log
-// > attributes hub traffic to a user. A service-to-service credential —
-// > INTERNAL_SHARED_SECRET already exists for exactly this class of hop — is the
-// > fix, and it is a separate task because it needs a change on the API side to
-// > accept one on this route.
+// THE CREDENTIAL IS NO LONGER BORROWED. T067 shipped this beating the PUBLIC
+// `POST /workspaces/:id/heartbeat` with the bearer token of a user in the room,
+// because the hub had no service credential — a stopgap with two real costs: the
+// beat died the moment that user's access token expired mid-session (the socket
+// survives on the handshake's verification, an HTTP call does not), and the
+// API's audit log attributed hub traffic to a person who had not made a request.
+// T073a added `/internal/workspaces/:id/heartbeat` and this driver now goes
+// there: the hub authenticates as a SERVICE with `x-internal-token` and names
+// its actor separately in `x-acting-user-id`.
+//
+// THE ACTOR IS STILL A CONNECTED USER, and that is not a leftover. The route
+// membership-checks whoever is named, deliberately — a heartbeat holds a
+// container awake, and an unchecked one is a resource-exhaustion primitive
+// against somebody else's account. So the hub names somebody who passed the
+// same check to enter the room. What changed is that their expiring bearer
+// token is no longer the thing carrying the request.
 package heartbeat
 
 import (
 	"context"
-	"fmt"
-	"io"
+	"errors"
 	"log/slog"
-	"net/http"
-	"net/url"
-	"strings"
 	"time"
 
+	"vessel/apps/hub/internal/engine"
 	"vessel/apps/hub/internal/hub"
 )
 
@@ -47,14 +45,19 @@ type SessionToucher interface {
 	TouchSessions(ctx context.Context, instance string) error
 }
 
+// Beater is internal/engine's Heartbeat, as an interface — so this driver's
+// rules (one beat per room, failures swallowed) can be exercised without an API.
+type Beater interface {
+	Heartbeat(ctx context.Context, workspaceID, actingUserID string) error
+}
+
 // Driver ticks the heartbeat for every occupied room.
 type Driver struct {
-	BaseURL  string
+	Engine   Beater
 	Hub      *hub.Hub
 	Sessions SessionToucher
 	Instance string
 	Interval time.Duration
-	Client   *http.Client
 	Log      *slog.Logger
 }
 
@@ -73,13 +76,9 @@ func New(d Driver) *Driver {
 	if d.Interval <= 0 {
 		d.Interval = DefaultInterval
 	}
-	if d.Client == nil {
-		d.Client = &http.Client{Timeout: 10 * time.Second}
-	}
 	if d.Log == nil {
 		d.Log = slog.New(slog.DiscardHandler)
 	}
-	d.BaseURL = strings.TrimRight(d.BaseURL, "/")
 	return &d
 }
 
@@ -88,7 +87,7 @@ func (d *Driver) Run(ctx context.Context) {
 	t := time.NewTicker(d.Interval)
 	defer t.Stop()
 	d.Log.Info("heartbeat driver started",
-		"interval", d.Interval.String(), "api_base_url", d.BaseURL)
+		"interval", d.Interval.String(), "credential", "internal shared secret")
 	for {
 		select {
 		case <-ctx.Done():
@@ -107,63 +106,48 @@ func (d *Driver) tick(ctx context.Context) {
 		}
 	}
 
-	occupied := d.Hub.Occupied()
-	for _, w := range occupied {
-		// Sequential, not fanned out. The number of rooms one hub holds is small,
-		// each call is a sub-millisecond local HTTP round trip, and a burst of
-		// concurrent requests every 30 s is a self-inflicted thundering herd
-		// against the service this hub depends on.
-		d.Beat(ctx, w.WorkspaceID, w.Token)
+	for _, w := range d.Hub.Occupied() {
+		// Sequential, not fanned out. The number of rooms one hub holds is
+		// small, each call is a sub-millisecond local HTTP round trip, and a
+		// burst of concurrent requests every 30 s is a self-inflicted
+		// thundering herd against the service this hub depends on.
+		d.Beat(ctx, w.WorkspaceID, w.UserID)
 	}
 }
 
-// Beat sends one heartbeat. Errors are logged and swallowed: this is a liveness
-// hint, and the cost of a missed one is a fraction of an idle window, while the
-// cost of propagating the failure would be tearing down a working socket
-// because a bookkeeping call did not land.
-func (d *Driver) Beat(ctx context.Context, workspaceID, token string) {
-	if token == "" || d.BaseURL == "" {
+// Beat sends one heartbeat on behalf of one member of the room.
+//
+// Errors are logged and swallowed: this is a liveness hint, and the cost of a
+// missed one is a fraction of an idle window, while the cost of propagating the
+// failure would be tearing down a working socket because a bookkeeping call did
+// not land.
+func (d *Driver) Beat(ctx context.Context, workspaceID, actingUserID string) {
+	if d.Engine == nil || actingUserID == "" {
 		return
 	}
-	endpoint := fmt.Sprintf("%s/workspaces/%s/heartbeat", d.BaseURL, url.PathEscape(workspaceID))
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
-	if err != nil {
-		d.Log.Warn("heartbeat request not built", "err", err, "workspace_id", workspaceID)
-		return
-	}
-	req.Header.Set("authorization", "Bearer "+token)
-	req.Header.Set("content-length", "0")
-
-	resp, err := d.Client.Do(req)
-	if err != nil {
-		d.Log.Warn("heartbeat failed", "err", err, "workspace_id", workspaceID)
-		return
-	}
-	defer func() {
-		// Drain before close or the connection cannot be reused, and a driver
-		// that opens a fresh TCP connection every 30 s per room is a slow leak of
-		// ephemeral ports.
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
-	}()
-
+	err := d.Engine.Heartbeat(ctx, workspaceID, actingUserID)
 	switch {
-	case resp.StatusCode == http.StatusNoContent:
-		d.Log.Debug("heartbeat ok", "workspace_id", workspaceID)
-	case resp.StatusCode == http.StatusNotFound:
-		// The endpoint answers 404 for "no access" as well as "no such
-		// workspace" — it never distinguishes the two, on purpose. Either way
-		// this token cannot keep this workspace awake, and that is worth a
-		// warning rather than a silent no-op, because it means the socket's join
-		// check and the API's access check disagreed.
-		d.Log.Warn("heartbeat rejected: not found or not permitted for this token",
-			"workspace_id", workspaceID, "status", resp.StatusCode)
-	case resp.StatusCode == http.StatusUnauthorized:
-		d.Log.Warn("heartbeat rejected: token no longer accepted (expired mid-session?)",
-			"workspace_id", workspaceID, "status", resp.StatusCode)
+	case err == nil:
+		d.Log.Debug("heartbeat ok", "workspace_id", workspaceID, "actor", actingUserID)
+	case errors.Is(err, engine.ErrNotFound):
+		// The route answers 404 for "no access" as well as "no such workspace"
+		// and never distinguishes the two, on purpose. Either way this actor
+		// cannot keep this workspace awake, and that is worth a warning rather
+		// than a silent no-op: it means the socket's join check and the API's
+		// access check disagreed.
+		d.Log.Warn("heartbeat rejected: not found or not permitted for this actor",
+			"workspace_id", workspaceID, "actor", actingUserID)
+	case errors.Is(err, engine.ErrNotConfigured):
+		// Every room, every tick, and there is nothing to say beyond what
+		// cmd/hubd already said once at boot. Debug, so a hub deliberately run
+		// without the secret is not a wall of warnings.
+		d.Log.Debug("heartbeat skipped: no internal credential", "workspace_id", workspaceID)
+	case errors.Is(err, engine.ErrUnauthorized):
+		// Already an ERROR line from internal/engine, carrying the operator
+		// instruction. Repeating it here would double every line of a
+		// misconfiguration that is already impossible to miss.
+		d.Log.Debug("heartbeat rejected: internal credential", "workspace_id", workspaceID)
 	default:
-		d.Log.Warn("heartbeat unexpected status",
-			"workspace_id", workspaceID, "status", resp.StatusCode)
+		d.Log.Warn("heartbeat failed", "err", err, "workspace_id", workspaceID)
 	}
 }

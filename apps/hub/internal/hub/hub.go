@@ -396,20 +396,24 @@ func (h *Hub) workspaceOf(connectionID string) (string, bool) {
 	return ws, ok
 }
 
-// OccupiedWorkspace is one room with at least one member, and one member's
-// bearer token — which is what the heartbeat driver needs and all it needs.
+// OccupiedWorkspace is one room with at least one member, and the id of one
+// member — which is what the heartbeat driver needs and all it needs.
+//
+// It used to carry that member's BEARER TOKEN as well, because the hub had no
+// service credential and beat the API's public heartbeat route with it. The hub
+// now authenticates as a service and names an actor, so what crosses this seam
+// is an identity rather than a credential.
 type OccupiedWorkspace struct {
 	WorkspaceID string
 	UserID      string
-	Token       string
 }
 
-// Occupied snapshots every non-empty room with ONE member's credential.
+// Occupied snapshots every non-empty room with ONE member to attribute it to.
 //
-// Which member is deliberately unspecified: the endpoint is ownership-checked
-// per user and every member of the room passed that check to get in, so any of
-// them can keep the workspace awake. Picking the lowest connection id makes the
-// choice stable across ticks, which keeps the API's logs readable.
+// Which member is deliberately unspecified: the endpoint membership-checks the
+// actor and every member of the room passed that same check to get in, so any
+// of them can keep the workspace awake. Picking the lowest connection id makes
+// the choice stable across ticks, which keeps the API's logs readable.
 func (h *Hub) Occupied() []OccupiedWorkspace {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -418,9 +422,6 @@ func (h *Hub) Occupied() []OccupiedWorkspace {
 	for id, r := range h.rooms {
 		var pick *Client
 		for _, c := range r.clients {
-			if c.Token == "" {
-				continue
-			}
 			if pick == nil || c.ID < pick.ID {
 				pick = c
 			}
@@ -428,7 +429,7 @@ func (h *Hub) Occupied() []OccupiedWorkspace {
 		if pick == nil {
 			continue
 		}
-		out = append(out, OccupiedWorkspace{WorkspaceID: id, UserID: pick.UserID, Token: pick.Token})
+		out = append(out, OccupiedWorkspace{WorkspaceID: id, UserID: pick.UserID})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].WorkspaceID < out[j].WorkspaceID })
 	return out

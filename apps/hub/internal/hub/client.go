@@ -44,11 +44,13 @@ type Client struct {
 	UserID   string
 	Username string
 
-	// Token is the bearer the client authenticated with, kept for ONE purpose:
-	// the workspace heartbeat (internal/heartbeat) is ownership-checked per user
-	// and the hub has no service credential yet, so it beats with a connected
-	// user's token. See the note in that package.
-	Token string
+	// THERE IS NO TOKEN HERE ANY MORE. Until T073 this struct held the bearer
+	// the connection authenticated with, for exactly one purpose: the workspace
+	// heartbeat had no service credential and beat the API's public route with
+	// a user's token (T067, "the credential is a stopgap"). The hub now
+	// authenticates as a service and names the user it acts for separately
+	// (internal/engine), so holding a long-lived credential in memory per
+	// connection would be a liability with nothing left to buy.
 
 	JoinedAt time.Time
 
@@ -65,7 +67,7 @@ type Client struct {
 //
 // The bound is the whole point — see Hub.Broadcast for why an unbounded queue
 // and a blocking send are both worse.
-func NewClient(id, userID, username, token string, buffer int) *Client {
+func NewClient(id, userID, username string, buffer int) *Client {
 	if buffer < 1 {
 		buffer = 1
 	}
@@ -73,7 +75,6 @@ func NewClient(id, userID, username, token string, buffer int) *Client {
 		ID:       id,
 		UserID:   userID,
 		Username: username,
-		Token:    token,
 		JoinedAt: time.Now(),
 		send:     make(chan []byte, buffer),
 		done:     make(chan struct{}),

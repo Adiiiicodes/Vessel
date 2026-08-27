@@ -149,8 +149,8 @@ func TestJoinDeliversRosterIncludingTheJoiner(t *testing.T) {
 	ctx := context.Background()
 	h := hub.New(hub.Options{InstanceID: "test"})
 
-	alice := hub.NewClient("conn-a", "user-a", "alice", "tok-a", 16)
-	bob := hub.NewClient("conn-b", "user-b", "bob", "tok-b", 16)
+	alice := hub.NewClient("conn-a", "user-a", "alice", 16)
+	bob := hub.NewClient("conn-b", "user-b", "bob", 16)
 
 	first := h.Join(ctx, alice, "ws-1")
 	if len(first.Presence) != 1 || first.Presence[0].ConnectionID != "conn-a" {
@@ -191,9 +191,9 @@ func TestBroadcastReachesPeersAndSkipsTheSender(t *testing.T) {
 	ctx := context.Background()
 	h := hub.New(hub.Options{InstanceID: "test"})
 
-	a := hub.NewClient("a", "ua", "alice", "", 16)
-	b := hub.NewClient("b", "ub", "bob", "", 16)
-	c := hub.NewClient("c", "uc", "carol", "", 16)
+	a := hub.NewClient("a", "ua", "alice", 16)
+	b := hub.NewClient("b", "ub", "bob", 16)
+	c := hub.NewClient("c", "uc", "carol", 16)
 	for _, cl := range []*hub.Client{a, b, c} {
 		h.Join(ctx, cl, "ws-1")
 	}
@@ -227,8 +227,8 @@ func TestSlowConsumerIsEvictedAndTheRoomKeepsFlowing(t *testing.T) {
 	const buffer = 4
 	h := hub.New(hub.Options{InstanceID: "test", SendBuffer: buffer})
 
-	stuck := hub.NewClient("stuck", "u1", "stuck", "", h.SendBuffer())
-	healthy := hub.NewClient("healthy", "u2", "healthy", "", h.SendBuffer())
+	stuck := hub.NewClient("stuck", "u1", "stuck", h.SendBuffer())
+	healthy := hub.NewClient("healthy", "u2", "healthy", h.SendBuffer())
 	h.Join(ctx, stuck, "ws-1")
 	h.Join(ctx, healthy, "ws-1")
 
@@ -275,8 +275,8 @@ func TestLeaveAnnouncesAndEmptiesTheRoom(t *testing.T) {
 	sessions := &recordingSessions{}
 	h := hub.New(hub.Options{InstanceID: "test", Sessions: sessions})
 
-	a := hub.NewClient("a", "ua", "alice", "", 16)
-	b := hub.NewClient("b", "ub", "bob", "", 16)
+	a := hub.NewClient("a", "ua", "alice", 16)
+	b := hub.NewClient("b", "ub", "bob", 16)
 	h.Join(ctx, a, "ws-1")
 	h.Join(ctx, b, "ws-1")
 	drain(a)
@@ -324,8 +324,8 @@ func TestJoiningASecondWorkspaceLeavesTheFirst(t *testing.T) {
 	ctx := context.Background()
 	h := hub.New(hub.Options{InstanceID: "test"})
 
-	stayer := hub.NewClient("s", "us", "stayer", "", 16)
-	mover := hub.NewClient("m", "um", "mover", "", 16)
+	stayer := hub.NewClient("s", "us", "stayer", 16)
+	mover := hub.NewClient("m", "um", "mover", 16)
 	h.Join(ctx, stayer, "ws-1")
 	h.Join(ctx, mover, "ws-1")
 	drain(stayer)
@@ -356,7 +356,7 @@ func TestBusPublishesLocallyDeliveredFramesAndDropsItsOwnEcho(t *testing.T) {
 	b := newRecordingBus()
 	h := hub.New(hub.Options{InstanceID: "replica-1", Bus: b})
 
-	client := hub.NewClient("a", "ua", "alice", "", 16)
+	client := hub.NewClient("a", "ua", "alice", 16)
 	h.Join(ctx, client, "ws-1")
 	drain(client)
 
@@ -395,14 +395,14 @@ func TestBusPublishesLocallyDeliveredFramesAndDropsItsOwnEcho(t *testing.T) {
 	}
 }
 
-func TestOccupiedReportsOneCredentialPerRoom(t *testing.T) {
+func TestOccupiedReportsOneActorPerRoom(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	h := hub.New(hub.Options{InstanceID: "test"})
 
-	h.Join(ctx, hub.NewClient("b-conn", "ub", "bob", "tok-b", 8), "ws-1")
-	h.Join(ctx, hub.NewClient("a-conn", "ua", "alice", "tok-a", 8), "ws-1")
-	h.Join(ctx, hub.NewClient("z-conn", "uz", "zoe", "tok-z", 8), "ws-2")
+	h.Join(ctx, hub.NewClient("b-conn", "ub", "bob", 8), "ws-1")
+	h.Join(ctx, hub.NewClient("a-conn", "ua", "alice", 8), "ws-1")
+	h.Join(ctx, hub.NewClient("z-conn", "uz", "zoe", 8), "ws-2")
 
 	got := h.Occupied()
 	if len(got) != 2 {
@@ -410,23 +410,26 @@ func TestOccupiedReportsOneCredentialPerRoom(t *testing.T) {
 	}
 	// Stable pick (lowest connection id) so the API's logs do not show the
 	// heartbeat's attribution flapping between members every 30 seconds.
-	if got[0].WorkspaceID != "ws-1" || got[0].Token != "tok-a" {
+	if got[0].WorkspaceID != "ws-1" || got[0].UserID != "ua" {
 		t.Fatalf("ws-1 pick is not stable: %+v", got[0])
 	}
-	if got[1].WorkspaceID != "ws-2" || got[1].Token != "tok-z" {
+	if got[1].WorkspaceID != "ws-2" || got[1].UserID != "uz" {
 		t.Fatalf("ws-2 pick wrong: %+v", got[1])
 	}
 }
 
-// A client with no token (there is no such thing over the real transport, but
-// there is nothing stopping one here) must not make a room look beatable.
-func TestOccupiedSkipsRoomsWithNoCredential(t *testing.T) {
+// EVERY occupied room is beatable now. Before T073 a room whose members had no
+// bearer token was skipped, because the token WAS the credential; the hub
+// authenticates as a service now and only needs somebody to attribute the beat
+// to, and every member of a room has an id.
+func TestOccupiedReportsARoomWhoseMembersHaveNoCredential(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	h := hub.New(hub.Options{InstanceID: "test"})
-	h.Join(ctx, hub.NewClient("a", "ua", "alice", "", 8), "ws-1")
-	if got := h.Occupied(); len(got) != 0 {
-		t.Fatalf("want no beatable rooms, got %+v", got)
+	h.Join(ctx, hub.NewClient("a", "ua", "alice", 8), "ws-1")
+	got := h.Occupied()
+	if len(got) != 1 || got[0].UserID != "ua" {
+		t.Fatalf("want ws-1 attributed to ua, got %+v", got)
 	}
 }
 
@@ -434,8 +437,8 @@ func TestShutdownClosesEveryConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	h := hub.New(hub.Options{InstanceID: "test"})
-	a := hub.NewClient("a", "ua", "alice", "", 8)
-	b := hub.NewClient("b", "ub", "bob", "", 8)
+	a := hub.NewClient("a", "ua", "alice", 8)
+	b := hub.NewClient("b", "ub", "bob", 8)
 	h.Join(ctx, a, "ws-1")
 	h.Register(b) // connected but never joined — must still be closed
 
@@ -468,7 +471,7 @@ func TestConcurrentJoinBroadcastLeaveIsRaceFree(t *testing.T) {
 
 	// Readers that actually read, so they are not evicted.
 	for i := 0; i < workers; i++ {
-		c := hub.NewClient(fmt.Sprintf("c%02d", i), fmt.Sprintf("u%02d", i), "u", "t", h.SendBuffer())
+		c := hub.NewClient(fmt.Sprintf("c%02d", i), fmt.Sprintf("u%02d", i), "u", h.SendBuffer())
 		ws := fmt.Sprintf("ws-%d", i%3)
 		wg.Add(1)
 		go func() {

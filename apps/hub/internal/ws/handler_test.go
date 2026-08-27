@@ -78,7 +78,8 @@ type harness struct {
 	beat chan string
 }
 
-func newHarness(t *testing.T, dir fakeDir, valid map[string]string) *harness {
+func newHarness(t *testing.T, dir fakeDir, valid map[string]string,
+	tweak ...func(*Handler)) *harness {
 	t.Helper()
 	h := hub.New(hub.Options{InstanceID: "test", SendBuffer: 32})
 	beats := make(chan string, 8)
@@ -97,6 +98,12 @@ func newHarness(t *testing.T, dir fakeDir, valid map[string]string) *harness {
 			default:
 			}
 		},
+	}
+	// The collaborators a particular test needs. Variadic so every existing
+	// call site stays a two-liner and the tests that care about the engine or
+	// the assistant say so in one line rather than in a second harness.
+	for _, fn := range tweak {
+		fn(handler)
 	}
 	if err := handler.Validate(); err != nil {
 		t.Fatalf("handler is incomplete: %v", err)

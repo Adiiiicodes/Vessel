@@ -92,6 +92,42 @@ type PresenceLeft struct {
 	Reason       string `json:"reason"`
 }
 
+// WorkspaceStatus is the contract's `workspace:status`.
+//
+// `previewUrl` is REQUIRED and nullable, so it is a pointer with no omitempty:
+// a client reading `payload.previewUrl` must not have to distinguish an absent
+// key from a null one.
+//
+// `actedBy` is an OPTIONAL addition (socket-contract.md §6 — a minor change).
+// The same frame is produced by a person pressing stop, by a resume the hub
+// started on somebody's join, and by a poll watching a container settle; a
+// client that cannot tell those apart cannot say "Alex hibernated this
+// workspace" and cannot decide whether the spinner it is showing is its own.
+// Absent means nobody asked for it — the hub observed the change.
+type WorkspaceStatus struct {
+	WorkspaceID string    `json:"workspaceId"`
+	State       string    `json:"state"`
+	PreviewURL  *string   `json:"previewUrl"`
+	UpdatedAt   int64     `json:"updatedAt"`
+	ActedBy     *ActorRef `json:"actedBy,omitempty"`
+}
+
+// WorkspaceError is the contract's `workspace:error` — codex's
+// `container-error`, which carried a bare message.
+//
+// `event` and `retryable` are OPTIONAL additions, for the reason the contract
+// gives for putting them on the GENERIC error and then forgot here: a client
+// with a stop and a resume in flight cannot otherwise tell which one refused,
+// and cannot tell "you are not a member" (never retry) from "the workspace
+// service did not answer" (retry).
+type WorkspaceError struct {
+	WorkspaceID string `json:"workspaceId"`
+	Code        string `json:"code"`
+	Message     string `json:"message"`
+	Event       string `json:"event,omitempty"`
+	Retryable   bool   `json:"retryable"`
+}
+
 // ErrorPayload is the contract's `error`.
 //
 // `event` names the frame that caused it — codex's bare `error` string left a
@@ -123,6 +159,45 @@ const (
 	StateUnassigned  = "unassigned"
 	StateError       = "error"
 )
+
+// StateForContainerStatus maps `project_containers.status` onto the contract's
+// `WorkspaceState` union.
+//
+// THE ONE TRANSLATION, shared by the join payload's `state` (read from Postgres
+// by internal/store/pg) and by every `workspace:status` frame (read from the
+// API by internal/engine, which returns the column verbatim). Two copies would
+// eventually disagree, and the field they would disagree about is the one
+// below.
+//
+// The mapping is not one-to-one and the two collapses are deliberate:
+//
+//   - `provisioning` and `resuming` are both `starting`. The distinction is
+//     "was there a container before", which is history, not state; the client's
+//     question is "can I use it yet".
+//   - `stopped` is `hibernated`, NOT `stopped`. A stopped container in this
+//     system is resumable with its filesystem intact, which is exactly what the
+//     contract's `hibernated` means; `stopped` there is a real teardown. Getting
+//     this backwards is what let codex's UI offer "resume" on a workspace that
+//     no longer existed.
+//
+// An unknown or empty status is `unassigned`: the workspace is real but has no
+// container row. A normal state, not an error.
+func StateForContainerStatus(status string) string {
+	switch status {
+	case "running":
+		return StateRunning
+	case "provisioning", "resuming":
+		return StateStarting
+	case "stopped":
+		return StateHibernated
+	case "failed":
+		return StateError
+	case "destroyed":
+		return StateStopped
+	default:
+		return StateUnassigned
+	}
+}
 
 // Error codes the hub emits. Short, stable, and branched on by clients — which
 // is why they are constants here rather than string literals at each call site.

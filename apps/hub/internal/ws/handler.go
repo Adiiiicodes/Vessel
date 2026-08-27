@@ -99,7 +99,12 @@ type Handler struct {
 	// The periodic ticks come from internal/heartbeat; this is the "do not wait
 	// up to 30 seconds before the first one" edge, which matters because a
 	// workspace can be within seconds of the reaper when somebody opens it.
-	Heartbeat func(ctx context.Context, workspaceID, token string)
+	//
+	// The third argument is the ACTING USER, not a credential. It was the
+	// connection's bearer token until T073 cut the heartbeat over to the API's
+	// internal route, which authenticates the hub as a service and
+	// membership-checks the user it names.
+	Heartbeat func(ctx context.Context, workspaceID, actingUserID string)
 
 	// Voice serves the WebRTC signalling events. See voice.go: the interface is
 	// declared there so this file needs no import for it, and a nil Voice
@@ -134,6 +139,24 @@ type Handler struct {
 	// See terminal.go. Nil answers the four terminal events with
 	// `not_implemented`.
 	Terminals TerminalService
+
+	// Engine issues workspace lifecycle commands THROUGH THE API (T073). See
+	// lifecycle.go. Nil — which is what a hub with no INTERNAL_SHARED_SECRET
+	// gets — answers workspace:stop/resume/status with `not_implemented` and
+	// never resumes on join.
+	Engine Engine
+
+	// ResumeOnJoin wakes a hibernated workspace when somebody opens it, and the
+	// two Poll fields bound the transition watch that follows. See
+	// maybeResumeOnJoin.
+	ResumeOnJoin       bool
+	ResumePollInterval time.Duration
+	ResumePollBound    time.Duration
+
+	// resumes dedupes concurrent resumes of one workspace across every
+	// connection on this replica — three people opening a hibernated workspace
+	// in the same second is the normal case, not the edge one.
+	resumes resumeTracker
 
 	ReadLimit int64
 }
@@ -212,7 +235,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := hub.NewClient(connectionID, claims.UserID, username, token, h.Hub.SendBuffer())
+	client := hub.NewClient(connectionID, claims.UserID, username, h.Hub.SendBuffer())
 	h.Hub.Register(client)
 
 	log := h.log().With(
@@ -396,6 +419,9 @@ func (h *Handler) route(ctx context.Context, c *hub.Client, env contract.Envelop
 	case contract.ClientTerminalCreate, contract.ClientTerminalInput,
 		contract.ClientTerminalResize, contract.ClientTerminalKill:
 		h.handleTerminal(ctx, c, env, log)
+	case contract.ClientWorkspaceStop, contract.ClientWorkspaceResume,
+		contract.ClientWorkspaceStatus:
+		h.handleLifecycle(ctx, c, env, log)
 	default:
 		// Every remaining client event needs something this milestone does not
 		// have: a filesystem, a pty, a container. Answering `not_implemented`
@@ -473,9 +499,15 @@ func (h *Handler) handleJoin(ctx context.Context, c *hub.Client, env contract.En
 		beatCtx, beatCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		go func() {
 			defer beatCancel()
-			h.Heartbeat(beatCtx, p.WorkspaceID, c.Token)
+			h.Heartbeat(beatCtx, p.WorkspaceID, c.UserID)
 		}()
 	}
+
+	// AFTER the join frame, never before it. `workspace:joined` carries the
+	// state the client renders its first screen from, and a `workspace:status`
+	// that overtook it would be a transition out of a state the client had not
+	// been told it was in.
+	h.maybeResumeOnJoin(ctx, c, p.WorkspaceID, state, log)
 }
 
 func (h *Handler) handleLeave(ctx context.Context, c *hub.Client, env contract.Envelope) {

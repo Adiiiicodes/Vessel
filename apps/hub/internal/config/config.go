@@ -67,11 +67,50 @@ type Config struct {
 	// same-origin only, which is coder/websocket's default.
 	AllowedOrigins string `env:"HUB_ALLOWED_ORIGINS"`
 
-	// --- Workspace heartbeats ---
-	// Where POST /workspaces/:id/heartbeat lives. The hub calls it with a
-	// CONNECTED USER'S bearer token; it has no service credential of its own yet.
+	// --- The API, and the credential the hub calls it with (T073/T075) ---
+	// APIBaseURL is the API's origin, and everything the hub asks the API for
+	// lives under it: the workspace heartbeat, the lifecycle commands and the
+	// assistant. ONE variable rather than three, because they are one service,
+	// and a second URL to keep in step drifts on the day somebody moves the API
+	// and updates two of them.
 	APIBaseURL        string        `env:"HUB_API_BASE_URL" default:"http://localhost:3000"`
 	HeartbeatInterval time.Duration `env:"HUB_HEARTBEAT_INTERVAL" default:"30s"`
+
+	// APIInternalURL overrides APIBaseURL for the `/internal/*` surface alone and
+	// DEFAULTS TO IT (see the tail of Load). It exists for a deployment that puts
+	// the internal routes behind a different address — an Envoy sidecar
+	// terminating mTLS, say — and is empty everywhere else.
+	APIInternalURL string `env:"HUB_API_INTERNAL_URL"`
+
+	// InternalSecret is the hub's SERVICE credential: the same
+	// INTERNAL_SHARED_SECRET the API loads, out of the same
+	// infra/compose/env/api.env. It is what replaced T067's borrowed user token.
+	//
+	// NOT REQUIRED, deliberately. A hub without it still serves collaboration,
+	// files, terminals and voice — everything except heartbeats, lifecycle
+	// commands and the assistant — and refusing to boot would take those down too
+	// over a variable three features need. cmd/hubd names what is disabled, once,
+	// at WARN, and those three answer `not_implemented` rather than producing a
+	// 401 per keystroke.
+	InternalSecret string `env:"INTERNAL_SHARED_SECRET"`
+
+	// EngineTimeout bounds a status read and a heartbeat; EngineWakeTimeout
+	// bounds a stop and a resume. Two values because the operations differ by an
+	// order of magnitude: a status read is a SELECT and a Redis GET (0.012 s
+	// measured through the edge), a resume boots a container (3.07 s).
+	EngineTimeout     time.Duration `env:"HUB_ENGINE_TIMEOUT" default:"5s"`
+	EngineWakeTimeout time.Duration `env:"HUB_ENGINE_WAKE_TIMEOUT" default:"30s"`
+
+	// ResumeOnJoin wakes a HIBERNATED workspace when somebody opens it. On by
+	// default: the alternative is an editor over a container that is not running,
+	// where every file read and every terminal fails until the user finds a
+	// button. Off is for a deployment that wants waking to be an explicit act.
+	ResumeOnJoin bool `env:"HUB_RESUME_ON_JOIN" default:"true"`
+	// How often, and for how long, the hub polls a workspace that has not settled
+	// after a resume. The API's resume returns with the container already up, so
+	// this is a BACKSTOP and normally never ticks.
+	ResumePollInterval time.Duration `env:"HUB_RESUME_POLL_INTERVAL" default:"1s"`
+	ResumePollBound    time.Duration `env:"HUB_RESUME_POLL_BOUND" default:"30s"`
 
 	// --- Sessions ---
 	// Rows in workspace_sessions older than this, from ANY instance, are swept
@@ -229,6 +268,14 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 	// parse at all — and `no PEM block found` reads like a bad key rather than a
 	// bad transcription of a good one. A key with real newlines passes through.
 	cfg.JWTPublicKey = strings.ReplaceAll(cfg.JWTPublicKey, `\n`, "\n")
+
+	// ONE ORIGIN BY DEFAULT. The internal lifecycle and assistant routes are
+	// mounted on the SAME API this hub already heartbeats against, so the
+	// compose file deliberately sets no second variable — see the comment on the
+	// `hub` service. Overriding it is possible and is nobody's default.
+	if cfg.APIInternalURL == "" {
+		cfg.APIInternalURL = cfg.APIBaseURL
+	}
 
 	if cfg.InstanceID == "" {
 		host, err := os.Hostname()
