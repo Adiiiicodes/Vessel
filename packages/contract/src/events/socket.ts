@@ -180,6 +180,22 @@ export interface IceCandidate {
 }
 
 /**
+ * One ICE server, in the shape `new RTCPeerConnection({ iceServers })` takes.
+ *
+ * SERVED BY THE HUB, not hardcoded in the client, and that is the whole point.
+ * STUN alone cannot connect two peers behind symmetric NAT — most corporate
+ * networks, much of mobile carrier NAT — and the fix is a TURN relay, whose
+ * credentials cannot live in a frontend bundle. The source hardcoded three
+ * public STUN servers in the browser and had no answer for the case where they
+ * are not enough.
+ */
+export interface IceServer {
+  urls: string[];
+  username?: string;
+  credential?: string;
+}
+
+/**
  * Workspace lifecycle. `hibernated` is codex's `paused` (container kept, stopped)
  * and `stopped` is a real teardown; they were the same event with a different
  * string in the source, which is why the UI could not tell a resumable
@@ -783,10 +799,19 @@ export interface VoiceMuteBroadcastPayload {
   isMuted: boolean;
 }
 
-/** Replaces the source's `voice-get-participants` ack callback. */
+/**
+ * Replaces the source's `voice-get-participants` ack callback.
+ *
+ * `iceServers` is OPTIONAL — a minor change under §6 of socket-contract.md, and
+ * one a client that ignores it is unaffected by (§1 rule 3). It rides on this
+ * event rather than one of its own because this is already the frame a client
+ * waits for before it constructs an RTCPeerConnection, so the configuration
+ * arrives exactly when it is needed and a roster re-request refreshes it.
+ */
 export interface VoiceParticipantsPayload {
   workspaceId: string;
   participants: VoiceParticipant[];
+  iceServers?: IceServer[];
 }
 
 export interface WorkspaceStatusPayload {

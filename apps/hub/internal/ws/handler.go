@@ -101,6 +101,11 @@ type Handler struct {
 	// workspace can be within seconds of the reaper when somebody opens it.
 	Heartbeat func(ctx context.Context, workspaceID, token string)
 
+	// Voice serves the WebRTC signalling events. See voice.go: the interface is
+	// declared there so this file needs no import for it, and a nil Voice
+	// answers `not_implemented` rather than dropping the frame.
+	Voice VoiceRelay
+
 	ReadLimit int64
 }
 
@@ -203,6 +208,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cleanupCancel()
+		// Voice first: a peer still in the call has to be told this one is
+		// gone, and the workspace room's presence:left does not say that.
+		h.voiceLeave(cleanupCtx, client)
 		h.Hub.Unregister(cleanupCtx, client, hub.ReasonDisconnected)
 		log.Info("disconnected")
 	}()
@@ -326,6 +334,10 @@ func (h *Handler) route(ctx context.Context, c *hub.Client, env contract.Envelop
 		h.handlePresenceList(ctx, c, env)
 	case contract.ClientCursorUpdate, contract.ClientSelectionUpdate, contract.ClientTypingUpdate:
 		h.handleCollab(ctx, c, env)
+	case contract.ClientVoiceJoin, contract.ClientVoiceLeave,
+		contract.ClientVoiceOffer, contract.ClientVoiceAnswer, contract.ClientVoiceIce,
+		contract.ClientVoiceMute, contract.ClientVoiceParticipants:
+		h.handleVoice(ctx, c, env, log)
 	default:
 		// Every remaining client event needs something this milestone does not
 		// have: a filesystem, a pty, a container. Answering `not_implemented`

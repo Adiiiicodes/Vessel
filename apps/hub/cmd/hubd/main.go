@@ -36,6 +36,7 @@ import (
 	"vessel/apps/hub/internal/heartbeat"
 	"vessel/apps/hub/internal/hub"
 	"vessel/apps/hub/internal/store/pg"
+	"vessel/apps/hub/internal/voice"
 	"vessel/apps/hub/internal/ws"
 )
 
@@ -104,6 +105,10 @@ required variable is missing — reporting all of them at once.
     HUB_SESSION_STALE_AFTER  default 10m
     JWT_ISSUER               default vessel
     JWT_ACCESS_EXPIRY        default 1h — accepts 7d as well as 168h
+    TURN_URL                 TURN relay for voice; unset means public STUN only,
+                             which cannot connect two peers behind symmetric NAT
+    TURN_USERNAME            TURN long-term credential username
+    TURN_CREDENTIAL          TURN long-term credential
     NODE_ENV                 default development
     LOG_LEVEL                default info
 `)
@@ -195,6 +200,17 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		Log:        log,
 	})
 
+	// Voice signalling is built FROM the hub it runs over, not beside it: the
+	// voice room is subordinate to the workspace room, so internal/voice reads
+	// membership from the same Hub the transport joins rather than keeping a
+	// second idea of who is where.
+	calls := voice.New(voice.Options{
+		Workspaces: h,
+		Sender:     h,
+		ICE:        voice.Servers(cfg.TURNURL, cfg.TURNUsername, cfg.TURNCredential, log),
+		Log:        log,
+	})
+
 	beats := heartbeat.New(heartbeat.Driver{
 		BaseURL:  cfg.APIBaseURL,
 		Hub:      h,
@@ -211,6 +227,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		Log:            log,
 		OriginPatterns: cfg.OriginPatterns(),
 		Heartbeat:      beats.Beat,
+		Voice:          calls,
 	}
 	if err := socket.Validate(); err != nil {
 		return err

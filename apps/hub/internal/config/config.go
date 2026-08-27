@@ -83,6 +83,16 @@ type Config struct {
 	// replicas share one.
 	InstanceID string `env:"HUB_INSTANCE_ID"`
 
+	// --- Voice / WebRTC ---
+	// The ICE relay handed to clients on `voice:join`. ALL THREE ARE OPTIONAL and
+	// absent by default, which leaves the hub serving public STUN only — exactly
+	// what the source did, and exactly what fails between two peers behind
+	// symmetric NAT. A deployment that wants calls to work from a corporate
+	// network or a mobile carrier sets all three. See internal/voice/ice.go.
+	TURNURL        string `env:"TURN_URL"`
+	TURNUsername   string `env:"TURN_USERNAME"`
+	TURNCredential string `env:"TURN_CREDENTIAL"`
+
 	// --- Logging ---
 	LogLevel string `env:"LOG_LEVEL" default:"info"`
 }
