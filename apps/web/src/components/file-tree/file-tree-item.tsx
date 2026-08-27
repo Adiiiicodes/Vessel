@@ -158,7 +158,7 @@ const FileTreeItem = memo(function FileTreeItem({
       {isFolder && isExpanded && node.children && (
         <div role="group">
           {sortNodes(node.children).map((child) => {
-            const childLock = activeLocks.find((l) => l.path === child.path);
+            const childLock = activeLocks[child.path];
             const childIsLocked =
               childLock !== undefined && childLock.lockedBy.userId !== currentUserId;
             const childLockedByUsername = childLock

@@ -7,7 +7,7 @@
  * - Socket integration for real-time collaboration
  */
 
-import type { Dispatch, RefObject, SetStateAction } from 'react';
+import type { RefObject } from 'react';
 
 import type { Monaco } from '@monaco-editor/react';
 import type * as monaco from 'monaco-editor';
@@ -18,7 +18,7 @@ import { toast } from 'sonner';
 import { ClientEvents } from '@vessel/contract';
 
 import { EDITOR_SETTINGS_KEY } from '@/lib/constants';
-import type { StatusBarCursorPosition } from '@/components/status-bar';
+import type { CursorPosition } from '@/stores/workspace';
 
 /**
  * Handle the Monaco editor before mounting.
@@ -48,7 +48,7 @@ export const handleOnMount = (
   editor: monaco.editor.IStandaloneCodeEditor,
   monaco: Monaco,
   disposablesRef: RefObject<monaco.IDisposable[]>,
-  setCursorPosition: Dispatch<SetStateAction<StatusBarCursorPosition>>,
+  setCursorPosition: (position: CursorPosition) => void,
   defaultCode?: string,
   socket?: Socket | null,
   currentFileRef?: RefObject<string | null>,

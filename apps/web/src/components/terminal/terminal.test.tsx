@@ -9,7 +9,7 @@
  * screen.
  */
 import { render, screen, act, cleanup } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import { ServerEvents, type CommandResultPayload } from '@vessel/contract';
 
@@ -34,7 +34,7 @@ function result(over: Partial<CommandResultPayload> = {}): CommandResultPayload 
 describe('Terminal command:result', () => {
   it('renders the exit code the contract sent', () => {
     const fake = createFakeSocket();
-    render(<Terminal results={[]} setResults={vi.fn()} socket={fake.socket} />);
+    render(<Terminal results={[]} socket={fake.socket} />);
 
     act(() => {
       fake.dispatch(ServerEvents.CommandResult, result({ exitCode: 127 }));
@@ -45,7 +45,7 @@ describe('Terminal command:result', () => {
 
   it('shows nothing for a command that succeeded', () => {
     const fake = createFakeSocket();
-    render(<Terminal results={[]} setResults={vi.fn()} socket={fake.socket} />);
+    render(<Terminal results={[]} socket={fake.socket} />);
 
     act(() => {
       fake.dispatch(ServerEvents.CommandResult, result({ exitCode: 0 }));
@@ -56,7 +56,7 @@ describe('Terminal command:result', () => {
 
   it('opens the Error Detective on a failure — the thing `data.code` silently disabled', () => {
     const fake = createFakeSocket();
-    render(<Terminal results={[]} setResults={vi.fn()} socket={fake.socket} />);
+    render(<Terminal results={[]} socket={fake.socket} />);
 
     expect(screen.queryByText(/AI Error Detective/)).toBeNull();
 
@@ -75,7 +75,7 @@ describe('Terminal command:result', () => {
   it('attaches its listeners once and detaches them all on unmount', () => {
     const fake = createFakeSocket();
     const view = render(
-      <Terminal results={[]} setResults={vi.fn()} socket={fake.socket} />,
+      <Terminal results={[]} socket={fake.socket} />,
     );
 
     expect(fake.handlerCount(ServerEvents.CommandResult)).toBe(1);

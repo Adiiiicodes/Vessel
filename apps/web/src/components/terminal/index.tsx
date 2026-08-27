@@ -12,8 +12,6 @@
  */
 
 import {
-  Dispatch,
-  SetStateAction,
   useCallback,
   useEffect,
   useId,
@@ -30,7 +28,7 @@ import {
   ServerEvents,
   type CommandResultPayload,
 } from '@vessel/contract';
-import { ExecutionResultType, type ExecutionResult } from '@/types/terminal';
+import type { ExecutionResult } from '@/types/terminal';
 
 import { AIErrorDetective, type TerminalError } from '@/components/ai/AIErrorDetective';
 import { Button } from '@/components/ui/button';
@@ -46,8 +44,24 @@ import { WelcomeMsg } from './components/welcome-msg';
 import { handleDownloadLogs } from './utils';
 
 interface TerminalProps {
+  /**
+   * The output to render. It is OWNED by the workspace store now, not by this
+   * component's parent: `terminal:output` frames land in
+   * `terminals[id].lines` and `TerminalPanel` maps them to this shape. The
+   * component no longer holds the buffer it displays, which is what stopped
+   * every chunk from re-rendering the whole page.
+   */
   results: ExecutionResult[];
-  setResults: Dispatch<SetStateAction<ExecutionResult[]>>;
+  /** Append a locally-produced line — the echoed prompt when a command runs. */
+  onEcho?: (line: string) => void;
+  /** Empty the buffer. The pty, if there is one, is untouched. */
+  onClear?: () => void;
+  /**
+   * The pty this panel drives. Chosen by the CLIENT per the contract, so the
+   * panel and the store agree on where output belongs; a generated id is the
+   * fallback for a Terminal rendered outside the workbench.
+   */
+  terminalId?: string;
   socket?: Socket | null;
   /** Currently open file path (passed from project page) */
   currentFile?: string | null;
@@ -65,7 +79,9 @@ interface TerminalProps {
 
 const Terminal = ({
   results,
-  setResults,
+  onEcho,
+  onClear,
+  terminalId: terminalIdProp,
   socket,
   currentFile = null,
   fileContent = '',
@@ -79,9 +95,11 @@ const Terminal = ({
   const lastCommandRef = useRef('');
   // The terminal id is chosen by the CLIENT now, so a second terminal tab is
   // structurally possible: v1 kept one implicit pty per socket keyed by
-  // `socket.id`, and a new command killed the previous one. One id per mounted
-  // panel is enough for the single-panel UI this component still is.
-  const terminalId = useId();
+  // `socket.id`, and a new command killed the previous one. The workbench
+  // passes the id it filed this terminal's output under; a generated one keeps
+  // the component usable on its own.
+  const fallbackTerminalId = useId();
+  const terminalId = terminalIdProp ?? fallbackTerminalId;
 
   const [command, setCommand] = useState('');
   const [commandHistory, setCommandHistory] = useState<string[]>([]);
@@ -197,22 +215,9 @@ const Terminal = ({
     setIsRunning(true);
 
     // Show the command with the VS Code-style prompt in output
-    setResults((prev) => [
-      ...prev,
-      {
-        language: 'shell',
-        version: '1.0.0',
-        run: {
-          stdout: `\x1b[1;32mcodex@container\x1b[0m:\x1b[1;34m${formatCwd(cwd)}\x1b[0m$ ${command}`,
-          stderr: '',
-          code: 0,
-          signal: null,
-          output: '',
-        },
-        timestamp: new Date(),
-        type: ExecutionResultType.INFO,
-      },
-    ]);
+    onEcho?.(
+      `\x1b[1;32mcodex@container\x1b[0m:\x1b[1;34m${formatCwd(cwd)}\x1b[0m$ ${command}\n`,
+    );
 
     lastCommandRef.current = command.trim();
     setLastExitCode(null); // the previous command's status is no longer current
@@ -330,7 +335,7 @@ const Terminal = ({
                 <Button
                   variant="ghost"
                   size="icon"
-                  onClick={() => setResults([])}
+                  onClick={() => onClear?.()}
                   className="size-6 rounded-md text-[#7d8590] hover:bg-white/[0.06] hover:text-[#e6edf3]"
                   aria-label="Clear terminal"
                 >

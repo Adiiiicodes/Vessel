@@ -7,12 +7,13 @@
  * - Dialog/sheet management
  */
 
-import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
+import { useEffect, useRef } from 'react';
 
 import { Monaco } from '@monaco-editor/react';
 import type * as monaco from 'monaco-editor';
 
 import { REPO_URL } from '@/lib/constants';
+import { useWorkbenchUi } from '@/stores/workbench-ui';
 import { useMediaQuery } from '@/hooks/use-media-query';
 import { AboutDialog, type AboutDialogRef } from '@/components/about-dialog';
 import { LeaveDialog, type LeaveDialogRef } from '@/components/leave-dialog';
@@ -34,25 +35,22 @@ interface ToolbarProps {
   monaco: Monaco | null;
   editor: monaco.editor.IStandaloneCodeEditor | null;
   onOpenLocal?: () => void;
-  setShowNotepad: Dispatch<SetStateAction<boolean>>;
-  setShowTerminal: Dispatch<SetStateAction<boolean>>;
-  setShowAIDoc: Dispatch<SetStateAction<boolean>>;
-  showNotepad: boolean;
-  showTerminal: boolean;
-  showAIDoc: boolean;
 }
 
-const Toolbar = ({
-  monaco,
-  editor,
-  onOpenLocal,
-  setShowNotepad,
-  setShowTerminal,
-  setShowAIDoc,
-  showNotepad,
-  showTerminal,
-  showAIDoc,
-}: ToolbarProps) => {
+/**
+ * Panel visibility is read from the UI store rather than taken as six props.
+ * The three `Dispatch<SetStateAction<boolean>>` setters it used to receive were
+ * stable, but the three booleans beside them were not: they lived on the
+ * project page, so the whole menu tree re-rendered whenever anything on that
+ * page changed — which was every socket frame.
+ */
+const Toolbar = ({ monaco, editor, onOpenLocal }: ToolbarProps) => {
+  const showNotepad = useWorkbenchUi((s) => s.showNotepad);
+  const showTerminal = useWorkbenchUi((s) => s.showTerminal);
+  const showAIDoc = useWorkbenchUi((s) => s.showAIDoc);
+  const toggleNotepad = useWorkbenchUi((s) => s.toggleNotepad);
+  const toggleTerminal = useWorkbenchUi((s) => s.toggleTerminal);
+  const toggleAIDoc = useWorkbenchUi((s) => s.toggleAIDoc);
   const isDesktop = useMediaQuery('(min-width: 768px)');
 
   const openPromptDialogRef1 = useRef<OpenPromptDialogRef>(null);
@@ -251,9 +249,9 @@ const Toolbar = ({
       editor.focus();
       editor.trigger('keyboard', 'editor.fold', null);
     },
-    toggleNotepadPanel: () => setShowNotepad((show) => !show),
-    toggleTerminalPanel: () => setShowTerminal((show) => !show),
-    toggleAIDocPanel: () => setShowAIDoc((show) => !show),
+    toggleNotepadPanel: toggleNotepad,
+    toggleTerminalPanel: toggleTerminal,
+    toggleAIDocPanel: toggleAIDoc,
     manual: () => {
       window.open(`${REPO_URL}/blob/main/manual.md`, '_blank');
     },

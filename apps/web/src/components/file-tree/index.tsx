@@ -380,7 +380,7 @@ const FileTree = memo(function FileTree({
             </div>
           ) : (
             sortedTree.map((node) => {
-              const lock = activeLocks.find((l) => l.path === node.path);
+              const lock = activeLocks[node.path];
               const isLocked =
                 lock !== undefined && lock.lockedBy.userId !== currentUserId;
               const lockedByUsername = lock ? lock.lockedBy.username : null;

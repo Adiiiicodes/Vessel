@@ -31,8 +31,12 @@ export interface FileTreeProps {
   socket: import('@/lib/socket').Socket;
   /** Callback when a file is selected */
   onFileSelect: (filepath: string) => void;
-  /** Currently active file locks */
-  activeLocks: import('@vessel/contract').FileLock[];
+  /**
+   * The workspace lock table, KEYED BY PATH. It was a `FileLock[]` and both
+   * this component and every tree item scanned it with `.find()` for every
+   * node on every render — O(nodes x locks) per keystroke elsewhere in the app.
+   */
+  activeLocks: Record<string, import('@vessel/contract').FileLock>;
   /** Current user's ID for lock comparison */
   currentUserId: string;
   /** Currently selected file path */
@@ -62,8 +66,8 @@ export interface FileTreeItemProps {
   selectedFile?: string | null;
   /** Handler to select a file (for recursive rendering) */
   onFileSelect: (filepath: string) => void;
-  /** All active locks for child items */
-  activeLocks: import('@vessel/contract').FileLock[];
+  /** The workspace lock table, keyed by path, for child items */
+  activeLocks: Record<string, import('@vessel/contract').FileLock>;
   /** Current user ID for lock comparison */
   currentUserId: string;
 }

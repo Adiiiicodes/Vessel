@@ -6,15 +6,7 @@
  * - Real-time code synchronization
  */
 
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type Dispatch,
-  type SetStateAction,
-} from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 
 import Editor, { type Monaco } from '@monaco-editor/react';
 import type * as monaco from 'monaco-editor';
@@ -34,8 +26,8 @@ import {
 
 import type { Cursor } from '@/types/operation';
 
+import type { CursorPosition } from '@/stores/workspace';
 import { AISuggestions } from '@/components/ai/AISuggestions';
-import type { StatusBarCursorPosition } from '@/components/status-bar';
 
 import { LoadingCard } from './components/loading-card';
 import * as editorService from './service/editor-service';
@@ -44,11 +36,16 @@ import { updateCursor, removeCursor } from './service/cursor-service';
 interface CodeEditorProps {
   monacoRef: (monaco: Monaco) => void;
   editorRef: (editor: monaco.editor.IStandaloneCodeEditor) => void;
-  cursorPosition: Dispatch<SetStateAction<StatusBarCursorPosition>>;
+  cursorPosition: (position: CursorPosition) => void;
   defaultCode?: string;
   setCode: (code: string) => void;
   socket?: Socket | null;
   currentFile?: string | null;
+  /**
+   * True while someone else holds the lock. The editor is NOT unmounted for
+   * this — `updateOptions({ readOnly })` is, and the banner above it says who.
+   */
+  readOnly?: boolean;
   /** Callback fired when user triggers "Explain Selection (AI)" */
   onExplainRequest?: (selection: string) => void;
 }
@@ -61,6 +58,7 @@ const CodeEditor = memo(function CodeEditor({
   setCode,
   socket,
   currentFile,
+  readOnly = false,
   onExplainRequest,
 }: CodeEditorProps) {
   const { resolvedTheme } = useTheme();
@@ -108,6 +106,29 @@ const CodeEditor = memo(function CodeEditor({
   useEffect(() => {
     editorInstanceRef.current?.updateOptions({ theme });
   }, [theme]);
+
+  // Push the store's copy of the file into the editor.
+  //
+  // `skipUpdateRef` matters here and did not exist at the old call site: the
+  // project page called `editor.setValue(content)` from its `file:content`
+  // handler, Monaco fired `onChange`, and `handleOnChange` emitted a
+  // `file:change` describing the whole file as one edit — on OPEN, before the
+  // user had typed anything.
+  useEffect(() => {
+    const editor = editorState;
+    if (!editor || defaultCode === undefined) return;
+    if (editor.getValue() === defaultCode) return;
+    skipUpdateRef.current = true;
+    editor.setValue(defaultCode);
+    skipUpdateRef.current = false;
+  }, [editorState, defaultCode]);
+
+  // Read-only is an OPTION, not a different component. The source swapped the
+  // editor for a full-screen overlay, which unmounted Monaco and re-registered
+  // all sixty themes when the overlay was dismissed.
+  useEffect(() => {
+    editorState?.updateOptions({ readOnly });
+  }, [editorState, readOnly]);
 
   // Listen for remote file updates.
   //
