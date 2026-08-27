@@ -38,6 +38,7 @@ import (
 	"vessel/apps/hub/internal/heartbeat"
 	"vessel/apps/hub/internal/hub"
 	"vessel/apps/hub/internal/locks"
+	"vessel/apps/hub/internal/pty"
 	"vessel/apps/hub/internal/store/pg"
 	"vessel/apps/hub/internal/voice"
 	"vessel/apps/hub/internal/ws"
@@ -117,13 +118,17 @@ required variable is missing — reporting all of them at once.
     HUB_DOCKER_BIN           default docker — file writes shell out to it, so the
                              hub needs /var/run/docker.sock when containerised
     HUB_SANDBOX_USER         default vessel — the uid file writes are made as
-
+                             and the uid a terminal's shell runs as
     HUB_CURSOR_THROTTLE      default 50ms — server-side coalescing window for
                              cursor:update and selection:update, per sender
     HUB_TYPING_TIMEOUT       default 3s — auto typing:update{isTyping:false}
     HUB_LOCK_TOUCH_INTERVAL  default 1m — floor between lock TTL refreshes
                              driven by cursor/typing activity
     HUB_NOTEPAD_DEBOUNCE     default 2s after the last notepad:update
+    HUB_TERMINAL_SOURCE      auto | agent | exec (default auto = the agent's
+                             /pty routes, falling back to docker exec)
+    HUB_TERMINAL_MAX         default 8 terminals per workspace
+    HUB_TERMINAL_FLUSH       default 10ms — terminal output coalescing window
     TURN_URL                 TURN relay for voice; unset means public STUN only,
                              which cannot connect two peers behind symmetric NAT
     TURN_USERNAME            TURN long-term credential username
@@ -281,6 +286,33 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		"lock_touch_interval", cfg.LockTouchInterval.String(),
 		"notepad_debounce", cfg.NotepadDebounce.String())
 
+	// Terminals, over the SAME resolver the filesystem uses: one answer to
+	// "which container is this workspace", one cache, one place to fix it.
+	terminals := pty.New(pty.Options{
+		Resolver:        resolver,
+		Rooms:           h,
+		Log:             log,
+		AgentPort:       cfg.AgentPort,
+		AgentTimeout:    cfg.AgentTimeout,
+		DockerBin:       cfg.DockerBin,
+		User:            cfg.SandboxUser,
+		Source:          cfg.TerminalSource,
+		MaxPerWorkspace: cfg.TerminalMax,
+		FlushInterval:   cfg.TerminalFlush,
+		OnFallback: func(reason string) {
+			// ONCE, AT WARN, AND SAYING WHAT IT COSTS. A terminal served by
+			// `docker exec` works, but it is a process per terminal on the HOST
+			// and it needs the docker socket — which is an operational fact
+			// about this deployment, not a debug detail.
+			log.Warn("TERMINAL FALLBACK ACTIVE: the agent's pty routes are unreachable; "+
+				"terminals are being served by `docker exec -it` under a host pty",
+				"reason", reason, "docker", cfg.DockerBin, "requires", "/var/run/docker.sock")
+		},
+	})
+	log.Info("workspace terminals ready",
+		"source", terminals.Source(), "max_per_workspace", cfg.TerminalMax,
+		"flush_interval", cfg.TerminalFlush.String(), "shell_user", cfg.SandboxUser)
+
 	// Voice signalling is built FROM the hub it runs over, not beside it: the
 	// voice room is subordinate to the workspace room, so internal/voice reads
 	// membership from the same Hub the transport joins rather than keeping a
@@ -309,6 +341,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		Files:          files,
 		Collab:         relay,
 		Notes:          notes,
+		Terminals:      terminals,
 		Log:            log,
 		OriginPatterns: cfg.OriginPatterns(),
 		Heartbeat:      beats.Beat,
@@ -325,6 +358,10 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status": "ok", "version": version, "instance": cfg.InstanceID,
 			"rooms": stats.Rooms, "connections": stats.Connections,
+			// Terminals are the only thing this process holds OUTSIDE itself —
+			// a shell in somebody's container — so the count belongs in the
+			// liveness answer rather than only in the logs.
+			"terminals": terminals.Count(),
 		})
 	})
 	// Deliberately distinct from /health/live. Liveness answers "is the process
@@ -379,7 +416,11 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		return err
 	case <-ctx.Done():
 		log.Info("shutting down")
-		// The notepads first, while Postgres is still reachable. Anything typed
+		// TERMINALS FIRST, and before the sockets: a pty is a process in somebody
+		// else's container, and a hub that exits without killing them leaves a
+		// shell per open terminal running in every workspace it was serving.
+		terminals.Shutdown()
+		// Then the notepads, while Postgres is still reachable. Anything typed
 		// inside the debounce window is in memory and nowhere else; dropping it
 		// on a rolling restart is exactly the failure the debounce must not
 		// introduce.

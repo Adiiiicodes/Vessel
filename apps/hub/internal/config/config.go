@@ -145,6 +145,20 @@ type Config struct {
 	// this only delays durability.
 	NotepadDebounce time.Duration `env:"HUB_NOTEPAD_DEBOUNCE" default:"2s"`
 
+	// --- Terminals (T072) ---
+	// `auto`, `agent` or `exec`. `auto` opens the pty through the sandbox
+	// agent's /pty routes and falls back to `docker exec -it` under a host pty
+	// only when the agent cannot be REACHED. `exec` forces the fallback, which
+	// is how it is measured.
+	TerminalSource string `env:"HUB_TERMINAL_SOURCE" default:"auto"`
+	// How many terminals one workspace may hold open. Each is a shell process in
+	// the container plus a WebSocket out of the hub.
+	TerminalMax int `env:"HUB_TERMINAL_MAX" default:"8"`
+	// The output coalescing window per terminal. The FIRST chunk after a quiet
+	// period is never delayed, so this costs a keystroke echo nothing; it bounds
+	// `yes` and `top`, which would otherwise evict every observer in the room.
+	TerminalFlush time.Duration `env:"HUB_TERMINAL_FLUSH" default:"10ms"`
+
 	// --- Logging ---
 	LogLevel string `env:"LOG_LEVEL" default:"info"`
 }

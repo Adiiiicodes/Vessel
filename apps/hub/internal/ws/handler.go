@@ -130,6 +130,11 @@ type Handler struct {
 	// rather than failing the join.
 	Notes NotepadService
 
+	// Terminals runs interactive shells inside the workspace container (T072).
+	// See terminal.go. Nil answers the four terminal events with
+	// `not_implemented`.
+	Terminals TerminalService
+
 	ReadLimit int64
 }
 
@@ -242,6 +247,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// the room to receive the stop. A client keyed by (user, path) cannot
 		// derive it from presence:left.
 		h.Collab.Disconnect(cleanupCtx, actorOf(client))
+		// Then the terminals this connection owned. Before Unregister, so their
+		// last output and their `terminal:exit` still reach the room.
+		if h.Terminals != nil {
+			h.Terminals.CloseConnection(client.ID)
+		}
 		h.Hub.Unregister(cleanupCtx, client, hub.ReasonDisconnected)
 		// The notepad LAST and only if the room is now empty: it belongs to the
 		// workspace, not to this connection, and flushing it while somebody else
@@ -383,6 +393,9 @@ func (h *Handler) route(ctx context.Context, c *hub.Client, env contract.Envelop
 		h.handleFileWrite(ctx, c, env, log)
 	case contract.ClientNotepadUpdate:
 		h.handleNotepad(ctx, c, env, log)
+	case contract.ClientTerminalCreate, contract.ClientTerminalInput,
+		contract.ClientTerminalResize, contract.ClientTerminalKill:
+		h.handleTerminal(ctx, c, env, log)
 	default:
 		// Every remaining client event needs something this milestone does not
 		// have: a filesystem, a pty, a container. Answering `not_implemented`
@@ -474,9 +487,12 @@ func (h *Handler) handleLeave(ctx context.Context, c *hub.Client, env contract.E
 	}
 	// Everything scoped to the ROOM goes with it, exactly as on a dropped
 	// connection: a socket that stays open in no workspace must not leave a
-	// typing indicator behind it. The socket itself survives and may join
-	// somewhere else.
+	// typing indicator or a live terminal behind it. The socket itself survives
+	// and may join somewhere else.
 	h.Collab.Disconnect(ctx, actorOf(c))
+	if h.Terminals != nil {
+		h.Terminals.CloseConnection(c.ID)
+	}
 	h.Hub.Leave(ctx, c, hub.ReasonLeft)
 	h.releaseNotepad(ctx, workspaceID, true)
 	h.Hub.SendTo(ctx, c, hub.MustFrame(contract.ServerWorkspaceLeft, hub.WorkspaceLeft{

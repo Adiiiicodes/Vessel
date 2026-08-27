@@ -451,6 +451,19 @@ export interface TerminalCreatePayload {
   rows: number;
   cwd?: string;
   shell?: string;
+  /**
+   * Display name for the terminal, e.g. the tab label. Optional: `terminalId`
+   * identifies a terminal and this names it, and a client with four open needs
+   * something other than a uuid to put on a tab.
+   */
+  name?: string;
+  /**
+   * When true, ANY member of the workspace may send `terminal:input` to this
+   * terminal. Default false: the room always SEES the output, and only the
+   * connection that created it may type into it. Resize and kill remain the
+   * creator's alone either way — both are destructive to every observer.
+   */
+  shared?: boolean;
 }
 
 export interface TerminalInputPayload {
@@ -720,6 +733,11 @@ export interface TerminalCreatedPayload {
   cwd: string;
   cols: number;
   rows: number;
+  /** Echoed from `terminal:create`. */
+  name?: string;
+  /** Echoed from `terminal:create`, so a client knows whether its input box is
+   *  enabled for a terminal somebody else opened. */
+  shared?: boolean;
 }
 
 /**

@@ -134,6 +134,23 @@ const (
 	CodeNotJoined      = "not_joined"
 	CodeInternal       = "internal"
 	CodeNotImplemented = "not_implemented"
+
+	// CodeForbidden — the caller is in the room and is still not allowed to do
+	// this. Distinct from CodeNotFound, which is what a caller who should not
+	// learn a thing EXISTS is told: a terminal's owner is visible to the room
+	// (its output is), so hiding it behind a 404 would be theatre.
+	CodeForbidden = "forbidden"
+
+	// CodeConflict — the id the client chose is already in use.
+	CodeConflict = "conflict"
+
+	// CodeTooMany — a per-workspace limit, not a per-user rate limit.
+	CodeTooMany = "too_many"
+
+	// CodeNotRunning — the workspace exists but has no running container. The
+	// one refusal in this list that is RETRYABLE: resuming the workspace makes
+	// the same request work.
+	CodeNotRunning = "workspace_not_running"
 )
 
 // Frame encodes one server → client envelope.

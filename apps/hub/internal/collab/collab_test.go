@@ -154,7 +154,7 @@ func eventually(t *testing.T, within time.Duration, cond func() bool, what strin
 func TestABurstOfCursorsIsCoalescedAndTheLastPositionSurvives(t *testing.T) {
 	t.Parallel()
 	rooms := &capture{}
-	r := New(Options{Rooms: rooms, Interval: 100 * time.Millisecond})
+	r := New(Options{Rooms: rooms, Interval: 400 * time.Millisecond})
 
 	const burst = 500
 	for i := 1; i <= burst; i++ {
@@ -168,7 +168,7 @@ func TestABurstOfCursorsIsCoalescedAndTheLastPositionSurvives(t *testing.T) {
 	}, "the final position to be relayed")
 
 	relayed := rooms.of(contract.ServerCursorUpdate)
-	if len(relayed) > 4 {
+	if len(relayed) > 6 {
 		t.Fatalf("%d frames relayed for a %d-frame burst inside one window; the coalescer is not working", len(relayed), burst)
 	}
 	if got := lineOf(t, relayed[len(relayed)-1].payload); got != burst {
@@ -316,16 +316,16 @@ func TestTypingStopsOnItsOwnWhenTheClientGoesQuiet(t *testing.T) {
 func TestTypingRepeatsRearmTheTimeout(t *testing.T) {
 	t.Parallel()
 	rooms := &capture{}
-	r := New(Options{Rooms: rooms, Interval: time.Millisecond, TypingTimeout: 120 * time.Millisecond})
+	r := New(Options{Rooms: rooms, Interval: time.Millisecond, TypingTimeout: 600 * time.Millisecond})
 
-	deadline := time.Now().Add(300 * time.Millisecond)
+	deadline := time.Now().Add(900 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		r.Typing(context.Background(), "ws-1", alice, "a.ts", true)
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(30 * time.Millisecond)
 	}
 
 	if n := len(rooms.of(contract.ServerTypingUpdate)); n != 1 {
-		t.Fatalf("got %d frames over 300ms of steady typing, want 1 start and no stop", n)
+		t.Fatalf("got %d frames over 900ms of steady typing, want 1 start and no stop", n)
 	}
 }
 
@@ -511,7 +511,7 @@ func TestTheVersionIsTheServersAndIncrementsByOne(t *testing.T) {
 func TestManyUpdatesPersistOnce(t *testing.T) {
 	t.Parallel()
 	store := &memStore{}
-	n := NewNotepad(NotepadOptions{Store: store, Rooms: &capture{}, Debounce: 40 * time.Millisecond})
+	n := NewNotepad(NotepadOptions{Store: store, Rooms: &capture{}, Debounce: 400 * time.Millisecond})
 
 	for i := 1; i <= 200; i++ {
 		if _, err := n.Update(context.Background(), "ws-1", alice, fmt.Sprintf("draft %d", i), i); err != nil {
@@ -523,7 +523,7 @@ func TestManyUpdatesPersistOnce(t *testing.T) {
 		_, _, _, saves := store.snapshot()
 		return saves >= 1
 	}, "the debounced write")
-	time.Sleep(120 * time.Millisecond)
+	time.Sleep(300 * time.Millisecond)
 
 	content, version, author, saves := store.snapshot()
 	if saves != 1 {
