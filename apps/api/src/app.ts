@@ -39,6 +39,7 @@ import { registerProjectRoutes } from './services/project/routes/index.js';
 import { registerApkBuildRoutes } from './services/apk/routes/index.js';
 import { registerDbViewerRoutes } from './services/dbviewer/routes/index.js';
 import { registerStatusRoutes } from './services/status/routes/index.js';
+import { registerDevRoutes } from './services/dev/index.js';
 
 // Sandbox services
 import { StorageService } from './services/sandbox/storage.service.js';
@@ -250,6 +251,13 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(registerAuthRoutes);
   await app.register(registerUserRoutes);
   await app.register(registerGenerationRoutes);
+  // DEV-ONLY (T045). Unauthenticated, and it creates real containers — the
+  // NODE_ENV gate is the only thing keeping it out of production, so it is
+  // written as an explicit allow rather than a `!== 'production'` deny.
+  if (config.server.env === 'development' || config.server.env === 'test') {
+    await app.register(registerDevRoutes);
+    app.log.warn('dev_routes_registered');
+  }
   await app.register(registerSandboxRoutes);
   await app.register(registerPreviewRoutes);
   await app.register(registerBillingRoutes);

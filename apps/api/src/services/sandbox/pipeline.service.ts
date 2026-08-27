@@ -7,7 +7,7 @@ import type { AppConfig } from '../../config/index.js';
 import type { StorageService } from './storage.service.js';
 import type { ContainerService, WarmContainerPool } from './container.service.js';
 import { isBuiltin } from 'node:module';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13899,6 +13899,75 @@ export class SandboxPipelineService {
    * Falls back to loopback when the container cannot be inspected — the probe
    * then fails honestly rather than throwing inside a boot path.
    */
+  /**
+   * DEVELOPMENT ONLY — the shortest honest path from "nothing" to "a preview
+   * answering", used by `POST /dev/workspaces` (T045).
+   *
+   * It exists to prove the substrate end to end without a generation: no model,
+   * no prompt, no tokens. Every step below is the REAL one the generation path
+   * takes — the same warm-pool claim (which binds the workspace volume, ADR-0002),
+   * the same template staging, the same dev-server boot. Nothing here is a
+   * shortcut or a stub, because a shortcut would prove nothing.
+   *
+   * The one thing it does that generation does not: write `containerIp` into
+   * ContainerState itself. The proxy synthesizes a preview target from that
+   * field when no target is registered, and only the resume path writes it today.
+   */
+  async provisionDevWorkspace(
+    projectId: string,
+    userId: string,
+  ): Promise<{
+    containerId: string;
+    containerIp: string;
+    previewPort: number;
+    claimMs: number;
+    stageMs: number;
+    bootMs: number;
+  }> {
+    if (!this.warmPool) {
+      throw new Error('provisionDevWorkspace: warm pool not configured');
+    }
+    const generationId = randomUUID();
+
+    const t0 = Date.now();
+    const { containerId, previewPort } = await this.warmPool.claimContainer(projectId);
+    const claimMs = Date.now() - t0;
+
+    await this.container.setState(projectId, {
+      projectId,
+      generationId,
+      userId,
+      status: 'running',
+      containerId,
+    });
+
+    const t1 = Date.now();
+    const staged = await this.stageStarterTemplate(
+      containerId,
+      'web',
+      '/app',
+      { projectId, generationId },
+      false,
+      'standard',
+      false,
+    );
+    const stageMs = Date.now() - t1;
+    this.log.info({ projectId, containerId, ...staged, stageMs }, 'dev_workspace_staged');
+
+    const t2 = Date.now();
+    await this.bootPreviewBestEffort(containerId, previewPort, projectId, '/app');
+    const bootMs = Date.now() - t2;
+
+    const containerIp = await this.reachableHost(containerId);
+    await this.container.setState(projectId, { containerIp, port: previewPort, status: 'running' });
+
+    this.log.info(
+      { projectId, containerId, containerIp, previewPort, claimMs, stageMs, bootMs },
+      'dev_workspace_ready',
+    );
+    return { containerId, containerIp, previewPort, claimMs, stageMs, bootMs };
+  }
+
   private async reachableHost(containerId: string): Promise<string> {
     // try/catch around the CALL, not just the promise: a narrow test double
     // may not implement getContainerEndpoints at all, and a missing method

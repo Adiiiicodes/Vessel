@@ -50,6 +50,11 @@ const PUBLIC_ROUTES: ReadonlySet<string> = new Set([
   // Usage dashboard shell — static HTML; it fetches JSON client-side with a Bearer.
   '/usage/view',
 
+  // DEV-ONLY workspace provisioning (T045). app.ts registers these routes only
+  // outside production, so this entry is unreachable there. Listing it here
+  // rather than weakening the guard keeps "what is public" in one place.
+  '/dev/workspaces',
+
   // OAuth provider redirects — identity is carried by a single-use `state`
   // token, not a Bearer (the browser redirect can't attach an Authorization
   // header). The handlers validate `state` themselves.
