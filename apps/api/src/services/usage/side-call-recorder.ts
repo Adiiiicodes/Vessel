@@ -58,7 +58,28 @@ export type SpendStage =
    * before the build — this one judges what the finished page rendered. Sharing
    * one tag would make the breakdown unable to tell input from verification.
    */
-  | 'visual_critique';
+  | 'visual_critique'
+  // ── T075: the hub's assistant surface (/internal/assist/*) ────────────────
+  //
+  // Three tags, not one. "What is the assistant costing us" is never the
+  // question anyone actually has — inline completion fires on keystrokes and
+  // will dominate the row count while costing least per call, and rolling it up
+  // with two deliberate, larger, rarer calls produces an average that describes
+  // none of the three. Separating them is also the only way to answer whether
+  // completion should be debounced harder, which is the first thing this data
+  // will be asked.
+  //
+  // These rows carry `generation_id = 'assist:<requestId>'` rather than a real
+  // generation id: an assistant call belongs to a WORKSPACE and a user, not to
+  // a build, and the prefix keeps it out of the engine's `(generation_id,
+  // call_index)` band where the ON CONFLICT DO NOTHING ingest would silently
+  // drop it.
+  /** assist/routes — inline completion at the caret. */
+  | 'assist_complete'
+  /** assist/routes — explain the selection (or the cursor window). */
+  | 'assist_explain'
+  /** assist/routes — the error detective: diagnose an error against the file. */
+  | 'assist_diagnose';
 
 /** What one non-engine model call actually used. */
 export interface SideCallUsage {

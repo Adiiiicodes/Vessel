@@ -650,3 +650,353 @@ export async function generateSummary(req: SummaryRequest): Promise<SummaryResul
     log: req.log,
   });
 }
+
+// ─── STREAMING (T075) ────────────────────────────────────────────────────────
+//
+// The assist endpoints (`/internal/assist/*`) stream tokens to the hub as they
+// arrive, which `postChat` above cannot do — it awaits `response.json()`, so the
+// caller gets nothing until the model has finished. An inline completion that
+// arrives all at once after two seconds is not an inline completion.
+//
+// This lives IN THIS FILE rather than in a client of its own, and that is the
+// whole point of where it is: a second module would mean a second copy of the
+// route swap, the key fallback, the provider preferences, the status→error
+// mapping and the `openrouter_usage` schema, and the day one of those six
+// changed the other copy would keep the old behaviour silently. Everything below
+// reuses the module-scope helpers verbatim; only the body's `stream: true` and
+// the response reader are new.
+//
+// The `usage` opt-in differs by gateway and both spellings are needed. On
+// OpenRouter `usage: {include: true}` puts a FINAL chunk carrying the billed
+// cost after the last delta. On DeepInfra the OpenAI-compatible spelling is
+// `stream_options: {include_usage: true}`, and its `usage` request field is not
+// in the schema at all (see the note on `postChat`). Untested on the DeepInfra
+// route — this deployment runs OpenRouter — so it is written to the documented
+// OpenAI contract and flagged here rather than claimed as verified.
+
+export interface StreamChatCompletionsRequest {
+  systemPrompt: string;
+  userPrompt: string;
+  apiKey: string;
+  model: string;
+  maxTokens: number;
+  temperature: number;
+  /** Wall-clock ceiling for the WHOLE stream, not time-to-first-token. */
+  timeoutMs: number;
+  /** Sent as `HTTP-Referer` to identify this app on OpenRouter dashboards. */
+  appUrl: string;
+  /** Short label of the feature making the call (e.g. 'assist_explain'). */
+  caller?: string | undefined;
+  /** Optional request-scoped logger; falls back to a bare pino logger. */
+  log?: UsageLogger | undefined;
+  /** See {@link ChatCompletionsRequest.onUsage}. Fires on abort too. */
+  onUsage?: ((usage: RecordedUsage) => void) | undefined;
+  /**
+   * Aborts the UPSTREAM request. Wire this to the client's disconnect: an
+   * abandoned SSE stream that keeps generating is spend nobody will ever read,
+   * and on a completion endpoint the client abandons streams constantly (every
+   * keystroke supersedes the last request).
+   */
+  signal?: AbortSignal | undefined;
+}
+
+export interface StreamedCompletionResult {
+  /** Everything that was streamed, concatenated. */
+  text: string;
+  costUsd: number | null;
+  tokensIn: number | null;
+  tokensOut: number | null;
+  finishReason: string | null;
+  /** The model id that reached the wire, after routing. */
+  requestedModel: string;
+  /** What the response said served it. Null when the gateway omitted it. */
+  servedModel: string | null;
+  /** The GATEWAY, not the upstream. See {@link RecordedUsage.provider}. */
+  provider: 'openrouter' | 'deepinfra';
+  /**
+   * True when `signal` fired — the client went away mid-stream. NOT an error:
+   * the tokens up to that point were really generated and really billed, so the
+   * caller still gets the partial text and still owes a ledger row.
+   */
+  aborted: boolean;
+}
+
+/** One `data:` frame of an OpenAI-compatible chat-completions stream. */
+interface StreamFrame {
+  id?: string;
+  provider?: string;
+  model?: string;
+  choices?: Array<{ delta?: { content?: string }; finish_reason?: string | null }>;
+  usage?: ChatCompletionsResponse['usage'];
+}
+
+/**
+ * Stream one chat completion, calling `onChunk` with each text delta.
+ *
+ * Throws `OpenRouterError` for every failure mode, exactly as `chatCompletions`
+ * does, so a caller can map codes once for both. Returns normally on a client
+ * abort — see {@link StreamedCompletionResult.aborted}.
+ */
+export async function streamChatCompletions(
+  req: StreamChatCompletionsRequest,
+  onChunk: (delta: string) => void,
+): Promise<StreamedCompletionResult> {
+  const deepinfra = isDeepinfraRoute();
+  const apiKey = req.apiKey || (deepinfra ? deepinfraApiKey() : '');
+  if (!apiKey) {
+    throw new OpenRouterError(
+      'missing_api_key',
+      500,
+      deepinfra ? 'DEEPINFRA_API_KEY is not set' : 'OPENROUTER_API_KEY is not set',
+    );
+  }
+  const model = routeSideCallModel(req.model);
+  const providerPrefs = deepinfra ? undefined : sideCallProviderPrefs(model);
+  const messages: ChatMessage[] = [
+    { role: 'system', content: req.systemPrompt },
+    { role: 'user', content: req.userPrompt },
+  ];
+
+  // Two independent reasons to abort, folded into one controller, with a flag
+  // that says which fired. Without the flag a timeout and a client disconnect
+  // are the same AbortError, and they need opposite handling: one is a 502 the
+  // user must see, the other is the normal end of nine out of ten completions.
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, req.timeoutMs);
+  const onExternalAbort = (): void => controller.abort();
+  if (req.signal) {
+    if (req.signal.aborted) controller.abort();
+    else req.signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const cleanup = (): void => {
+    clearTimeout(timer);
+    req.signal?.removeEventListener('abort', onExternalAbort);
+  };
+
+  const startedAt = Date.now();
+  let response: Response;
+  try {
+    response = await fetch(chatCompletionsUrl(), {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        'HTTP-Referer': req.appUrl,
+        'X-Title': 'microdolphin-core-services',
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        max_tokens: req.maxTokens,
+        temperature: req.temperature,
+        stream: true,
+        ...(deepinfra
+          ? { stream_options: { include_usage: true } }
+          : { usage: { include: true } }),
+        ...(providerPrefs ? { provider: providerPrefs } : {}),
+      }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    cleanup();
+    if ((err as Error).name === 'AbortError') {
+      if (timedOut) {
+        throw new OpenRouterError('timeout', 504, `OpenRouter request timed out after ${req.timeoutMs}ms`);
+      }
+      // The client hung up before the upstream even answered. Nothing was
+      // generated, so there is nothing to meter and nothing to report.
+      return {
+        text: '',
+        costUsd: null,
+        tokensIn: null,
+        tokensOut: null,
+        finishReason: 'client_abort',
+        requestedModel: model,
+        servedModel: null,
+        provider: deepinfra ? 'deepinfra' : 'openrouter',
+        aborted: true,
+      };
+    }
+    throw new OpenRouterError('network_error', 503, `OpenRouter network error: ${(err as Error).message}`);
+  }
+
+  // Identical status mapping to postChat. Kept as a straight-line copy of those
+  // five checks rather than a shared helper only because extracting them would
+  // touch the non-streaming path, which has a byte-identity test standing over it.
+  if (response.status === 401 || response.status === 403) {
+    cleanup();
+    throw new OpenRouterError('unauthorized', 401, `OpenRouter rejected the API key (status ${response.status})`);
+  }
+  if (response.status === 429) {
+    cleanup();
+    throw new OpenRouterError('rate_limited', 429, 'OpenRouter rate limit exceeded');
+  }
+  if (response.status >= 500) {
+    cleanup();
+    throw new OpenRouterError('upstream_error', 502, `OpenRouter upstream error (status ${response.status})`);
+  }
+  if (!response.ok) {
+    cleanup();
+    throw new OpenRouterError('upstream_error', 502, `OpenRouter returned status ${response.status}`);
+  }
+  if (!response.body) {
+    cleanup();
+    throw new OpenRouterError('bad_response', 502, 'OpenRouter stream carried no body');
+  }
+
+  let text = '';
+  let aborted = false;
+  let providerGenId: string | null = null;
+  let providerName: string | null = null;
+  let servedModel: string | null = null;
+  let finishReason: string | null = null;
+  let usage: ChatCompletionsResponse['usage'] | undefined;
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  // SSE frames do not respect chunk boundaries — a `data:` line routinely
+  // arrives split across two reads — so lines are only consumed once a `\n` has
+  // actually been seen. Parsing per read instead is the classic way to lose
+  // every token whose JSON straddled a TCP segment.
+  let buffer = '';
+
+  const consumeLine = (rawLine: string): boolean => {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    // Blank separators, and SSE comments — OpenRouter sends `: OPENROUTER
+    // PROCESSING` as its own keep-alive while a slow upstream warms up.
+    if (line.length === 0 || line.startsWith(':')) return false;
+    if (!line.startsWith('data:')) return false;
+    const payload = line.slice(5).trim();
+    if (payload === '[DONE]') return true;
+    let frame: StreamFrame;
+    try {
+      frame = JSON.parse(payload) as StreamFrame;
+    } catch {
+      // A malformed frame is not worth failing a stream the user is already
+      // reading. Skip it; the deltas around it are still good.
+      return false;
+    }
+    providerGenId ??= str(frame.id);
+    providerName ??= deepinfra ? DEEPINFRA_PROVIDER_NAME : str(frame.provider);
+    servedModel ??= str(frame.model);
+    const choice = frame.choices?.[0];
+    const delta = choice?.delta?.content;
+    if (typeof delta === 'string' && delta.length > 0) {
+      text += delta;
+      onChunk(delta);
+    }
+    if (typeof choice?.finish_reason === 'string' && choice.finish_reason.length > 0) {
+      finishReason = choice.finish_reason;
+    }
+    // The usage frame is last and carries no delta; it is the only place the
+    // billed cost appears on a streamed call.
+    if (frame.usage) usage = frame.usage;
+    return false;
+  };
+
+  try {
+    let ended = false;
+    while (!ended) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl = buffer.indexOf('\n');
+      while (nl !== -1) {
+        const line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        if (consumeLine(line)) {
+          ended = true;
+          break;
+        }
+        nl = buffer.indexOf('\n');
+      }
+    }
+    // A last line with no trailing newline (some gateways close without one).
+    if (!ended && buffer.length > 0) consumeLine(buffer);
+  } catch (err) {
+    if ((err as Error).name === 'AbortError' || controller.signal.aborted) {
+      if (timedOut) {
+        cleanup();
+        throw new OpenRouterError('timeout', 504, `OpenRouter stream timed out after ${req.timeoutMs}ms`);
+      }
+      aborted = true;
+      finishReason = 'client_abort';
+    } else {
+      cleanup();
+      throw new OpenRouterError('network_error', 503, `OpenRouter stream error: ${(err as Error).message}`);
+    }
+  } finally {
+    // Releases the socket. Guarded: cancelling an already-errored reader throws,
+    // and a cleanup path that throws would mask the real failure above it.
+    try {
+      await reader.cancel();
+    } catch {
+      /* already closed */
+    }
+    cleanup();
+  }
+
+  const costUsd = num(usage?.cost) ?? num(usage?.total_cost) ?? num(usage?.estimated_cost);
+  const tokensIn = num(usage?.prompt_tokens);
+  const tokensOut = num(usage?.completion_tokens);
+  const latencyMs = Date.now() - startedAt;
+
+  // Same event name and field schema as the non-streaming path — `openrouter_usage`
+  // is grepped across services and by the dashboards, so a streamed call must
+  // not be invisible to a query that finds every other one.
+  (req.log ?? fallbackLogger()).info(
+    {
+      service: 'core-services',
+      provider: deepinfra ? 'deepinfra' : 'openrouter',
+      caller: req.caller,
+      model,
+      stream: true,
+      prompt_tokens: tokensIn ?? 0,
+      completion_tokens: tokensOut ?? 0,
+      total_tokens: num(usage?.total_tokens) ?? (tokensIn ?? 0) + (tokensOut ?? 0),
+      cost_usd: costUsd ?? 0,
+      cost_source: costUsd === null ? 'unknown' : 'provider',
+      latency_ms: latencyMs,
+      provider_gen_id: providerGenId,
+      served_by: providerName,
+      served_model: servedModel,
+      aborted,
+    },
+    'openrouter_usage',
+  );
+
+  try {
+    req.onUsage?.({
+      caller: req.caller ?? 'unknown',
+      model,
+      tokensIn,
+      tokensOut,
+      costUsd,
+      latencyMs,
+      finishReason,
+      providerGenId,
+      providerName,
+      servedModel,
+      provider: deepinfra ? 'deepinfra' : 'openrouter',
+      costSource: costUsd === null ? 'unknown' : 'provider',
+    });
+  } catch (err) {
+    (req.log ?? fallbackLogger()).warn?.({ err, caller: req.caller }, 'openrouter_usage_hook_failed');
+  }
+
+  return {
+    text,
+    costUsd,
+    tokensIn,
+    tokensOut,
+    finishReason,
+    requestedModel: model,
+    servedModel,
+    provider: deepinfra ? 'deepinfra' : 'openrouter',
+    aborted,
+  };
+}

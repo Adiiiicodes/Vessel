@@ -43,6 +43,7 @@ import { registerDbViewerRoutes } from './services/dbviewer/routes/index.js';
 import { registerStatusRoutes } from './services/status/routes/index.js';
 import { registerDevRoutes } from './services/dev/index.js';
 import { registerWorkspaceRoutes } from './services/workspace/routes/index.js';
+import { registerAssistRoutes } from './services/assist/routes/index.js';
 import { registerTeamRoutes } from './services/team/routes/index.js';
 
 // Sandbox services
@@ -262,6 +263,9 @@ export async function buildApp(): Promise<FastifyInstance> {
     app.log.warn('dev_routes_registered');
   }
   await app.register(registerWorkspaceRoutes);
+  // T075 — /internal/assist/*, the hub's metered assistant surface. Internal
+  // only: the editor reaches it through the hub, never directly.
+  await app.register(registerAssistRoutes);
   await app.register(registerTeamRoutes);
   await app.register(registerSandboxRoutes);
   await app.register(registerPreviewRoutes);
