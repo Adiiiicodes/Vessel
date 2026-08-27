@@ -1,23 +1,25 @@
-// Phase B5 — Anton-readiness polling.
+// Container readiness — is the in-container agent answering?
 //
-// Replaces the demolished Redis-pubsub readiness signal with a REST poll
-// against Anton's /health endpoint (B3 contract §4.1). Two surfaces:
+// ONE surface: `checkReady(projectId)` returns a ReadinessSnapshot, cached in
+// Redis under `sandbox:readiness:{projectId}` for 5s. That is a cache, not a
+// source of truth: short enough that a polling frontend sees fresh state within
+// a tick, long enough that an idle user does not hammer the container.
 //
-//   waitForReady(projectId, opts?)  — Promise<void>. Blocks until Anton
-//                                     responds 200/ok or the deadline fires.
-//   checkReady(projectId)           — Promise<ReadinessSnapshot>. One-shot
-//                                     probe; result cached in Redis 5s.
+// The probe is `GET /config` on the agent — the same call the warm pool uses to
+// decide a container is serviceable. It used to be the retired engine's
+// `/health`, which the agent answers 403, so this reported "not ready" for every
+// healthy container (known defect #2, fixed in T009).
 //
-// Cached snapshots use the Redis key `sandbox:readiness:{projectId}`. This
-// IS a legitimate cache (not state-of-truth) so it isn't on the demolished
-// key list. TTL is short enough that a frontend-poll loop sees fresh state
-// within one cycle but doesn't hammer Anton when the user just sits idle.
+// NOTE: "the agent is up" is not the same question as "my preview is serving".
+// A `verifyPreviewServing` helper used to live here and answer the second, but
+// it fetched `http://127.0.0.1:<previewPort>/` — the host-published-port model
+// that ADR-0001 replaces. From inside the API container that address is the API
+// itself, not the project. Re-introduce that check when the preview path dials
+// container bridge IPs (T035-T037), not before.
 
 import type { Redis } from 'ioredis';
 import type { FastifyBaseLogger } from 'fastify';
-import { AppError } from '@vessel/shared';
 import type { ContainerService } from './container.service.js';
-import { appHealthPath, type FrameworkHint } from './dev-server.strategy.js';
 
 export interface ReadinessSnapshot {
   ready: boolean;
@@ -52,10 +54,6 @@ export interface WaitForReadyOptions {
   bridgeIp?: string;
 }
 
-const DEFAULT_TIMEOUT_MS = 120_000;
-const DEFAULT_INITIAL_INTERVAL_MS = 250;
-const DEFAULT_MAX_INTERVAL_MS = 2_000;
-const DEFAULT_BACKOFF_FACTOR = 1.5;
 
 const CACHE_KEY = (projectId: string): string => `sandbox:readiness:${projectId}`;
 const CACHE_TTL_S = 5;
@@ -64,61 +62,8 @@ export class ReadinessService {
   constructor(private readonly deps: ReadinessDeps) {}
 
   /**
-   * Block until Anton /health returns 200 with status='ok'. Exponential
-   * backoff with a capped interval; throws READINESS_TIMEOUT on deadline.
-   */
-  async waitForReady(projectId: string, opts: WaitForReadyOptions = {}): Promise<void> {
-    const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    const maxIntervalMs = opts.maxIntervalMs ?? DEFAULT_MAX_INTERVAL_MS;
-    const backoff = opts.backoffFactor ?? DEFAULT_BACKOFF_FACTOR;
-    let interval = opts.initialIntervalMs ?? DEFAULT_INITIAL_INTERVAL_MS;
-
-    const deadline = Date.now() + timeoutMs;
-    let resolvedContainerId: string;
-    let resolvedBridgeIp: string;
-    if (opts.containerId && opts.bridgeIp) {
-      resolvedContainerId = opts.containerId;
-      resolvedBridgeIp = opts.bridgeIp;
-    } else {
-      const row = await this.deps.containerService.getProjectContainerRow(projectId);
-      if (!row?.container_id) {
-        throw new AppError('No container row to probe', {
-          code: 'NO_CONTAINER',
-          statusCode: 404,
-        });
-      }
-      const ip = await this.deps.containerService.getProjectContainerBridgeIp(projectId);
-      if (!ip) {
-        throw new AppError('Bridge IP unresolved', {
-          code: 'BRIDGE_IP_UNRESOLVED',
-          statusCode: 500,
-        });
-      }
-      resolvedContainerId = row.container_id;
-      resolvedBridgeIp = ip;
-    }
-    void resolvedContainerId; // identity is carried by the bridge IP below
-
-    while (Date.now() < deadline) {
-      try {
-        if (await this.probeAgent(resolvedBridgeIp)) return;
-      } catch {
-        // ignore — retry until deadline
-      }
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      await sleep(Math.min(interval, remaining));
-      interval = Math.min(Math.floor(interval * backoff), maxIntervalMs);
-    }
-    throw new AppError(`agent did not become healthy within ${timeoutMs}ms`, {
-      code: 'READINESS_TIMEOUT',
-      statusCode: 504,
-    });
-  }
-
-  /**
    * One-shot probe with a short Redis cache. The cache lives only 5 s so a
-   * polling client sees fresh state within one tick but doesn't hammer Anton.
+   * polling client sees fresh state within one tick but doesn't hammer the container.
    * Returns `{ ready: false, reason: 'stopped' }` without probing if the row
    * is in a non-running state (frontend uses this to decide whether to
    * trigger a resume).
@@ -173,61 +118,6 @@ export class ReadinessService {
     }
   }
 
-  /**
-   * Framework-aware, one-shot check that the generated app's dev server is
-   * actually serving the preview on `previewPort` (a host-published loopback
-   * port). Two gates, mirroring the demo's readiness-verifier:
-   *   1. GET / must return <500 (the server is listening and the route compiled).
-   *   2. For Next.js / Vite, the framework health path (e.g. /_next/static) must
-   *      also return <500 — only served once the compiler is up — so we don't
-   *      flip "ready" on a still-compiling shell.
-   * `none`/static/react frameworks have no second gate; gate 1 is authoritative.
-   */
-  async verifyPreviewServing(
-    previewPort: number,
-    framework: FrameworkHint,
-    timeoutMs = 8_000,
-  ): Promise<PreviewServingReport> {
-    let httpStatus: number;
-    try {
-      const res = await fetch(`http://127.0.0.1:${previewPort}/`, {
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      httpStatus = res.status;
-    } catch (err) {
-      return { ready: false, stage: 'http', detail: (err as { message?: string })?.message ?? 'fetch_failed' };
-    }
-    if (httpStatus >= 500) {
-      return { ready: false, stage: 'http', status: httpStatus, detail: `GET / returned ${httpStatus}` };
-    }
-
-    const healthPath = appHealthPath(framework);
-    if (healthPath === null) {
-      return { ready: true, stage: 'http', status: httpStatus };
-    }
-
-    try {
-      const res = await fetch(`http://127.0.0.1:${previewPort}${healthPath}`, {
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (res.status >= 500) {
-        return {
-          ready: false,
-          stage: 'app-health',
-          status: res.status,
-          detail: `[${framework}] ${healthPath} returned ${res.status}`,
-        };
-      }
-      return { ready: true, stage: 'app-health', status: res.status };
-    } catch (err) {
-      return {
-        ready: false,
-        stage: 'app-health',
-        detail: (err as { message?: string })?.message ?? 'health_probe_failed',
-      };
-    }
-  }
-
   /** Force-invalidate the cached readiness snapshot (post-resume). */
   async invalidate(projectId: string): Promise<void> {
     await this.deps.redis.del(CACHE_KEY(projectId)).catch(() => undefined);
@@ -260,6 +150,3 @@ export class ReadinessService {
   }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
-}

@@ -87,7 +87,7 @@ describe('ReadinessService.checkReady', () => {
     expect(spies.health).not.toHaveBeenCalled();
   });
 
-  it('probes Anton /health and returns ready=true on ok', async () => {
+  it('probes the agent /config endpoint and returns ready=true on ok', async () => {
     const { deps, spies } = makeDeps({ agent: 'ok' });
     const svc = new ReadinessService(deps);
     const snap = await svc.checkReady('p-1');
@@ -97,7 +97,7 @@ describe('ReadinessService.checkReady', () => {
     expect(spies.setex).toHaveBeenCalled();
   });
 
-  it('returns ready=false with degraded reason on /health = degraded', async () => {
+  it('returns ready=false with a degraded reason when the agent reports degraded', async () => {
     const { deps } = makeDeps({ agent: 'unhealthy' });
     const svc = new ReadinessService(deps);
     const snap = await svc.checkReady('p-1');
@@ -105,7 +105,7 @@ describe('ReadinessService.checkReady', () => {
     expect(snap.reason).toBe('agent_not_serving');
   });
 
-  it('returns ready=false on /health throw', async () => {
+  it('returns ready=false when the agent is unreachable (container gone)', async () => {
     const { deps } = makeDeps({ agent: new Error('connect refused') });
     const svc = new ReadinessService(deps);
     const snap = await svc.checkReady('p-1');
@@ -121,29 +121,6 @@ describe('ReadinessService.checkReady', () => {
   });
 });
 
-describe('ReadinessService.waitForReady', () => {
-  it('returns immediately when first probe is ok', async () => {
-    const { deps } = makeDeps({ agent: 'ok' });
-    const svc = new ReadinessService(deps);
-    await expect(svc.waitForReady('p-1', { timeoutMs: 1000 })).resolves.toBeUndefined();
-  });
-
-  it('throws READINESS_TIMEOUT when the agent never becomes healthy', async () => {
-    const { deps } = makeDeps({ agent: 'unhealthy' });
-    const svc = new ReadinessService(deps);
-    await expect(
-      svc.waitForReady('p-1', { timeoutMs: 200, initialIntervalMs: 50, maxIntervalMs: 100 }),
-    ).rejects.toMatchObject({ code: 'READINESS_TIMEOUT' });
-  });
-
-  it('throws NO_CONTAINER when row is missing', async () => {
-    const { deps } = makeDeps({ row: null });
-    const svc = new ReadinessService(deps);
-    await expect(svc.waitForReady('p-1', { timeoutMs: 100 })).rejects.toMatchObject({
-      code: 'NO_CONTAINER',
-    });
-  });
-});
 
 describe('ReadinessService.invalidate', () => {
   it('deletes the Redis cache key', async () => {
