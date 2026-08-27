@@ -1,8 +1,8 @@
 # Vessel CI.
 #
-# Four jobs, deliberately separate so a failure names its own cause rather than
-# "the build broke": static analysis, the database contract, the runtime
-# environment reference, and the images.
+# Five jobs, deliberately separate so a failure names its own cause rather than
+# "the build broke": TypeScript static analysis, Go static analysis and tests,
+# the database contract, the runtime environment reference, and the images.
 
 name: ci
 
@@ -49,6 +49,61 @@ jobs:
       - run: pnpm --filter @vessel/api lint
 
       - run: pnpm --filter @vessel/api test -- --run
+
+  # ── the Go services ────────────────────────────────────────────────────────
+  # A matrix of one. apps/hub becomes the second entry the moment it has a
+  # go.mod, and nothing else in this job has to change to get it — which is the
+  # only reason a one-element matrix is worth the indirection.
+  go-check:
+    name: go · ${{ matrix.module }}
+    runs-on: ubuntu-latest
+    # The test step starts real Postgres and Redis containers (~14 s and ~11 s
+    # to become ready), so this job's floor is nowhere near zero and a hang
+    # looks a lot like slowness. 20 minutes is roughly 10x the observed run and
+    # stops a deadlocked -race test from holding a runner for the default six
+    # hours.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [apps/auth]
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # go-version-file rather than a pinned version string: go.mod already
+      # says 1.27.0 and a second copy here is a second thing to forget. Action
+      # inputs are paths from the repo root — `working-directory` above applies
+      # to `run:` steps only, not to these.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+
+      # gofmt has no --check and exits 0 whatever it finds, so the count of the
+      # files it WOULD rewrite is the gate. tee puts their names in the log:
+      # "expected 0, got 3" on its own tells you nothing about which three.
+      - name: gofmt
+        run: gofmt -l . | tee /dev/stderr | wc -l | grep -qx 0
+
+      - run: go vet ./...
+
+      - run: go build ./...
+
+      # SKIP_DOCKER_TESTS is deliberately NOT set. ubuntu-latest has a working
+      # Docker socket, so the testcontainers suites run here against real
+      # Postgres 16 and Redis 7, exactly as they do on a developer's machine.
+      # Skipping them would leave the store layer — the half that writes the
+      # rows and keys the TypeScript API reads on every authenticated request —
+      # covered only locally, which is very close to not covered.
+      #
+      # -race because this is a concurrent HTTP server sharing one pgx pool and
+      # one Redis client, and a data race is exactly the defect that passes
+      # every functional test. -count=1 because the result cache would
+      # otherwise replay yesterday's pass over today's flake.
+      - run: go test ./... -race -count=1
 
   # ── the database contract ──────────────────────────────────────────────────
   db-check:
@@ -128,6 +183,22 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # Context apps/auth, not the repo root: the Go module is self-contained, so
+      # the image needs nothing above that directory (apps/auth/Dockerfile
+      # explains why that is the opposite of the api image). Its own cache
+      # scope, because two build-push-action steps in one job otherwise share
+      # the default scope and each run evicts the other's layers.
+      - name: build vessel-auth
+        uses: docker/build-push-action@v6
+        with:
+          context: apps/auth
+          push: false
+          load: false
+          build-args: |
+            VERSION=${{ github.sha }}
+          cache-from: type=gha,scope=auth
+          cache-to: type=gha,mode=max,scope=auth
+
       # The edge is a stock Caddy image plus a config file, so there is nothing
       # to build — but a malformed Caddyfile fails at container start, which is
       # far too late. `caddy validate` catches it here.
@@ -135,6 +206,17 @@ jobs:
         run: |
           docker run --rm -v "$PWD/infra/edge/Caddyfile:/etc/caddy/Caddyfile:ro" \
             caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
+
+      # `compose config` RESOLVES env_file, and both api and auth load
+      # infra/compose/env/api.env — which is generated, gitignored, and so
+      # absent from a fresh checkout. Without this the next step dies with
+      # `env file .../env/api.env not found` before it validates anything. That
+      # is a latent failure, not a regression: this workflow has never run,
+      # because the repository has no remote yet. Reproduced locally against a
+      # bare checkout, then fixed here. The script needs only openssl, takes
+      # under a second, and the keypair it writes dies with the runner.
+      - name: generate the dev secrets compose resolves
+        run: bash scripts/gen-dev-secrets.sh
 
       # The compose file is the development contract; a typo in it breaks every
       # developer's stack and nothing else in CI would notice.
