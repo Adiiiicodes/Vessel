@@ -19,6 +19,11 @@ services:
       POSTGRES_DB: vessel
     ports: ["5432:5432"]
     volumes: ["pgdata:/var/lib/postgresql/data"]
+    # A Docker daemon restart (an upgrade, Docker Desktop starting, a laptop
+    # resume) otherwise leaves every container Exited and the stack silently
+    # down — indistinguishable from never having been built. `unless-stopped`
+    # brings them back but still honours a deliberate `compose stop`.
+    restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U vessel -d vessel"]
       interval: 5s
@@ -31,6 +36,7 @@ services:
     command: ["redis-server", "--appendonly", "yes"]
     ports: ["6379:6379"]
     volumes: ["redisdata:/data"]
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -48,6 +54,7 @@ services:
       MINIO_ROOT_PASSWORD: vessel-dev-secret
     ports: ["9000:9000", "9001:9001"]
     volumes: ["miniodata:/data"]
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "mc", "ready", "local"]
       interval: 5s
@@ -113,6 +120,7 @@ services:
       PREVIEW_PUBLIC_SCHEME: "https"
       CORE_SERVICES_URL: http://host.docker.internal:3000
     ports: ["3000:3000", "3100:3100"]
+    restart: unless-stopped
     volumes:
       # The API's job is to create and drive project containers, so it needs the
       # daemon. This is real privilege — access to the socket is access to the
@@ -137,6 +145,7 @@ services:
     depends_on:
       api: {condition: service_healthy}
     ports: ["80:80", "443:443"]
+    restart: unless-stopped
     volumes:
       - ../edge/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddydata:/data
