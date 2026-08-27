@@ -1,0 +1,291 @@
+// Command hubd is the Vessel realtime hub.
+//
+// It is the Go replacement for v1's Socket.io server: the WebSocket
+// endpoint every workspace collaborates over. docs/specs/socket-contract.md is
+// the wire contract and was written before this service existed, precisely so
+// the rewrite could not quietly drop a property of the thing it replaces.
+//
+// It shares datastores with the TypeScript API and with authd, and reads only:
+// `projects` and `team_members` to answer "may this user open this workspace",
+// `users` for the display name a presence entry carries, `project_containers`
+// for the workspace's lifecycle state, and the same Redis `revoked:*` keys the
+// API's request hot path consults. The one table it owns is
+// `workspace_sessions` (migrations/0004_hub_sessions.sql).
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
+
+	"vessel/apps/hub/internal/auth"
+	"vessel/apps/hub/internal/config"
+	"vessel/apps/hub/internal/health"
+	"vessel/apps/hub/internal/hub"
+	"vessel/apps/hub/internal/store/pg"
+	"vessel/apps/hub/internal/ws"
+)
+
+// Set at build time: -ldflags "-X main.version=..."
+var version = "dev"
+
+func main() {
+	showHelp := flag.Bool("help", false, "print usage and exit")
+	showVersion := flag.Bool("version", false, "print the version and exit")
+	flag.Parse()
+
+	if *showHelp {
+		usage()
+		return
+	}
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
+
+	cfg := config.MustLoad()
+	log := newLogger(cfg)
+	log.Info("starting",
+		"version", version, "addr", cfg.Addr(), "env", cfg.Env, "instance", cfg.InstanceID)
+
+	if err := run(cfg, log); err != nil {
+		log.Error("exited with error", "err", err)
+		os.Exit(1)
+	}
+	log.Info("stopped")
+}
+
+func usage() {
+	fmt.Fprintf(os.Stderr, `hubd — Vessel realtime hub
+
+Usage:
+  hubd [flags]
+
+Flags:
+  --help      print this message
+  --version   print the version
+
+Endpoints:
+  GET /ws              WebSocket upgrade. The access token is presented either as
+                       ?token=<jwt> or as Sec-WebSocket-Protocol: bearer, <jwt>.
+                       An unauthenticated connection is CLOSED WITH 4401.
+  GET /health/live     process liveness
+  GET /health/ready    a real round trip to Postgres and Redis
+
+Configuration is environment-only, and the service REFUSES TO START when a
+required variable is missing — reporting all of them at once.
+
+  Required:
+    DATABASE_URL             Postgres, shared with the TypeScript API
+    REDIS_URL                Redis, shared — the same revoked:* keys (auth.md 2)
+    JWT_PUBLIC_KEY           RS256 public key (PEM). Verify only; the hub never signs.
+
+  Optional:
+    HUB_PORT                 default 4100
+    HUB_HOST                 default 0.0.0.0
+    HUB_INSTANCE_ID          default the hostname
+    HUB_SEND_BUFFER          default 256 frames per connection
+    HUB_ALLOWED_ORIGINS      comma-separated browser Origins; empty = same-origin
+    HUB_API_BASE_URL         default http://localhost:3000
+    HUB_HEARTBEAT_INTERVAL   default 30s
+    HUB_SESSION_STALE_AFTER  default 10m
+    JWT_ISSUER               default vessel
+    JWT_ACCESS_EXPIRY        default 1h — accepts 7d as well as 168h
+    NODE_ENV                 default development
+    LOG_LEVEL                default info
+`)
+}
+
+func newLogger(cfg *config.Config) *slog.Logger {
+	level := slog.LevelInfo
+	switch cfg.LogLevel {
+	case "debug":
+		level = slog.LevelDebug
+	case "warn":
+		level = slog.LevelWarn
+	case "error":
+		level = slog.LevelError
+	}
+	// JSON in every environment: these logs are read by the same tooling that
+	// reads the TypeScript service's pino output, and a human-friendly format in
+	// development is a format the tooling cannot parse in development.
+	h := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level})
+	return slog.New(h).With("service", "hubd")
+}
+
+func run(cfg *config.Config, log *slog.Logger) error {
+	// CONNECTING IS NOT A BOOT REQUIREMENT. A datastore that is briefly
+	// unreachable — a rolling Postgres restart, a Redis failover — must not stop
+	// the service starting, because a process that refuses to boot cannot report
+	// WHY it is unhealthy. It starts, serves /health/live, and tells the truth on
+	// /health/ready until the dependency comes back.
+	//
+	// pgxpool dials lazily, so this only fails on a malformed DSN — which IS a
+	// configuration error and does stop the boot.
+	pool, err := pgxpool.New(context.Background(), cfg.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("postgres pool: %w", err)
+	}
+	defer pool.Close()
+
+	redisOpts, err := redis.ParseURL(cfg.RedisURL)
+	if err != nil {
+		return fmt.Errorf("redis url: %w", err)
+	}
+	rdb := redis.NewClient(redisOpts)
+	defer func() { _ = rdb.Close() }()
+
+	// A malformed key IS a configuration error and does stop the boot, unlike an
+	// unreachable datastore above. There is no useful degraded mode: every
+	// connection this service accepts is authenticated with it.
+	verifier, err := auth.New(cfg.JWTPublicKey, cfg.JWTIssuer, rdb)
+	if err != nil {
+		return fmt.Errorf("token verifier: %w", err)
+	}
+	log.Info("token verifier ready",
+		"issuer", cfg.JWTIssuer, "alg", auth.Algorithm, "access_ttl", cfg.AccessTTL.String())
+
+	store := pg.New(pool)
+
+	bootCtx, bootCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	teamsLanded, err := store.ResolveSchema(bootCtx)
+	if err != nil {
+		// Owner-only is the conservative fallback: it can only ever grant LESS
+		// access than the full rule, never more.
+		log.Warn("could not resolve optional schema; membership is owner-only until restart",
+			"err", err)
+	}
+	log.Info("workspace access rule resolved",
+		"team_members_table", teamsLanded,
+		"rule", map[bool]string{true: "owner OR team member", false: "owner only"}[teamsLanded])
+
+	bootCancel()
+
+	h := hub.New(hub.Options{
+		InstanceID: cfg.InstanceID,
+		SendBuffer: cfg.SendBuffer,
+		Log:        log,
+	})
+
+	socket := &ws.Handler{
+		Hub:            h,
+		Verifier:       verifier,
+		Dir:            store,
+		Log:            log,
+		OriginPatterns: cfg.OriginPatterns(),
+	}
+	if err := socket.Validate(); err != nil {
+		return err
+	}
+
+	mux := http.NewServeMux()
+	mux.Handle("GET /ws", socket)
+	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, r *http.Request) {
+		stats := h.Stats()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status": "ok", "version": version, "instance": cfg.InstanceID,
+			"rooms": stats.Rooms, "connections": stats.Connections,
+		})
+	})
+	// Deliberately distinct from /health/live. Liveness answers "is the process
+	// up"; readiness answers "can it serve", which for this service means a real
+	// round trip to Postgres (membership) and Redis (revocation) — it can accept
+	// nothing without both.
+	checker := &health.Checker{DB: pool, Redis: rdb}
+	mux.HandleFunc("GET /health/ready", func(w http.ResponseWriter, r *http.Request) {
+		rep := checker.Check(r.Context())
+		status := http.StatusOK
+		if !rep.Ready {
+			status = http.StatusServiceUnavailable
+		}
+		writeJSON(w, status, rep)
+	})
+
+	srv := &http.Server{
+		Addr:              cfg.Addr(),
+		Handler:           requestLogger(log)(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+		// NO ReadTimeout OR WriteTimeout. authd sets both, correctly, for
+		// request/response traffic. Setting them here would kill every WebSocket
+		// at the deadline regardless of how alive it is: the timeouts apply to
+		// the hijacked connection, and a collaboration socket is supposed to last
+		// hours. Liveness is the ping in internal/ws instead, which detects a dead
+		// peer without punishing a healthy idle one.
+		IdleTimeout: 120 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+	go func() {
+		log.Info("listening", "addr", srv.Addr, "send_buffer", cfg.SendBuffer)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+		log.Info("shutting down")
+		// Close the sockets FIRST, with 1001 "going away", then shut the server
+		// down. srv.Shutdown does not touch hijacked connections, so without this
+		// every browser would see an abrupt TCP reset and reconnect on a backoff
+		// it did not need to pay.
+		h.Shutdown("hub shutting down")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		return srv.Shutdown(shutdownCtx)
+	}
+}
+
+func requestLogger(log *slog.Logger) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// The /ws request lasts as long as the connection, so logging it on
+			// completion with a duration would produce one line per hour-long
+			// session and nothing at connect time. internal/ws logs the
+			// connection lifecycle itself; this wrapper stays out of its way.
+			if r.URL.Path == "/ws" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			start := time.Now()
+			rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+			next.ServeHTTP(rec, r)
+			log.Debug("request",
+				"method", r.Method, "path", r.URL.Path,
+				"status", rec.status, "duration_ms", time.Since(start).Milliseconds())
+		})
+	}
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("content-type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}

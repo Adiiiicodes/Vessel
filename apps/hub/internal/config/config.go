@@ -1,0 +1,265 @@
+// Package config loads and validates the hub's environment.
+//
+// Same shape and the same refusal-to-boot rule as apps/auth/internal/config —
+// struct tags are the specification, and a missing required value reports EVERY
+// missing name at once rather than the first. One-at-a-time validation turns a
+// misconfigured deploy into a sequence of restarts, each revealing one more
+// variable.
+//
+// ONE DELIBERATE DIFFERENCE FROM authd: durations here accept a `d` (day) unit.
+// The repo's `.env` carries `JWT_ACCESS_EXPIRY=7d` and `JWT_REFRESH_EXPIRY=180d`,
+// written for the TypeScript `ms()` parser, and Go's time.ParseDuration has no
+// day unit. authd worked around it by restating both values in the compose file
+// (see the comment on the `auth` service). That workaround is fine for one
+// service and a trap for the next one, which is why this loader parses the
+// spelling the file actually contains instead.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config is the hub's complete environment surface.
+//
+// Struct tags are the specification:
+//
+//	env      the variable name
+//	default  used when the variable is absent or empty
+//	required refuses to boot when absent, with no default
+type Config struct {
+	// --- Server ---
+	Port int    `env:"HUB_PORT" default:"4100"`
+	Host string `env:"HUB_HOST" default:"0.0.0.0"`
+	Env  string `env:"NODE_ENV" default:"development"`
+
+	// --- Datastores ---
+	// Shared with the TypeScript API and with authd: the hub reads the same
+	// `projects`/`users` rows and the same Redis revocation keys.
+	DatabaseURL string `env:"DATABASE_URL" required:"true"`
+	RedisURL    string `env:"REDIS_URL" required:"true"`
+
+	// --- Tokens ---
+	// VERIFY ONLY. The hub never signs anything, so it deliberately does not
+	// require JWT_PRIVATE_KEY: a service that cannot mint a token cannot leak
+	// the ability to mint one.
+	JWTPublicKey string `env:"JWT_PUBLIC_KEY" required:"true"`
+	JWTIssuer    string `env:"JWT_ISSUER" default:"vessel"`
+
+	// AccessTTL is not used to mint anything. It bounds how far in the past a
+	// revocation epoch can still matter, and is logged at boot so an operator
+	// can see which lifetime this process believes in.
+	AccessTTL time.Duration `env:"JWT_ACCESS_EXPIRY" default:"1h"`
+
+	// --- Realtime ---
+	// Per-connection outbound queue depth, in FRAMES. See internal/hub: a client
+	// that lets this fill is disconnected rather than allowed to block its room.
+	SendBuffer int `env:"HUB_SEND_BUFFER" default:"256"`
+
+	// Comma-separated Origin patterns a browser may connect from. Empty means
+	// same-origin only, which is coder/websocket's default.
+	AllowedOrigins string `env:"HUB_ALLOWED_ORIGINS"`
+
+	// --- Workspace heartbeats ---
+	// Where POST /workspaces/:id/heartbeat lives. The hub calls it with a
+	// CONNECTED USER'S bearer token; it has no service credential of its own yet.
+	APIBaseURL        string        `env:"HUB_API_BASE_URL" default:"http://localhost:3000"`
+	HeartbeatInterval time.Duration `env:"HUB_HEARTBEAT_INTERVAL" default:"30s"`
+
+	// --- Sessions ---
+	// Rows in workspace_sessions older than this, from ANY instance, are swept
+	// at boot: they belong to a hub that died without closing its connections.
+	SessionStaleAfter time.Duration `env:"HUB_SESSION_STALE_AFTER" default:"10m"`
+
+	// InstanceID identifies this replica in workspace_sessions.hub_instance and
+	// in the Redis fan-out envelope. Defaults to the hostname; override when two
+	// replicas share one.
+	InstanceID string `env:"HUB_INSTANCE_ID"`
+
+	// --- Logging ---
+	LogLevel string `env:"LOG_LEVEL" default:"info"`
+}
+
+// MissingError lists every required variable that was absent.
+type MissingError struct{ Names []string }
+
+func (e *MissingError) Error() string {
+	return fmt.Sprintf(
+		"missing required environment variable(s): %s",
+		strings.Join(e.Names, ", "),
+	)
+}
+
+// Load reads the environment into a Config, applying defaults and collecting
+// every validation failure before returning.
+//
+// `lookup` is injected so tests need no process environment; pass os.LookupEnv.
+func Load(lookup func(string) (string, bool)) (*Config, error) {
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
+	cfg := &Config{}
+	v := reflect.ValueOf(cfg).Elem()
+	t := v.Type()
+
+	var missing []string
+	var invalid []string
+
+	for i := 0; i < t.NumField(); i++ {
+		field := t.Field(i)
+		name := field.Tag.Get("env")
+		if name == "" {
+			continue
+		}
+
+		raw, ok := lookup(name)
+		raw = strings.TrimSpace(raw)
+		if !ok || raw == "" {
+			if field.Tag.Get("required") == "true" {
+				missing = append(missing, name)
+				continue
+			}
+			raw = field.Tag.Get("default")
+			if raw == "" {
+				continue
+			}
+		}
+
+		if err := assign(v.Field(i), raw); err != nil {
+			invalid = append(invalid, fmt.Sprintf("%s (%v)", name, err))
+		}
+	}
+
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return nil, &MissingError{Names: missing}
+	}
+	if len(invalid) > 0 {
+		sort.Strings(invalid)
+		return nil, fmt.Errorf("invalid environment value(s): %s", strings.Join(invalid, ", "))
+	}
+
+	// The PEM key arrives with LITERAL backslash-n, not newlines:
+	// `infra/compose/env/api.env` holds it on ONE line because a compose
+	// `env_file` has no multi-line value syntax, and the TypeScript API
+	// un-escapes it on load. Same file, same treatment, or the key does not
+	// parse at all — and `no PEM block found` reads like a bad key rather than a
+	// bad transcription of a good one. A key with real newlines passes through.
+	cfg.JWTPublicKey = strings.ReplaceAll(cfg.JWTPublicKey, `\n`, "\n")
+
+	if cfg.InstanceID == "" {
+		host, err := os.Hostname()
+		if err != nil || host == "" {
+			host = fmt.Sprintf("hubd-%d", os.Getpid())
+		}
+		cfg.InstanceID = host
+	}
+	if cfg.SendBuffer < 1 {
+		return nil, errors.New("invalid environment value(s): HUB_SEND_BUFFER (must be at least 1)")
+	}
+
+	return cfg, nil
+}
+
+// MustLoad is Load, but exits the process on failure — the only correct
+// behaviour for a service that cannot serve a single connection without its
+// configuration. Printed to stderr rather than logged, because the logger's own
+// level comes from the configuration that just failed to load.
+func MustLoad() *Config {
+	cfg, err := Load(os.LookupEnv)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "hub: refusing to start: %v\n", err)
+		os.Exit(1)
+	}
+	return cfg
+}
+
+func assign(f reflect.Value, raw string) error {
+	switch f.Interface().(type) {
+	case time.Duration:
+		d, err := ParseDuration(raw)
+		if err != nil {
+			return err
+		}
+		f.Set(reflect.ValueOf(d))
+		return nil
+	}
+
+	switch f.Kind() {
+	case reflect.String:
+		f.SetString(raw)
+	case reflect.Int, reflect.Int64:
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return errors.New("expected an integer")
+		}
+		f.SetInt(int64(n))
+	case reflect.Bool:
+		b, err := strconv.ParseBool(raw)
+		if err != nil {
+			return errors.New("expected true or false")
+		}
+		f.SetBool(b)
+	default:
+		return fmt.Errorf("unsupported field kind %s", f.Kind())
+	}
+	return nil
+}
+
+// dayValue matches the ONE spelling the TypeScript `ms()` parser produces and
+// Go's does not: a bare count of days, optionally fractional, optionally spelled
+// out. `7d`, `180 days`, `0.5d`.
+//
+// Nothing more is attempted. `ms()` accepts exactly one value+unit pair, so
+// `1d12h` is not a string that appears in any of this repo's env files, and
+// silently inventing a meaning for it is how two parsers start disagreeing.
+var dayValue = regexp.MustCompile(`^([0-9]*\.?[0-9]+)\s*(d|day|days)$`)
+
+// ParseDuration is time.ParseDuration plus a day unit.
+//
+// Exported because the day unit is the interoperability rule, not a private
+// convenience: anything else in this module that reads a duration out of the
+// shared `.env` has to accept the same spellings or the two disagree.
+func ParseDuration(raw string) (time.Duration, error) {
+	s := strings.TrimSpace(raw)
+	if m := dayValue.FindStringSubmatch(strings.ToLower(s)); m != nil {
+		days, err := strconv.ParseFloat(m[1], 64)
+		if err != nil {
+			return 0, errors.New("expected a duration like 30s, 15m, 168h or 7d")
+		}
+		return time.Duration(days * 24 * float64(time.Hour)), nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, errors.New("expected a duration like 30s, 15m, 168h or 7d")
+	}
+	return d, nil
+}
+
+// Addr is the listen address.
+func (c *Config) Addr() string { return fmt.Sprintf("%s:%d", c.Host, c.Port) }
+
+// IsProduction reports whether hardened defaults apply.
+func (c *Config) IsProduction() bool { return c.Env == "production" }
+
+// OriginPatterns splits HUB_ALLOWED_ORIGINS for coder/websocket's Accept.
+func (c *Config) OriginPatterns() []string {
+	if strings.TrimSpace(c.AllowedOrigins) == "" {
+		return nil
+	}
+	parts := strings.Split(c.AllowedOrigins, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
