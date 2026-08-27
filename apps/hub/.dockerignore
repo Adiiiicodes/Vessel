@@ -1,0 +1,27 @@
+# The build context is apps/hub/, not the repo root, so the repo-root
+# .dockerignore is never consulted for this image — Docker reads the one beside
+# the context. Everything the builder needs has to survive this file.
+#
+# Very little is excluded, and that is deliberate. *_test.go stays: `go build
+# ./cmd/hubd` does not compile test files, so they cost nothing in the binary,
+# and dropping them would make the context disagree with the module go.sum
+# describes.
+
+# Local `go build` output. ~20 MB each and never the binary the image should
+# ship — those are host builds, quite possibly with cgo on. `hubd` is gitignored
+# (.gitignore: apps/hub/hubd and apps/*/cmd/*/[a-z]*d); `hubctl` is NOT, because
+# the pattern only catches names ending in `d`, so it is named here explicitly.
+/hubd
+/hubctl
+/cmd/hubd/hubd
+/cmd/hubctl/hubctl
+
+# Placeholder from before the module had any files.
+.gitkeep
+
+# Documentation reaches nothing the compiler reads.
+*.md
+
+# The build instructions are not an input to the build.
+Dockerfile
+.dockerignore

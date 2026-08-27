@@ -32,8 +32,9 @@ api.vessel.localhost {
 	# checks the tokens minted here with the same RS256 public key and the same
 	# `revoked:*` keys in the same Redis (docs/specs/auth.md §2). Its own
 	# /auth/* implementation is deleted in T059 — this route is what makes that
-	# safe, because the surface it served is served here first. /ws moves to
-	# vessel-hub :4100 in M3; it is still the API's, below.
+	# safe, because the surface it served is served here first. /ws is no
+	# longer the API's either: it belongs to vessel-hub :4100, in the block
+	# below this one.
 	handle /auth/* {
 		reverse_proxy auth:4000 {
 			# The refresh cookie is set for the host the BROWSER asked for, so
@@ -47,6 +48,61 @@ api.vessel.localhost {
 			# cannot prepend a fake one. Setting it explicitly would replace
 			# the chain and throw away the only entry that is trustworthy.
 		}
+	}
+
+	# ── /ws* → the Go realtime hub (M3) ──────────────────────────────────────
+	#
+	# The same ordering rule as /auth/* above, for the same reason, and the
+	# reason it is safe to spell the matcher `/ws*`: nothing else on this API
+	# starts with those three characters (`/workspaces` and `/webhooks` do not).
+	#
+	# NO EXPLICIT UPGRADE DIRECTIVE, and none is available to write. Caddy has
+	# no `websocket` matcher and no upgrade sub-directive: reverse_proxy sees
+	# `Connection: Upgrade`, hijacks the connection and copies bytes both ways.
+	# Setting `header_up Connection`/`Upgrade` by hand is the classic nginx habit
+	# and here it is actively wrong — those are hop-by-hop headers Caddy manages
+	# itself. The app.vessel.localhost site says the same thing about Next's HMR
+	# socket. Verified, not assumed: wss:// through this block upgrades with
+	# exactly what is written here and nothing more.
+	handle /ws* {
+		reverse_proxy hub:4100 {
+			# Host survives the hop because the hub's Origin check compares the
+			# browser's Origin against the Host it was asked for
+			# (coder/websocket, HUB_ALLOWED_ORIGINS). Rewrite the Host to `hub`
+			# and every legitimate connection looks cross-origin.
+			header_up Host {host}
+			header_up X-Forwarded-Proto {scheme}
+
+			# Flush every write immediately, never buffer. A hijacked WebSocket
+			# bypasses the buffering path entirely, so this is for the
+			# non-upgrade traffic on the same route — a plain GET /ws being
+			# rejected, and any streaming fallback added later.
+			flush_interval -1
+
+			# NO deadline on a streaming response. Zero is already the default;
+			# writing it down is the point, because this is the one route where
+			# a connection is EXPECTED to live for hours and a global timeout
+			# added later must not start cutting editors off silently. Detecting
+			# a dead peer is hubd's job and it does it with a 30 s ping (T065),
+			# which is the layer that can tell a dead socket from an idle one.
+			stream_timeout 0
+
+			# On `caddy reload` give live sockets 30 s to drain rather than
+			# severing every open editor at the instant the config changes.
+			stream_close_delay 30s
+		}
+	}
+
+	# ── /health/hub → the hub's READINESS ────────────────────────────────────
+	# The hub publishes no host port, so without this there is no way to ask it
+	# whether it can still reach Postgres and Redis short of `compose exec`.
+	# Readiness, not liveness, and deliberately the opposite of the container's
+	# own HEALTHCHECK: a probe that decides whether to KILL the process must not
+	# depend on Postgres, and a probe answering a human asking "can it serve"
+	# must.
+	handle /health/hub {
+		rewrite * /health/ready
+		reverse_proxy hub:4100
 	}
 
 	# ── everything else → the TypeScript API ─────────────────────────────────
