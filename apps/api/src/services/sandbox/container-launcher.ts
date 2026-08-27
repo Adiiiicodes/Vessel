@@ -27,6 +27,11 @@ import { buildOpencodeConfigContent } from '../controller/opencode-config.js';
  *
  * Single-engine projects never bind it — the binding just sits idle.
  */
+/**
+ * The primary dev server's port INSIDE the container. The same number in every
+ * container — namespaces make them unrelated — and never allocated (ADR-0001).
+ */
+export const CONTAINER_PREVIEW_PORT = 3000;
 export const MOBILE_DEV_SERVER_PORT = 3001;
 
 export interface LaunchSpec {

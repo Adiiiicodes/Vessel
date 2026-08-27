@@ -16,17 +16,28 @@ import { PortAllocator } from './port-allocator.js';
 import {
   ContainerLauncher,
   resolveSandboxContainer,
+  CONTAINER_PREVIEW_PORT,
   MOBILE_DEV_SERVER_PORT,
 } from './container-launcher.js';
 import { DiagnosticBuffer } from './diagnostic-buffer.js';
 import { VolumeService } from './volume.service.js';
 import { dehydrationFailuresTotal } from '../project/metrics.js';
 import { clearPreviewReadiness } from './preview-readiness.js';
+import { BACKEND_INTERNAL_PORT } from './backend-health.js';
 
 // ── ContainerService ─────────────────────────────────────────────────────────
 
 export class ContainerService {
   private readonly containerTtlSeconds: number;
+  /**
+   * KEPT DELIBERATELY, and currently unused for preview/backend ports.
+   *
+   * ADR-0001 removed the only two callers: nothing about a sandbox is
+   * host-bound any more. The class and the `port_allocations` table are correct
+   * and were expensive to get right (range scan, unique constraint, a bounded
+   * self-heal for the desync between the table and its consumer). A genuinely
+   * host-bound service later should use this rather than reinvent it.
+   */
   readonly portAllocator: PortAllocator;
   readonly containerLauncher: ContainerLauncher;
   readonly diagnostics: DiagnosticBuffer;
@@ -1068,8 +1079,6 @@ export class ContainerService {
 
     // Release Redis port allocations — frees the ports for other warm/resumed
     // containers.
-    if (row.preview_port) await this.portAllocator.release(row.preview_port);
-    if (row.backend_port) await this.portAllocator.release(row.backend_port);
 
     this.log?.info(
       { projectId, containerId: row.container_id },
@@ -1712,8 +1721,6 @@ export class ContainerService {
       touchLastStoppedAt: true,
     });
 
-    if (row.preview_port) await this.portAllocator.release(row.preview_port);
-    if (row.backend_port) await this.portAllocator.release(row.backend_port);
 
     this.log?.info({ projectId, containerId: row.container_id }, 'project_container_stopped');
   }
@@ -1736,8 +1743,6 @@ export class ContainerService {
 
     // Release port allocations in Redis (project deleted — ports are free again).
     // Ports may be NULL on a row that was previously stopped.
-    if (row.preview_port) await this.portAllocator.release(row.preview_port);
-    if (row.backend_port) await this.portAllocator.release(row.backend_port);
 
     await this.transitionStatus({ projectId }, 'destroyed');
 
@@ -1802,8 +1807,6 @@ export class ContainerService {
           nullPorts: true,
           touchLastStoppedAt: true,
         });
-        if (row.preview_port) await this.portAllocator.release(row.preview_port);
-        if (row.backend_port) await this.portAllocator.release(row.backend_port);
         this.log?.warn(
           { projectId: row.project_id, containerId: row.container_id, reason },
           'container_state_reconciled_to_stopped',
@@ -1904,8 +1907,6 @@ export class ContainerService {
           nullPorts: true,
           touchLastStoppedAt: true,
         });
-        if (row.preview_port) await this.portAllocator.release(row.preview_port);
-        if (row.backend_port) await this.portAllocator.release(row.backend_port);
         this.log?.warn(
           {
             projectId: row.project_id,
@@ -2270,30 +2271,6 @@ interface BuildReservation {
   backendPort: number;
 }
 
-/**
- * Train #28 — detect a Postgres unique-violation (`23505`) on one of the two
- * `warm_containers` port columns.
- *
- * Root cause of the live incident: `PortAllocator.allocate` is atomic against
- * `port_allocations`, but a `warm_containers` row can independently keep
- * squatting on a port after its `port_allocations` entry has already been
- * released elsewhere (a stale 'claimed'/'building'/'reaping' orphan left by a
- * redeploy — see `pruneOrphanedRows`'s docstring). When that happens the
- * allocator legitimately re-hands the port and `insertBuilding`'s INSERT into
- * `warm_containers` collides with the still-present orphan row. Named to the
- * two UNIQUE columns declared in migration 019 so a coincidental 23505 from
- * some other constraint is never misclassified as a port conflict.
- */
-function isWarmContainerPortConflict(err: unknown): boolean {
-  if (err === null || typeof err !== 'object') return false;
-  const e = err as { code?: unknown; constraint?: unknown };
-  return (
-    e.code === '23505' &&
-    (e.constraint === 'warm_containers_preview_port_key' ||
-      e.constraint === 'warm_containers_backend_port_key')
-  );
-}
-
 export class WarmContainerPool {
   private readonly targetSize: number;
   private readonly safetyIntervalMs: number;
@@ -2367,8 +2344,10 @@ export class WarmContainerPool {
       void this.reconcilePool().catch(() => undefined);
       return {
         containerId: row.container_id,
-        previewPort: row.preview_port,
-        backendPort: row.backend_port,
+        // Fixed container-internal ports (ADR-0001) — warm_containers no longer
+        // stores them, because every container would store the same two numbers.
+        previewPort: CONTAINER_PREVIEW_PORT,
+        backendPort: BACKEND_INTERNAL_PORT,
         imageId: row.image_id,
         host: row.host,
       };
@@ -2446,75 +2425,30 @@ export class WarmContainerPool {
   }
 
   /**
-   * Train #28 — allocate both ports and insert the 'building' row, retrying
-   * ONCE if the insert collides with a `warm_containers` row still squatting
-   * on one of them (see `isWarmContainerPortConflict`).
+   * Register a building warm container.
    *
-   * On conflict, the port named by the violated constraint is re-allocated by
-   * calling `allocate()` again for that SAME kind — WITHOUT releasing the
-   * `port_allocations` row we just won for it. That row is what should have
-   * existed all along (`warm_containers` genuinely holds this port; the
-   * desync was that `port_allocations` had forgotten it), so leaving it in
-   * place is the self-heal: `allocate()`'s range scan always starts at `min`,
-   * so releasing first would just hand the identical port straight back out
-   * on the very next call, looping on the same 23505 forever. Leaving it
-   * reserved makes the next `allocate()` skip past it to a genuinely free
-   * port instead. The sibling (non-conflicting) port is untouched either way.
+   * There is nothing to allocate. ADR-0001: sandboxes publish no host ports, so
+   * a container serves its dev server on :3000 and its backend on :5000 inside
+   * its OWN network namespace — the same numbers in every container, unrelated
+   * to each other, reachable by bridge IP.
    *
-   * Bounded: a second collision is a real problem (e.g. the range is
-   * exhausted or genuinely racing) and is left to the caller's normal failure
-   * handling rather than retried forever.
+   * What this replaces is worth remembering. It used to `allocate('preview')`
+   * and `allocate('backend')` against a shared 8100-8200 host range, which
+   * capped the platform at ~100 concurrent workspaces, and carried a bounded
+   * retry to self-heal a 23505 when `warm_containers` and `port_allocations`
+   * disagreed about who held a port. All of it existed to manage scarcity that
+   * publishing itself manufactured.
    */
-  private async allocatePortsAndInsertBuilding(
-    containerId: string,
-  ): Promise<{ previewPort: number; backendPort: number }> {
-    const previewPort = await this.portAllocator.allocate('preview', containerId);
-    const backendPort = await this.portAllocator.allocate('backend', containerId);
-    try {
-      await this.repo.insertBuilding({
-        containerId,
-        previewPort,
-        backendPort,
-        imageId: this.imageId,
-        host: this.poolHost,
-      });
-      return { previewPort, backendPort };
-    } catch (err) {
-      if (!isWarmContainerPortConflict(err)) throw err;
-      const conflictedOnPreview =
-        (err as { constraint?: string }).constraint === 'warm_containers_preview_port_key';
-      this.log.warn(
-        { containerId, previewPort, backendPort, conflictedOnPreview, err },
-        'resume_port_conflict_reallocated',
-      );
-      // Deliberately do NOT release the conflicting port's `port_allocations`
-      // row before reallocating: that row is what SHOULD have existed all
-      // along (warm_containers really does hold this port), so leaving it in
-      // place is the self-heal for the desync that caused the collision.
-      // Releasing it first would just hand the identical port straight back
-      // out on the very next scan (allocate() always starts from `min`),
-      // looping on the same 23505 forever. Calling allocate() again for the
-      // SAME kind — without releasing anything — naturally skips the
-      // now-correctly-reserved port and returns the next free one.
-      let finalPreviewPort = previewPort;
-      let finalBackendPort = backendPort;
-      if (conflictedOnPreview) {
-        finalPreviewPort = await this.portAllocator.allocate('preview', containerId);
-      } else {
-        finalBackendPort = await this.portAllocator.allocate('backend', containerId);
-      }
-      // Not wrapped again: one bounded retry only. A second collision here
-      // propagates to the caller's own cleanup (buildWarmContainer/reserveSlot
-      // already release whatever they hold on any thrown error).
-      await this.repo.insertBuilding({
-        containerId,
-        previewPort: finalPreviewPort,
-        backendPort: finalBackendPort,
-        imageId: this.imageId,
-        host: this.poolHost,
-      });
-      return { previewPort: finalPreviewPort, backendPort: finalBackendPort };
-    }
+  private async insertBuildingWarmContainer(containerId: string): Promise<{
+    previewPort: number;
+    backendPort: number;
+  }> {
+    await this.repo.insertBuilding({
+      containerId,
+      imageId: this.imageId,
+      host: this.poolHost,
+    });
+    return { previewPort: CONTAINER_PREVIEW_PORT, backendPort: BACKEND_INTERNAL_PORT };
   }
 
   /**
@@ -2679,7 +2613,7 @@ export class WarmContainerPool {
   private async reserveSlot(): Promise<BuildReservation> {
     const containerId = crypto.randomUUID();
     try {
-      const { previewPort, backendPort } = await this.allocatePortsAndInsertBuilding(containerId);
+      const { previewPort, backendPort } = await this.insertBuildingWarmContainer(containerId);
       return { containerId, previewPort, backendPort };
     } catch (err) {
       await this.portAllocator.releaseByOwner(containerId).catch(() => undefined);
@@ -2735,7 +2669,7 @@ export class WarmContainerPool {
     let backendPort: number | null = null;
     let dockerContainerId: string | null = null;
     try {
-      const ports = await this.allocatePortsAndInsertBuilding(containerId);
+      const ports = await this.insertBuildingWarmContainer(containerId);
       previewPort = ports.previewPort;
       backendPort = ports.backendPort;
 

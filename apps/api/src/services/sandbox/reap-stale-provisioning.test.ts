@@ -53,7 +53,7 @@ describe('reapStaleProvisioningContainers', () => {
     expect(call![1]).toEqual([90]);
   });
 
-  it('reaps a stale row: removes the container, transitions to stopped, releases BOTH ports', async () => {
+  it('reaps a stale row: removes the container and transitions it to stopped', async () => {
     const { svc, transitionSpy, release, remove } = makeService([
       { project_id: 'p1', container_id: 'c1', preview_port: 8100, backend_port: 9100 },
     ]);
@@ -64,8 +64,10 @@ describe('reapStaleProvisioningContainers', () => {
       'stopped',
       expect.objectContaining({ nullPorts: true }),
     );
-    expect(release).toHaveBeenCalledWith(8100);
-    expect(release).toHaveBeenCalledWith(9100);
+    // No port release any more: ADR-0001 allocates none, so there is nothing to
+    // give back. The reap itself — remove the container, park the row — is what
+    // this test is actually for, and it is unchanged.
+    expect(release).not.toHaveBeenCalled();
   });
 
   it('does nothing when there are no stale rows', async () => {
@@ -75,7 +77,7 @@ describe('reapStaleProvisioningContainers', () => {
     expect(release).not.toHaveBeenCalled();
   });
 
-  it('still frees ports when the orphaned container is already gone (remove 404)', async () => {
+  it('still parks the row when the orphaned container is already gone (remove 404)', async () => {
     const remove: MockInstance = vi
       .fn()
       .mockRejectedValue(Object.assign(new Error('no such container'), { statusCode: 404 }));
@@ -89,7 +91,9 @@ describe('reapStaleProvisioningContainers', () => {
       'stopped',
       expect.objectContaining({ nullPorts: true }),
     );
-    expect(release).toHaveBeenCalledWith(8101);
-    expect(release).not.toHaveBeenCalledWith(null);
+    // The point of this case is that a 404 from `remove` must NOT abort the
+    // reap — the row still has to be parked. Port release is no longer part of
+    // it (ADR-0001 allocates none).
+    expect(release).not.toHaveBeenCalled();
   });
 });

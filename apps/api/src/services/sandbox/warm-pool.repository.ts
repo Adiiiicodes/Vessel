@@ -14,8 +14,6 @@ export type WarmContainerStatus = 'building' | 'available' | 'claimed' | 'reapin
 
 export interface WarmContainerRow {
   container_id: string;
-  preview_port: number;
-  backend_port: number;
   image_id: string;
   host: string;
   status: WarmContainerStatus;
@@ -25,8 +23,6 @@ export interface WarmContainerRow {
 
 export interface InsertBuildingInput {
   containerId: string;
-  previewPort: number;
-  backendPort: number;
   imageId: string;
   host: string;
 }
@@ -89,9 +85,9 @@ export class WarmPoolRepository {
   async insertBuilding(input: InsertBuildingInput): Promise<void> {
     await this.db.query(
       `INSERT INTO warm_containers
-         (container_id, preview_port, backend_port, image_id, host, status)
-       VALUES ($1, $2, $3, $4, $5, 'building')`,
-      [input.containerId, input.previewPort, input.backendPort, input.imageId, input.host] as unknown[],
+         (container_id, image_id, host, status)
+       VALUES ($1, $2, $3, 'building')`,
+      [input.containerId, input.imageId, input.host] as unknown[],
     );
     this.log?.info({ op: 'warm_pool.insert_building', containerId: input.containerId }, 'warm_pool_insert_building');
   }
