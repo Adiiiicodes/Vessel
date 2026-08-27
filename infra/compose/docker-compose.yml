@@ -89,9 +89,12 @@ services:
       # bridge IP on this network (ADR-0001 — no host port publishing).
       SANDBOX_NETWORK_NAME: vessel_sandbox
       SANDBOX_PUBLISH_HOST_PORTS: "false"
-      # 16 GB laptop with ~7 GB usable. the previous default of 5 warm
-      # containers would exhaust it — see .agent/memory.md.
-      WARM_POOL_TARGET_SIZE: "1"
+      # 0 until the sandbox base image exists (T040-T044). With a target above
+      # zero the pool retries on a loop and fills the log with
+      # `No such image: sandbox-base` — noise that hides real errors. Raise this
+      # to 1 once T044 builds the image; NOT to the previous default of 5, which
+      # would exhaust a 16 GB laptop's ~7 GB of usable RAM (see .agent/memory.md).
+      WARM_POOL_TARGET_SIZE: "0"
       # Off until the sandbox base image and squid egress proxy exist.
       EGRESS_PROXY_ENFORCED: "false"
       GVISOR_RUNTIME_NAME: ""
@@ -99,6 +102,15 @@ services:
       APPARMOR_PROFILE_NAME: ""
       PREVIEW_PROXY_ENABLED: "true"
       PREVIEW_PROXY_PORT: "3100"
+      # REQUIRED for the proxy to bind at all. Without it the server logs
+      # `preview_proxy_no_host_suffix_set_skipping_bind` and never listens, so
+      # the edge's *.live route answers 502 — the proxy derives the project id
+      # from the subdomain, and with no suffix it has no way to know where the id
+      # ends and the domain begins.
+      PREVIEW_HOST_SUFFIX: ".live.vessel.localhost"
+      # The edge terminates TLS, so preview URLs handed to a browser are https
+      # even though the hop from Caddy to the proxy is plain http.
+      PREVIEW_PUBLIC_SCHEME: "https"
       CORE_SERVICES_URL: http://host.docker.internal:3000
     ports: ["3000:3000", "3100:3100"]
     volumes:
@@ -116,7 +128,29 @@ services:
     extra_hosts: ["host.docker.internal:host-gateway"]
     networks: [backend, sandbox]
 
+  # ── PART 1: the edge ───────────────────────────────────────────────────────
+  # Every request enters here. In production this is the only container with a
+  # public port; the API's own 3000/3100 above are published only so a developer
+  # can bypass the edge when debugging.
+  edge:
+    image: caddy:2-alpine
+    depends_on:
+      api: {condition: service_healthy}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ../edge/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2019/config/"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    networks: [backend]
+
 volumes:
+  caddydata:
+  caddyconfig:
   pgdata:
   redisdata:
   miniodata:

@@ -1,0 +1,74 @@
+# vessel-edge — PART 1 of the three-part architecture.
+#
+# Every request enters here. Caddy terminates TLS and routes by hostname to the
+# service that owns that surface. In production this is the only container with
+# a public port; in development it is the same file with `.localhost` names and
+# Caddy's internal CA instead of a real certificate.
+#
+# Host names resolve without touching /etc/hosts on most systems: `.localhost`
+# is reserved (RFC 6761) and systemd-resolved answers it as 127.0.0.1. See
+# docs/local-hostnames.md if yours does not.
+
+{
+	# Never attempt ACME for .localhost — there is no public DNS to validate
+	# against. The internal issuer signs with Caddy's own CA, which is why curl
+	# needs -k (or you can trust the CA: see the docs file).
+	local_certs
+	admin :2019
+}
+
+# ── The API ──────────────────────────────────────────────────────────────────
+api.vessel.localhost {
+	# /auth/* and /ws will move to the Go services in M2/M3 (vessel-auth :4000,
+	# vessel-hub :4100). Until those exist the API owns both surfaces, so there
+	# is nothing to split yet — the routes are documented in .agent/context.md §2
+	# and belong here when the services land, not before.
+	reverse_proxy api:3000 {
+		# The API builds absolute preview and callback URLs from the incoming
+		# Host, so the original host must survive the hop.
+		header_up Host {host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}
+
+# ── Live project previews ────────────────────────────────────────────────────
+# `<workspaceId>.live.vessel.localhost` reaches the preview proxy, which runs in
+# the same process as the API on :3100 (ADR-0004 — one process, two ports).
+#
+# The Host header is load-bearing here, not just polite: the proxy extracts the
+# project id from the subdomain (extractProjectIdFromHost in
+# preview-proxy.util.ts). Rewrite the Host and every preview 404s.
+*.live.vessel.localhost {
+	reverse_proxy api:3100 {
+		header_up Host {host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}
+
+# ── The web app ──────────────────────────────────────────────────────────────
+# PART 3. Containerised for development only; production is on Vercel, which is
+# why this is the one route that does not exist in the production Caddyfile.
+# apps/web has no source yet — this returns 502 until it does, deliberately
+# rather than silently, so the gap is visible.
+app.vessel.localhost {
+	reverse_proxy web:3000 {
+		header_up Host {host}
+	}
+	handle_errors {
+		respond "vessel-web is not running yet (apps/web has no source — M3)." 502
+	}
+	log {
+		output stdout
+		format console
+	}
+}
