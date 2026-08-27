@@ -41,6 +41,14 @@ jobs:
       # to a regenerated lockfile floating a transitive dependency.
       - run: pnpm install --frozen-lockfile
 
+      # The realtime contract exists in two languages (packages/contract and
+      # apps/hub/internal/contract), and `go build` passes happily when they
+      # drift — T064 proved it by deleting a Go constant and watching vet stay
+      # green. This is the only thing that notices. The build step is required:
+      # the checker reads packages/contract/dist, which is gitignored.
+      - run: pnpm --filter @vessel/contract build
+      - run: pnpm check:contract
+
       - run: pnpm --filter @vessel/api typecheck
 
       # --max-warnings 0 is in the package script. It matters: typecheck does NOT
@@ -66,7 +74,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [apps/auth]
+        module: [apps/auth, apps/hub]
     defaults:
       run:
         working-directory: ${{ matrix.module }}
