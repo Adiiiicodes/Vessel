@@ -12,6 +12,12 @@
  * was granted, so a file someone else was editing showed a full-screen "locked"
  * overlay and NOTHING to read. The contract's `file:read` needs no lock: the tab
  * opens either way, and the lock decides whether the editor is writable.
+ *
+ * A LOCK IS PER FILE, NOT PER TAB (T086). A file open in both editor groups is
+ * one `file:open` and one lock; closing one of the two tabs must NOT emit
+ * `file:close`, or the split would release a lock the other half is still
+ * editing behind. `closeFile` asks the store whether anything still has the
+ * file open and only then tells the hub.
  */
 
 'use client';
@@ -25,6 +31,7 @@ import {
   selectSelf,
   selectSocket,
   useWorkspaceStore,
+  type GroupId,
 } from '@/stores/workspace';
 
 export interface FileLocksApi {
@@ -37,9 +44,9 @@ export interface FileLocksApi {
   isLockedByOther(path: string): boolean;
   holderOf(path: string): ActorRef | null;
   /** Open a tab: request the lock and the content, in that order. */
-  openFile(path: string): void;
-  /** Close the tab and release the lock. */
-  closeFile(path: string): void;
+  openFile(path: string, groupId?: GroupId): void;
+  /** Close the tab; release the lock only if no group still shows the file. */
+  closeFile(path: string, groupId?: GroupId): void;
   /** Full-content save through `file:write`. Dirty clears on `file:written`. */
   saveFile(path: string, content: string): void;
 }
@@ -71,10 +78,10 @@ export function useFileLocks(): FileLocksApi {
   );
 
   const openFile = useCallback(
-    (path: string) => {
+    (path: string, groupId?: GroupId) => {
       const store = useWorkspaceStore.getState();
       const already = store.openFiles[path];
-      store.openFile(path, already ? undefined : { lockedBy: holderOf(path) });
+      store.openFile(path, already ? undefined : { lockedBy: holderOf(path) }, groupId);
       if (already) return;
 
       socket?.emit(ClientEvents.FileOpen, { path });
@@ -84,8 +91,11 @@ export function useFileLocks(): FileLocksApi {
   );
 
   const closeFile = useCallback(
-    (path: string) => {
-      useWorkspaceStore.getState().closeFile(path);
+    (path: string, groupId?: GroupId) => {
+      useWorkspaceStore.getState().closeFile(path, groupId);
+      // `openFiles` still holds the record iff SOME group still has the tab, so
+      // this is the one question that decides whether the lock goes back.
+      if (useWorkspaceStore.getState().openFiles[path]) return;
       socket?.emit(ClientEvents.FileClose, { path });
     },
     [socket],

@@ -30,6 +30,8 @@ const stub = vi.hoisted(() => {
     updateOptions: vi.fn(),
     executeEdits: vi.fn(),
     getValue: vi.fn(() => ''),
+    // T086 registers a focus listener to decide which editor group is active.
+    onDidFocusEditorWidget: vi.fn(() => ({ dispose: vi.fn() })),
   };
   class Range {
     constructor(
@@ -93,6 +95,7 @@ const REMOTE_EVENTS = [
 function renderEditor(socket: ReturnType<typeof createFakeSocket>) {
   return render(
     <CodeEditor
+      groupId="left"
       monacoRef={vi.fn()}
       editorRef={vi.fn()}
       cursorPosition={vi.fn()}

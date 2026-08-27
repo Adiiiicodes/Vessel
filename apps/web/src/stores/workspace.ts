@@ -29,6 +29,18 @@
  * prop, and drilling it through the workbench shell would re-render every one
  * of them whenever the shell re-rendered for any other reason. It is written
  * once per connection, so selecting it is stable.
+ *
+ * TWO EDITOR GROUPS (T086). `openFiles` is keyed by PATH and holds everything
+ * that is true of a file wherever it is shown — its content, its dirty flag,
+ * its revision, who holds its lock. The GROUPS hold which tabs are where: an
+ * ordered list of paths, one active tab, and one Monaco view state per path.
+ * That division is what makes the same file in two groups one model with two
+ * cursors: the model is keyed by path (`code-editor/model-registry`), the
+ * cursor is keyed by group AND path. `openOrder`, `activePath` and `editor` are
+ * DERIVED from the groups on every group mutation — see `withDerived` — so the
+ * dozen components written against the single-group store did not have to
+ * change, and so `reconcile()` disposes a model only when the LAST group
+ * showing it lets go.
  */
 
 import { create } from 'zustand';
@@ -79,17 +91,47 @@ export interface OpenFile {
    */
   revision: number;
   /**
-   * Monaco's cursor + scroll state, saved when this tab loses focus and
-   * restored when it regains it. `unknown` rather than
-   * `monaco.editor.ICodeEditorViewState` so this module does not drag the whole
-   * of monaco-editor into every consumer's type graph; the editor casts it back.
-   */
-  viewState: unknown | null;
-  /**
    * Who else holds the lock on this path. Non-null ⇒ the editor shows this
    * file READ-ONLY with a banner naming the holder — it does not unmount.
    */
   lockedBy: ActorRef | null;
+}
+
+/**
+ * An editor group: a column of tabs with its own active tab.
+ *
+ * There are exactly two ids, and they are `left` and `right` rather than
+ * generated, because that is the whole vocabulary the UI has: a split makes the
+ * other one, closing its last tab collapses it, and a stable id means a tab
+ * dragged across and back lands where it started. A generated id would need a
+ * separate ordering list and would make every test say `groups[ids[1]]`.
+ *
+ * `viewStates` is per GROUP as well as per path, and that is the difference
+ * between a split view and two windows onto the same scroll position: the model
+ * is shared (one `ITextModel`, keyed by path, so an edit on the left appears on
+ * the right) while the cursor, the selection, the scroll offset and the folded
+ * regions are not. `unknown` rather than `ICodeEditorViewState` so this module
+ * does not drag the whole of monaco-editor into every consumer's type graph;
+ * the editor casts it back.
+ */
+export type GroupId = 'left' | 'right';
+
+export interface EditorGroup {
+  id: GroupId;
+  /** Tab order, left to right. */
+  openOrder: string[];
+  /** This group's active tab. Null only while the group is empty. */
+  activePath: string | null;
+  /** Monaco view state per path, for THIS group's editor. */
+  viewStates: Record<string, unknown>;
+}
+
+/** The two ids, in the order they are laid out. */
+export const GROUP_IDS: readonly GroupId[] = ['left', 'right'];
+
+/** The other one. A split from `left` opens `right` and vice versa. */
+export function siblingGroup(id: GroupId): GroupId {
+  return id === 'left' ? 'right' : 'left';
 }
 
 /**
@@ -162,20 +204,35 @@ export interface WorkspaceStore {
 
   // ── files ──
   openFiles: Record<string, OpenFile>;
+  /**
+   * DERIVED from the groups: every open path, group order then tab order, with
+   * duplicates removed. It is what `reconcile()` frees models against, so a file
+   * open in BOTH groups appears once and its model survives closing either one.
+   */
   openOrder: string[];
+  /** DERIVED: the active group's active tab. */
   activePath: string | null;
+
+  groups: Record<GroupId, EditorGroup>;
+  /** Which groups exist right now, laid out left to right. */
+  groupOrder: GroupId[];
+  /** The group a bare `openFile` lands in and Ctrl+S saves from. */
+  activeGroupId: GroupId;
+
   cursorPosition: CursorPosition;
 
   /**
-   * The mounted Monaco namespace and editor.
+   * The mounted Monaco namespace and the editor of each group.
    *
    * They live here for the same reason the socket does: the toolbar, the
    * settings sheet and the editor panel all need them, they are assigned
-   * exactly once (in `onMount`) and never again, and the alternative is the
-   * `editor`/`monaco` state-plus-ref pair the page kept in order to hand them
-   * back down through four levels of props.
+   * exactly once per group (in `onMount`) and never again, and the alternative
+   * is the `editor`/`monaco` state-plus-ref pair the page kept in order to hand
+   * them back down through four levels of props. `editor` is DERIVED — it is
+   * the active group's, which is the one the toolbar's commands should act on.
    */
   monaco: Monaco | null;
+  editors: Record<GroupId, monacoNs.editor.IStandaloneCodeEditor | null>;
   editor: monacoNs.editor.IStandaloneCodeEditor | null;
 
   // ── terminals ──
@@ -211,20 +268,29 @@ export interface WorkspaceStore {
   renameLocks(from: string, to: string): void;
 
   // ── actions: files ──
-  openFile(path: string, init?: Partial<OpenFile>): void;
-  closeFile(path: string): void;
+  /** Open (or focus) `path` in `groupId`, defaulting to the active group. */
+  openFile(path: string, init?: Partial<OpenFile>, groupId?: GroupId): void;
+  /** Close in ONE group, or — with no group — everywhere the file is open. */
+  closeFile(path: string, groupId?: GroupId): void;
   setActivePath(path: string | null): void;
+  setGroupActivePath(groupId: GroupId, path: string | null): void;
+  setActiveGroup(groupId: GroupId): void;
+  /** Show `path` (default: the active tab) in the OTHER group and focus it. */
+  splitEditor(path?: string): void;
+  /** Move a tab between groups, or reorder it within one. */
+  moveTab(path: string, from: GroupId, to: GroupId, index?: number): void;
   setFileContent(path: string, content: string, revision: number): void;
   setBaselineContent(path: string, content: string): void;
   setFileRevision(path: string, revision: number): void;
   markFileDirty(path: string, dirty: boolean): void;
-  setFileViewState(path: string, viewState: unknown): void;
+  setFileViewState(groupId: GroupId, path: string, viewState: unknown): void;
   setFileLockedBy(path: string, lockedBy: ActorRef | null): void;
   renameOpenFile(from: string, to: string): void;
   setCursorPosition(position: CursorPosition): void;
   setEditorInstances(
     monaco: Monaco,
     editor: monacoNs.editor.IStandaloneCodeEditor,
+    groupId: GroupId,
   ): void;
 
   // ── actions: cursors ──
@@ -252,6 +318,13 @@ export interface WorkspaceStore {
   reset(): void;
 }
 
+const emptyGroup = (id: GroupId): EditorGroup => ({
+  id,
+  openOrder: [],
+  activePath: null,
+  viewStates: {},
+});
+
 /** Everything that is not an action. `reset()` restores exactly this. */
 const initialState = {
   workspaceId: null,
@@ -269,8 +342,18 @@ const initialState = {
   openFiles: {} as Record<string, OpenFile>,
   openOrder: [] as string[],
   activePath: null,
+  groups: { left: emptyGroup('left'), right: emptyGroup('right') } as Record<
+    GroupId,
+    EditorGroup
+  >,
+  groupOrder: ['left'] as GroupId[],
+  activeGroupId: 'left' as GroupId,
   cursorPosition: { line: 1, column: 1, selected: 0 } as CursorPosition,
   monaco: null as Monaco | null,
+  editors: { left: null, right: null } as Record<
+    GroupId,
+    monacoNs.editor.IStandaloneCodeEditor | null
+  >,
   editor: null as monacoNs.editor.IStandaloneCodeEditor | null,
 
   terminals: {} as Record<string, TerminalSession>,
@@ -293,6 +376,84 @@ function remapPath(current: string, from: string, to: string): string {
   if (current === from) return to;
   if (current.startsWith(`${from}/`)) return `${to}${current.slice(from.length)}`;
   return current;
+}
+
+/**
+ * Recompute the three fields the rest of the app reads.
+ *
+ * `openOrder` and `activePath` predate the groups and forty call sites read
+ * them; keeping them as a projection rather than a second source of truth is
+ * what let the split land without touching the status bar, the toolbar, the AI
+ * panels or the terminal. The projection also has the right meaning for the
+ * only place it really matters: `openOrder` is the UNION, so `reconcile()`
+ * disposes a model when the last group showing that file closes it, not the
+ * first.
+ */
+function withDerived(
+  groups: Record<GroupId, EditorGroup>,
+  groupOrder: GroupId[],
+  activeGroupId: GroupId,
+  editors: Record<GroupId, monacoNs.editor.IStandaloneCodeEditor | null>,
+): Pick<
+  WorkspaceStore,
+  'groups' | 'groupOrder' | 'activeGroupId' | 'editors' | 'openOrder' | 'activePath' | 'editor'
+> {
+  const openOrder: string[] = [];
+  const seen = new Set<string>();
+  for (const id of groupOrder) {
+    for (const path of groups[id].openOrder) {
+      if (seen.has(path)) continue;
+      seen.add(path);
+      openOrder.push(path);
+    }
+  }
+  return {
+    groups,
+    groupOrder,
+    activeGroupId,
+    editors,
+    openOrder,
+    activePath: groups[activeGroupId]?.activePath ?? null,
+    editor: editors[activeGroupId] ?? null,
+  };
+}
+
+/** Drop `path` from one group, moving its active tab to the NEIGHBOUR. */
+function withoutTab(group: EditorGroup, path: string): EditorGroup {
+  if (!group.openOrder.includes(path)) return group;
+  const index = group.openOrder.indexOf(path);
+  const openOrder = group.openOrder.filter((p) => p !== path);
+  const viewStates = { ...group.viewStates };
+  delete viewStates[path];
+
+  // Closing the active tab focuses its NEIGHBOUR, not the first tab — which is
+  // what every editor does and what the muscle memory expects.
+  const activePath =
+    group.activePath === path
+      ? (openOrder[index] ?? openOrder[index - 1] ?? null)
+      : group.activePath;
+
+  return { ...group, openOrder, activePath, viewStates };
+}
+
+/**
+ * Remove every group left with no tabs, unless that would leave none at all.
+ *
+ * A group with no tabs is not a thing a user can see or do anything with: it
+ * would be an empty column beside the file they are reading. The LAST group is
+ * exempt — an empty workbench is one empty editor, not zero.
+ */
+function collapseEmpty(
+  groups: Record<GroupId, EditorGroup>,
+  groupOrder: GroupId[],
+  activeGroupId: GroupId,
+): { groupOrder: GroupId[]; activeGroupId: GroupId } {
+  const surviving = groupOrder.filter((id) => groups[id].openOrder.length > 0);
+  if (surviving.length === 0) return { groupOrder: ['left'], activeGroupId: 'left' };
+  return {
+    groupOrder: surviving,
+    activeGroupId: surviving.includes(activeGroupId) ? activeGroupId : surviving[0],
+  };
 }
 
 export const useWorkspaceStore = create<WorkspaceStore>()((set, get) => ({
@@ -367,8 +528,9 @@ export const useWorkspaceStore = create<WorkspaceStore>()((set, get) => ({
 
   // ── files ─────────────────────────────────────────────────────────────────
 
-  openFile: (path, init) =>
+  openFile: (path, init, groupId) =>
     set((state) => {
+      const gid = groupId ?? state.activeGroupId;
       const existing = state.openFiles[path];
       const file: OpenFile = existing
         ? { ...existing, ...init }
@@ -378,35 +540,181 @@ export const useWorkspaceStore = create<WorkspaceStore>()((set, get) => ({
             content: '',
             dirty: false,
             revision: 0,
-            viewState: null,
             lockedBy: null,
             ...init,
           };
+
+      const group = state.groups[gid];
+      const nextGroup: EditorGroup = group.openOrder.includes(path)
+        ? { ...group, activePath: path }
+        : { ...group, openOrder: [...group.openOrder, path], activePath: path };
+
+      const groupOrder = state.groupOrder.includes(gid)
+        ? state.groupOrder
+        : [...state.groupOrder, gid].sort(
+            (a, b) => GROUP_IDS.indexOf(a) - GROUP_IDS.indexOf(b),
+          );
+
       return {
         openFiles: { ...state.openFiles, [path]: file },
-        openOrder: existing ? state.openOrder : [...state.openOrder, path],
-        activePath: path,
+        ...withDerived(
+          { ...state.groups, [gid]: nextGroup },
+          groupOrder,
+          gid,
+          state.editors,
+        ),
       };
     }),
 
-  closeFile: (path) =>
+  /**
+   * Close a tab.
+   *
+   * With no `groupId` this closes the file EVERYWHERE, which is what
+   * `file:deleted` means and what the old single-group signature did. With one,
+   * it closes that group's tab and leaves the other group's alone — and the
+   * `OpenFile` record survives, because the other group is still showing it.
+   */
+  closeFile: (path, groupId) =>
     set((state) => {
-      if (!(path in state.openFiles)) return state;
-      const openFiles = { ...state.openFiles };
-      delete openFiles[path];
-      const openOrder = state.openOrder.filter((p) => p !== path);
-
-      // Closing the active tab focuses its NEIGHBOUR, not the first tab —
-      // which is what every editor does and what the muscle memory expects.
-      let activePath = state.activePath;
-      if (activePath === path) {
-        const index = state.openOrder.indexOf(path);
-        activePath = openOrder[index] ?? openOrder[index - 1] ?? null;
+      const targets = groupId ? [groupId] : state.groupOrder;
+      if (!targets.some((id) => state.groups[id].openOrder.includes(path))) {
+        return state;
       }
-      return { openFiles, openOrder, activePath };
+
+      const groups = { ...state.groups };
+      for (const id of targets) groups[id] = withoutTab(groups[id], path);
+
+      const stillOpen = GROUP_IDS.some((id) => groups[id].openOrder.includes(path));
+      const openFiles = { ...state.openFiles };
+      if (!stillOpen) delete openFiles[path];
+
+      const { groupOrder, activeGroupId } = collapseEmpty(
+        groups,
+        state.groupOrder,
+        state.activeGroupId,
+      );
+
+      return {
+        openFiles,
+        ...withDerived(groups, groupOrder, activeGroupId, state.editors),
+      };
     }),
 
-  setActivePath: (activePath) => set({ activePath }),
+  setActivePath: (path) =>
+    set((state) => {
+      const gid = state.activeGroupId;
+      const group = state.groups[gid];
+      if (group.activePath === path) return state;
+      return {
+        ...withDerived(
+          { ...state.groups, [gid]: { ...group, activePath: path } },
+          state.groupOrder,
+          gid,
+          state.editors,
+        ),
+      };
+    }),
+
+  setGroupActivePath: (groupId, path) =>
+    set((state) => {
+      const group = state.groups[groupId];
+      if (group.activePath === path && state.activeGroupId === groupId) return state;
+      return {
+        ...withDerived(
+          { ...state.groups, [groupId]: { ...group, activePath: path } },
+          state.groupOrder,
+          groupId,
+          state.editors,
+        ),
+      };
+    }),
+
+  setActiveGroup: (groupId) =>
+    set((state) => {
+      if (state.activeGroupId === groupId || !state.groupOrder.includes(groupId)) {
+        return state;
+      }
+      return {
+        ...withDerived(state.groups, state.groupOrder, groupId, state.editors),
+      };
+    }),
+
+  /**
+   * Split: show a file in the other group.
+   *
+   * It does NOT move the tab — the point of a split is reading two places at
+   * once, and half of those are two places in the SAME file. The model is
+   * shared, so an edit shows in both immediately; the view states are not, so
+   * each side keeps its own scroll position.
+   */
+  splitEditor: (path) =>
+    set((state) => {
+      const source = state.groups[state.activeGroupId];
+      const target = siblingGroup(state.activeGroupId);
+      const subject = path ?? source.activePath;
+      if (!subject || !state.openFiles[subject]) return state;
+
+      const group = state.groups[target];
+      const nextGroup: EditorGroup = group.openOrder.includes(subject)
+        ? { ...group, activePath: subject }
+        : { ...group, openOrder: [...group.openOrder, subject], activePath: subject };
+
+      const groupOrder = state.groupOrder.includes(target)
+        ? state.groupOrder
+        : [...state.groupOrder, target].sort(
+            (a, b) => GROUP_IDS.indexOf(a) - GROUP_IDS.indexOf(b),
+          );
+
+      return {
+        ...withDerived(
+          { ...state.groups, [target]: nextGroup },
+          groupOrder,
+          target,
+          state.editors,
+        ),
+      };
+    }),
+
+  /**
+   * Move a tab between groups — the drop half of the drag.
+   *
+   * `from === to` is a reorder within one group and is handled by the same code
+   * path, because a drag that lands two tabs to the left of where it started is
+   * the same operation as one that lands in the other column.
+   */
+  moveTab: (path, from, to, index) =>
+    set((state) => {
+      if (!state.groups[from].openOrder.includes(path)) return state;
+
+      const source = withoutTab(state.groups[from], path);
+      const base = from === to ? source : state.groups[to];
+      const without = base.openOrder.filter((p) => p !== path);
+      const at = index === undefined ? without.length : Math.max(0, Math.min(index, without.length));
+      const openOrder = [...without.slice(0, at), path, ...without.slice(at)];
+
+      // A reorder inside one group must keep the cursor it was carrying;
+      // `withoutTab` dropped it on the way out, so the ORIGINAL group's map is
+      // the one to keep. A move across groups carries the view state with it.
+      const viewStates =
+        from === to
+          ? state.groups[from].viewStates
+          : { ...base.viewStates, [path]: state.groups[from].viewStates[path] };
+
+      const groups = { ...state.groups };
+      if (from !== to) groups[from] = source;
+      groups[to] = { ...base, openOrder, activePath: path, viewStates };
+
+      const groupOrder = state.groupOrder.includes(to)
+        ? state.groupOrder
+        : [...state.groupOrder, to].sort(
+            (a, b) => GROUP_IDS.indexOf(a) - GROUP_IDS.indexOf(b),
+          );
+
+      const collapsed = collapseEmpty(groups, groupOrder, to);
+      return {
+        ...withDerived(groups, collapsed.groupOrder, collapsed.activeGroupId, state.editors),
+      };
+    }),
 
   setFileContent: (path, content, revision) =>
     set((state) => {
@@ -462,12 +770,18 @@ export const useWorkspaceStore = create<WorkspaceStore>()((set, get) => ({
       };
     }),
 
-  setFileViewState: (path, viewState) =>
+  setFileViewState: (groupId, path, viewState) =>
     set((state) => {
-      const file = state.openFiles[path];
-      if (!file) return state;
+      const group = state.groups[groupId];
+      if (!group.openOrder.includes(path)) return state;
       return {
-        openFiles: { ...state.openFiles, [path]: { ...file, viewState } },
+        groups: {
+          ...state.groups,
+          [groupId]: {
+            ...group,
+            viewStates: { ...group.viewStates, [path]: viewState },
+          },
+        },
       };
     }),
 
@@ -490,18 +804,38 @@ export const useWorkspaceStore = create<WorkspaceStore>()((set, get) => ({
             ? file
             : { ...file, path: next, language: detectLanguage(next) };
       }
+
+      const groups = { ...state.groups };
+      for (const id of GROUP_IDS) {
+        const group = groups[id];
+        const viewStates: Record<string, unknown> = {};
+        for (const [path, viewState] of Object.entries(group.viewStates)) {
+          viewStates[remapPath(path, from, to)] = viewState;
+        }
+        groups[id] = {
+          ...group,
+          openOrder: group.openOrder.map((p) => remapPath(p, from, to)),
+          activePath: group.activePath ? remapPath(group.activePath, from, to) : null,
+          viewStates,
+        };
+      }
+
       return {
         openFiles,
-        openOrder: state.openOrder.map((p) => remapPath(p, from, to)),
-        activePath: state.activePath
-          ? remapPath(state.activePath, from, to)
-          : null,
+        ...withDerived(groups, state.groupOrder, state.activeGroupId, state.editors),
       };
     }),
 
   setCursorPosition: (cursorPosition) => set({ cursorPosition }),
 
-  setEditorInstances: (monaco, editor) => set({ monaco, editor }),
+  setEditorInstances: (monaco, editor, groupId) =>
+    set((state) => ({
+      monaco,
+      ...withDerived(state.groups, state.groupOrder, state.activeGroupId, {
+        ...state.editors,
+        [groupId]: editor,
+      }),
+    })),
 
   // ── remote cursors ────────────────────────────────────────────────────────
 
@@ -628,7 +962,12 @@ export const useWorkspaceStore = create<WorkspaceStore>()((set, get) => ({
 
   reset: () => {
     void get();
-    set({ ...initialState });
+    set({
+      ...initialState,
+      groups: { left: emptyGroup('left'), right: emptyGroup('right') },
+      groupOrder: ['left'],
+      editors: { left: null, right: null },
+    });
   },
 }));
 
@@ -650,6 +989,8 @@ export const selectLocks = (s: WorkspaceStore) => s.locks;
 export const selectOpenFiles = (s: WorkspaceStore) => s.openFiles;
 export const selectOpenOrder = (s: WorkspaceStore) => s.openOrder;
 export const selectActivePath = (s: WorkspaceStore) => s.activePath;
+export const selectGroupOrder = (s: WorkspaceStore) => s.groupOrder;
+export const selectActiveGroupId = (s: WorkspaceStore) => s.activeGroupId;
 export const selectCursorPosition = (s: WorkspaceStore) => s.cursorPosition;
 export const selectContainerState = (s: WorkspaceStore) => s.containerState;
 export const selectCursors = (s: WorkspaceStore) => s.cursors;
@@ -657,6 +998,24 @@ export const selectMonaco = (s: WorkspaceStore) => s.monaco;
 export const selectEditor = (s: WorkspaceStore) => s.editor;
 export const selectProject = (s: WorkspaceStore) => s.project;
 export const selectConnectionError = (s: WorkspaceStore) => s.connectionError;
+
+/**
+ * Which group OWNS a path's wire traffic.
+ *
+ * The same file in two groups is ONE model, so Monaco's
+ * `onDidChangeModelContent` fires on both editors for a single keystroke and
+ * `executeEdits` applied by both would insert a remote edit twice. Exactly one
+ * group has to speak for the file, and "the first group in layout order that
+ * has it open" is a rule with no state of its own: it needs no registration, it
+ * survives a focus change, and it is the same answer for both halves of the
+ * question (who emits, and who applies).
+ */
+export function primaryGroupFor(s: WorkspaceStore, path: string): GroupId | null {
+  for (const id of s.groupOrder) {
+    if (s.groups[id].openOrder.includes(path)) return id;
+  }
+  return null;
+}
 
 /** The active file record, or undefined. Stable while that file is untouched. */
 export const selectActiveFile = (s: WorkspaceStore) =>

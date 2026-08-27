@@ -108,6 +108,27 @@ export function disposeAll(): void {
   for (const path of [...models.keys()]) disposeModel(path);
 }
 
+/**
+ * How many editors are mounted against this registry.
+ *
+ * T086 put a second `<CodeEditor/>` on the screen, and the unmount of the first
+ * one used to call `disposeAll()`. Collapsing a split therefore destroyed every
+ * model the SURVIVING group was still showing — its text, its undo stack, its
+ * markers — because the leaving editor had no way to know it was not the last.
+ * A retain count is the smallest thing that answers that question.
+ */
+let mounted = 0;
+
+export function retainRegistry(): void {
+  mounted += 1;
+}
+
+/** Drop one editor's claim. The models go only when the last one lets go. */
+export function releaseRegistry(): void {
+  mounted = Math.max(0, mounted - 1);
+  if (mounted === 0) disposeAll();
+}
+
 /** How many models are alive. Exists so a test can assert a leak. */
 export function modelCount(): number {
   return models.size;

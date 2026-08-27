@@ -1,34 +1,42 @@
 /**
- * The tab bar.
+ * One group's tab bar.
  *
- * There was no such thing before: the workspace could hold exactly one file
+ * There was no such thing before T085: the workspace could hold exactly one file
  * open, because there was exactly one Monaco model and opening a file called
- * `setValue` on it. `openOrder` in the store is the tab order and every tab has
- * its own model (`code-editor/model-registry`), so switching tabs is an
+ * `setValue` on it. Each group's `openOrder` is its tab order and every open
+ * file has its own model (`code-editor/model-registry`), so switching tabs is an
  * `editor.setModel` and the file you left keeps its text, its undo stack and —
  * through the saved view state — its cursor and scroll position.
  *
+ * T086 made this component take a `groupId`. Everything it does is scoped to
+ * that group: its tabs, its active tab, its close buttons. The two things that
+ * are NOT scoped are the keyboard chords, which belong to whichever group has
+ * focus — they check `activeGroupId` inside the handler rather than being
+ * registered by only one instance, because "which group is active" changes and
+ * a listener registered under the old answer would go on answering it.
+ *
  * A DIRTY TAB CANNOT BE CLOSED BY ACCIDENT is deliberately NOT implemented here.
  * There is no "you have unsaved changes" dialog because there is nowhere for
- * unsaved changes to go: the model is disposed with the tab. That is a real gap
- * and it is written down in the log rather than papered over with a confirm().
+ * unsaved changes to go: the model is disposed with the last tab showing it.
+ * That is a real gap and it is written down in the log rather than papered over
+ * with a confirm().
  */
 
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { X } from 'lucide-react';
+import { Columns2, X } from 'lucide-react';
 
 import { basename } from '@/lib/language';
 import { cn } from '@/lib/utils';
 import { useFileLocks } from '@/hooks/use-file-locks';
 import { useRenderCount } from '@/hooks/use-render-count';
 import {
-  selectActivePath,
+  selectActiveGroupId,
   selectOpenFiles,
-  selectOpenOrder,
   useWorkspaceStore,
+  type GroupId,
 } from '@/stores/workspace';
 
 interface ContextMenuState {
@@ -37,62 +45,112 @@ interface ContextMenuState {
   y: number;
 }
 
-export function EditorTabs() {
-  useRenderCount('editor-tabs');
+/**
+ * The tab being dragged, held in a module variable rather than only in the
+ * drag event's `dataTransfer`.
+ *
+ * `dataTransfer.getData()` is deliberately empty during `dragover` in every
+ * browser — the drag data is protected until the drop — so a drop target that
+ * wants to know WHICH tab is coming (to draw an insertion line, or to refuse a
+ * drop) cannot read it. One module variable answers that, and the dataTransfer
+ * is still set so a drag out of the window degrades to plain text rather than
+ * to nothing.
+ */
+let dragged: { path: string; from: GroupId } | null = null;
 
-  const openOrder = useWorkspaceStore(selectOpenOrder);
+const DRAG_MIME = 'application/vessel-editor-tab';
+
+export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
+  useRenderCount(`editor-tabs-${groupId}`);
+
+  const openOrder = useWorkspaceStore((s) => s.groups[groupId].openOrder);
+  const groupActivePath = useWorkspaceStore((s) => s.groups[groupId].activePath);
   const openFiles = useWorkspaceStore(selectOpenFiles);
-  const activePath = useWorkspaceStore(selectActivePath);
+  const activeGroupId = useWorkspaceStore(selectActiveGroupId);
+  const splitAvailable = useWorkspaceStore((s) => s.groupOrder.length === 1);
   const { closeFile } = useFileLocks();
 
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
+  const [dropIndex, setDropIndex] = useState<number | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  const activate = useCallback((path: string) => {
-    useWorkspaceStore.getState().setActivePath(path);
-  }, []);
+  const activate = useCallback(
+    (path: string) => {
+      useWorkspaceStore.getState().setGroupActivePath(groupId, path);
+    },
+    [groupId],
+  );
 
   const closeOthers = useCallback(
     (keep: string) => {
-      for (const path of useWorkspaceStore.getState().openOrder) {
-        if (path !== keep) closeFile(path);
+      for (const path of useWorkspaceStore.getState().groups[groupId].openOrder) {
+        if (path !== keep) closeFile(path, groupId);
       }
-      useWorkspaceStore.getState().setActivePath(keep);
+      useWorkspaceStore.getState().setGroupActivePath(groupId, keep);
     },
-    [closeFile],
+    [closeFile, groupId],
   );
 
   const closeAll = useCallback(() => {
-    for (const path of useWorkspaceStore.getState().openOrder) closeFile(path);
-  }, [closeFile]);
+    for (const path of useWorkspaceStore.getState().groups[groupId].openOrder) {
+      closeFile(path, groupId);
+    }
+  }, [closeFile, groupId]);
+
+  const split = useCallback((path?: string) => {
+    useWorkspaceStore.getState().splitEditor(path);
+  }, []);
 
   /**
-   * Ctrl/Cmd+W closes the active tab.
+   * Ctrl/Cmd+W closes the active tab; Ctrl/Cmd+\ splits it into the other group.
    *
-   * In a normal browser tab this chord is RESERVED — Chrome and Firefox close
-   * the window before the page is consulted, and `preventDefault()` on it is
+   * In a normal browser tab Ctrl+W is RESERVED — Chrome and Firefox close the
+   * window before the page is consulted, and `preventDefault()` on it is
    * ignored. It is bound anyway because it costs nothing and it is the correct
    * chord wherever the app is not a browser tab (an installed PWA, a desktop
    * shell) and for synthetic input; what it must not do is claim to work.
    * `Alt+W` is bound beside it as the one that always reaches us.
+   *
+   * Both instances of this component register the listener and both check
+   * `activeGroupId` when the key arrives. Registering it from only the active
+   * group would mean re-registering on every focus change, and a chord that is
+   * briefly bound to nothing is worse than one that is bound twice and agrees
+   * with itself.
    */
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const key = event.key.toLowerCase();
-      if (key !== 'w') return;
-      const chord = (event.ctrlKey || event.metaKey) && !event.shiftKey;
-      const altChord = event.altKey && !event.ctrlKey && !event.metaKey;
-      if (!chord && !altChord) return;
+      const store = useWorkspaceStore.getState();
+      if (store.activeGroupId !== groupId) return;
 
-      const path = useWorkspaceStore.getState().activePath;
-      if (!path) return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeFile(path);
+      if (key === 'w') {
+        const chord = (event.ctrlKey || event.metaKey) && !event.shiftKey;
+        const altChord = event.altKey && !event.ctrlKey && !event.metaKey;
+        if (!chord && !altChord) return;
+        const path = store.groups[groupId].activePath;
+        if (!path) return;
+        event.preventDefault();
+        event.stopPropagation();
+        // Both groups' listeners sit on `window`, and handling the chord can
+        // change which group is active — so the second listener would see
+        // ITSELF as the active group and close a second tab. `stopPropagation`
+        // does not help: it stops other NODES, not other listeners on this one.
+        event.stopImmediatePropagation();
+        closeFile(path, groupId);
+        return;
+      }
+
+      if (key === '\\' && (event.ctrlKey || event.metaKey) && !event.shiftKey) {
+        if (!store.groups[groupId].activePath) return;
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        store.splitEditor();
+      }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [closeFile]);
+  }, [closeFile, groupId]);
 
   // Dismiss the context menu on anything that is not the menu.
   useEffect(() => {
@@ -112,11 +170,34 @@ export function EditorTabs() {
     };
   }, [menu]);
 
+  const drop = useCallback(
+    (event: React.DragEvent, index?: number) => {
+      event.preventDefault();
+      event.stopPropagation();
+      setDropIndex(null);
+      let payload = dragged;
+      if (!payload) {
+        try {
+          payload = JSON.parse(event.dataTransfer.getData(DRAG_MIME)) as typeof dragged;
+        } catch {
+          payload = null;
+        }
+      }
+      dragged = null;
+      if (!payload) return;
+      useWorkspaceStore.getState().moveTab(payload.path, payload.from, groupId, index);
+    },
+    [groupId],
+  );
+
   if (openOrder.length === 0) {
     return (
       <div
         data-testid="editor-tabs"
+        data-group={groupId}
         className="flex h-9 shrink-0 items-center border-b border-white/[0.06] bg-[#0a0d12] px-3 text-[11px] text-[#7d8590]"
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={(event) => drop(event)}
       >
         No file open — pick one from the Explorer.
       </div>
@@ -126,86 +207,135 @@ export function EditorTabs() {
   return (
     <div
       data-testid="editor-tabs"
+      data-group={groupId}
+      data-group-active={activeGroupId === groupId ? 'true' : 'false'}
       role="tablist"
-      aria-label="Open editors"
-      className="flex h-9 shrink-0 items-stretch overflow-x-auto border-b border-white/[0.06] bg-[#0a0d12]"
+      aria-label={`Open editors (${groupId} group)`}
+      className="flex h-9 shrink-0 items-stretch border-b border-white/[0.06] bg-[#0a0d12]"
+      onDragOver={(event) => event.preventDefault()}
+      onDrop={(event) => drop(event)}
     >
-      {openOrder.map((path) => {
-        const file = openFiles[path];
-        if (!file) return null;
-        const active = path === activePath;
+      <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto">
+        {openOrder.map((path, index) => {
+          const file = openFiles[path];
+          if (!file) return null;
+          const active = path === groupActivePath;
 
-        return (
-          <div
-            key={path}
-            role="tab"
-            aria-selected={active}
-            data-testid={`tab-${path}`}
-            data-dirty={file.dirty ? 'true' : 'false'}
-            title={path}
-            tabIndex={active ? 0 : -1}
-            onClick={() => activate(path)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') {
+          return (
+            <div
+              key={path}
+              role="tab"
+              aria-selected={active}
+              data-testid={`tab-${path}`}
+              data-group={groupId}
+              data-dirty={file.dirty ? 'true' : 'false'}
+              title={path}
+              tabIndex={active ? 0 : -1}
+              draggable
+              onDragStart={(event) => {
+                dragged = { path, from: groupId };
+                event.dataTransfer.effectAllowed = 'move';
+                event.dataTransfer.setData(DRAG_MIME, JSON.stringify(dragged));
+                event.dataTransfer.setData('text/plain', path);
+              }}
+              onDragEnd={() => {
+                dragged = null;
+                setDropIndex(null);
+              }}
+              onDragOver={(event) => {
                 event.preventDefault();
-                activate(path);
-              }
-            }}
-            // Middle-click closes, the way it does in every browser and editor.
-            // `onAuxClick` rather than `onMouseDown`: the button is only known
-            // to have been the middle one once it is released.
-            onAuxClick={(event) => {
-              if (event.button !== 1) return;
-              event.preventDefault();
-              closeFile(path);
-            }}
-            onContextMenu={(event) => {
-              event.preventDefault();
-              setMenu({ path, x: event.clientX, y: event.clientY });
-            }}
-            className={cn(
-              `group flex min-w-[120px] max-w-[220px] shrink-0 cursor-pointer items-center gap-x-2
-               border-r border-t-2 border-r-white/[0.06] px-3 text-[12px] transition-colors`,
-              active
-                ? 'border-t-[#00e5ff] bg-[#0d1117] text-[#e6edf3]'
-                : 'border-t-transparent text-[#7d8590] hover:bg-[#0d1117]/60 hover:text-[#e6edf3]',
-            )}
-          >
-            {file.lockedBy && (
-              <span className="sr-only">locked by {file.lockedBy.username}, read only</span>
-            )}
-            <span className="truncate">{basename(path)}</span>
-
-            {/* The dirty dot and the close button share a slot: the dot is what
-                you see until you reach for the ×, which is how every editor
-                does it and why closing a modified tab needs a deliberate hover. */}
-            <span className="ml-auto flex size-4 shrink-0 items-center justify-center">
-              {file.dirty && (
+                event.dataTransfer.dropEffect = 'move';
+                setDropIndex(index);
+              }}
+              onDrop={(event) => drop(event, index)}
+              onClick={() => activate(path)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  activate(path);
+                }
+              }}
+              // Middle-click closes, the way it does in every browser and editor.
+              // `onAuxClick` rather than `onMouseDown`: the button is only known
+              // to have been the middle one once it is released.
+              onAuxClick={(event) => {
+                if (event.button !== 1) return;
+                event.preventDefault();
+                closeFile(path, groupId);
+              }}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setMenu({ path, x: event.clientX, y: event.clientY });
+              }}
+              className={cn(
+                `group relative flex min-w-[120px] max-w-[220px] shrink-0 cursor-pointer items-center gap-x-2
+                 border-r border-t-2 border-r-white/[0.06] px-3 text-[12px] transition-colors`,
+                active
+                  ? 'border-t-[#00e5ff] bg-[#0d1117] text-[#e6edf3]'
+                  : 'border-t-transparent text-[#7d8590] hover:bg-[#0d1117]/60 hover:text-[#e6edf3]',
+              )}
+            >
+              {dropIndex === index && (
                 <span
-                  data-testid={`tab-dirty-${path}`}
-                  aria-label="Unsaved changes"
-                  className="size-2 rounded-full bg-[#00e5ff] group-hover:hidden"
+                  aria-hidden="true"
+                  data-testid={`tab-drop-marker-${groupId}`}
+                  className="absolute inset-y-0 left-0 w-0.5 bg-[#00e5ff]"
                 />
               )}
-              <button
-                type="button"
-                aria-label={`Close ${basename(path)}`}
-                data-testid={`tab-close-${path}`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  closeFile(path);
-                }}
-                className={cn(
-                  'rounded p-0.5 text-[#7d8590] hover:bg-white/[0.08] hover:text-[#e6edf3]',
-                  file.dirty ? 'hidden group-hover:block' : 'opacity-0 group-hover:opacity-100',
+              {file.lockedBy && (
+                <span className="sr-only">locked by {file.lockedBy.username}, read only</span>
+              )}
+              <span className="truncate">{basename(path)}</span>
+
+              {/* The dirty dot and the close button share a slot: the dot is what
+                  you see until you reach for the ×, which is how every editor
+                  does it and why closing a modified tab needs a deliberate hover. */}
+              <span className="ml-auto flex size-4 shrink-0 items-center justify-center">
+                {file.dirty && (
+                  <span
+                    data-testid={`tab-dirty-${path}`}
+                    data-group={groupId}
+                    aria-label="Unsaved changes"
+                    className="size-2 rounded-full bg-[#00e5ff] group-hover:hidden"
+                  />
                 )}
-              >
-                <X className="size-3" aria-hidden="true" />
-              </button>
-            </span>
-          </div>
-        );
-      })}
+                <button
+                  type="button"
+                  aria-label={`Close ${basename(path)}`}
+                  data-testid={`tab-close-${path}`}
+                  data-group={groupId}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    closeFile(path, groupId);
+                  }}
+                  className={cn(
+                    'rounded p-0.5 text-[#7d8590] hover:bg-white/[0.08] hover:text-[#e6edf3]',
+                    file.dirty ? 'hidden group-hover:block' : 'opacity-0 group-hover:opacity-100',
+                  )}
+                >
+                  <X className="size-3" aria-hidden="true" />
+                </button>
+              </span>
+            </div>
+          );
+        })}
+      </div>
+
+      {splitAvailable && (
+        <button
+          type="button"
+          data-testid={`editor-split-${groupId}`}
+          aria-label="Split editor right"
+          title="Split editor right (Ctrl+\)"
+          onClick={() => {
+            useWorkspaceStore.getState().setActiveGroup(groupId);
+            split(groupActivePath ?? undefined);
+          }}
+          className="shrink-0 px-2 text-[#7d8590] transition-colors hover:bg-white/[0.06] hover:text-[#e6edf3]"
+        >
+          <Columns2 className="size-4" aria-hidden="true" />
+        </button>
+      )}
 
       {menu && (
         <div
@@ -213,16 +343,24 @@ export function EditorTabs() {
           role="menu"
           data-testid="tab-context-menu"
           style={{ left: menu.x, top: menu.y }}
-          className="fixed z-50 min-w-[160px] rounded-md border border-white/[0.08] bg-[#161b22] py-1 text-[12px] shadow-xl"
+          className="fixed z-50 min-w-[180px] rounded-md border border-white/[0.08] bg-[#161b22] py-1 text-[12px] shadow-xl"
         >
           {[
-            { label: 'Close', testid: 'tab-menu-close', run: () => closeFile(menu.path) },
+            { label: 'Close', testid: 'tab-menu-close', run: () => closeFile(menu.path, groupId) },
             {
               label: 'Close Others',
               testid: 'tab-menu-close-others',
               run: () => closeOthers(menu.path),
             },
             { label: 'Close All', testid: 'tab-menu-close-all', run: closeAll },
+            {
+              label: 'Split Right',
+              testid: 'tab-menu-split',
+              run: () => {
+                useWorkspaceStore.getState().setActiveGroup(groupId);
+                split(menu.path);
+              },
+            },
           ].map((item) => (
             <button
               key={item.testid}

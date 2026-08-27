@@ -58,6 +58,10 @@ export interface FakeEditor {
   };
   onDidChangeCursorSelection(): { dispose(): void };
   onDidScrollChange(): { dispose(): void };
+  /** T086: focusing an editor makes its group the active one. */
+  onDidFocusEditorWidget(listener: () => void): { dispose(): void };
+  /** Fire the focus listeners — the test's way of clicking into this group. */
+  focusWidget(): void;
   getSelection(): null;
   trigger(): void;
 }
@@ -103,6 +107,7 @@ export function createFakeMonaco(): FakeMonaco {
   };
 
   let current: FakeModel | null = null;
+  const focusListeners = new Set<() => void>();
 
   const editor: FakeEditor = {
     cursor: { line: 1, column: 1 },
@@ -138,6 +143,13 @@ export function createFakeMonaco(): FakeMonaco {
     },
     onDidChangeCursorSelection: () => ({ dispose: () => {} }),
     onDidScrollChange: () => ({ dispose: () => {} }),
+    onDidFocusEditorWidget: (listener: () => void) => {
+      focusListeners.add(listener);
+      return { dispose: () => focusListeners.delete(listener) };
+    },
+    focusWidget: () => {
+      for (const listener of [...focusListeners]) listener();
+    },
     getSelection: () => null,
     trigger: () => {},
   };

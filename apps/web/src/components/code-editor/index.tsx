@@ -1,5 +1,5 @@
 /**
- * Monaco, and one model per open file.
+ * Monaco, one model per open file, and one instance per editor group.
  *
  * WHAT CHANGED IN T085. There used to be a single model whose text was replaced
  * on every file open — so opening a second file destroyed the first one's undo
@@ -8,6 +8,19 @@
  * `monaco.editor.ITextModel` keyed by `file:///app/<path>` (see
  * `./model-registry`), switching tabs is `editor.setModel`, and the cursor and
  * scroll position ride along in the store as Monaco's own view state.
+ *
+ * WHAT CHANGED IN T086. The component takes a `groupId` and there can be two of
+ * it. The MODEL stays shared — the same file in both groups is the same
+ * `ITextModel`, which is why an edit on the left appears on the right with no
+ * synchronisation code at all — while the VIEW STATE is stored per group, which
+ * is why the two sides keep their own cursors and scroll offsets.
+ *
+ * Sharing the model has one consequence that has to be handled rather than
+ * hoped about: `onDidChangeModelContent` fires on BOTH editors for one
+ * keystroke. Emitting `file:change` from both would send the hub two frames for
+ * one edit and applying a remote `file:changed` in both would insert it twice.
+ * `primaryGroupFor` names exactly one group per path — the first in layout
+ * order that has it open — and only that one speaks.
  *
  * The remote-editing listeners below are T079's fix and the comment above the
  * first of them is still the important one: they guard on `editorState`, not on
@@ -39,25 +52,30 @@ import type { Cursor } from '@/types/operation';
 
 import { detectLanguage } from '@/lib/language';
 import {
+  primaryGroupFor,
   selectOpenFiles,
   selectOpenOrder,
   useWorkspaceStore,
   type CursorPosition,
+  type GroupId,
 } from '@/stores/workspace';
 import { AISuggestions } from '@/components/ai/AISuggestions';
 
 import { LoadingCard } from './components/loading-card';
 import {
   acquireModel,
-  disposeAll,
   getModel,
   isManaged,
   reconcile,
+  retainRegistry,
+  releaseRegistry,
 } from './model-registry';
 import * as editorService from './service/editor-service';
 import { updateCursor, removeCursor } from './service/cursor-service';
 
 interface CodeEditorProps {
+  /** Which editor group this instance is. Scopes the view state and the wire. */
+  groupId: GroupId;
   monacoRef: (monaco: Monaco) => void;
   editorRef: (editor: monaco.editor.IStandaloneCodeEditor) => void;
   cursorPosition: (position: CursorPosition) => void;
@@ -70,11 +88,14 @@ interface CodeEditorProps {
    * this — `updateOptions({ readOnly })` is, and the banner above it says who.
    */
   readOnly?: boolean;
+  /** Mount the AI ghost-text provider. Exactly one group may, per namespace. */
+  withSuggestions?: boolean;
   /** Callback fired when user triggers "Explain Selection (AI)" */
   onExplainRequest?: (selection: string) => void;
 }
 
 const CodeEditor = memo(function CodeEditor({
+  groupId,
   monacoRef,
   editorRef,
   cursorPosition,
@@ -83,6 +104,7 @@ const CodeEditor = memo(function CodeEditor({
   socket,
   currentFile,
   readOnly = false,
+  withSuggestions = true,
   onExplainRequest,
 }: CodeEditorProps) {
   const { resolvedTheme } = useTheme();
@@ -113,11 +135,27 @@ const CodeEditor = memo(function CodeEditor({
   // Cursor and selection are separate events now; a remote caret is drawn from
   // both, so the last selection seen for a user is kept until it is replaced.
   const remoteSelectionsRef = useRef<Map<string, Selection>>(new Map());
+  const groupIdRef = useRef<GroupId>(groupId);
+  groupIdRef.current = groupId;
 
   const openFiles = useWorkspaceStore(selectOpenFiles);
   const openOrder = useWorkspaceStore(selectOpenOrder);
   const activePath = currentFile ?? null;
   const file = activePath ? openFiles[activePath] : undefined;
+
+  /**
+   * Does THIS group speak for `path` on the wire? See the header.
+   *
+   * A path no group has open answers TRUE, not false. That is the standalone
+   * case — a `<CodeEditor/>` mounted outside the workbench, which is how the
+   * component's own suite drives it — and refusing to speak for a file nobody
+   * claims would silently disable remote editing there.
+   */
+  const isPrimaryFor = useCallback((path: string | null): boolean => {
+    if (!path) return false;
+    const owner = primaryGroupFor(useWorkspaceStore.getState(), path);
+    return owner === null || owner === groupIdRef.current;
+  }, []);
 
   // Keep currentFileRef in sync
   useEffect(() => {
@@ -146,8 +184,10 @@ const CodeEditor = memo(function CodeEditor({
    *
    * `saveViewState` carries the cursor, the selection, the scroll offset and the
    * folded regions — everything that makes returning to a tab feel like
-   * returning rather than reopening. It is stored per file rather than per
-   * editor, which is why it lives in the store and not in a ref here.
+   * returning rather than reopening. It is stored per file AND PER GROUP rather
+   * than in a ref per editor, which is why returning to a tab you have not
+   * looked at for ten minutes puts the caret back, and why the same file open
+   * on both sides of a split has two independent cursors.
    */
   useEffect(() => {
     const editor = editorState;
@@ -156,11 +196,13 @@ const CodeEditor = memo(function CodeEditor({
 
     const previous = attachedPathRef.current;
     if (previous && previous !== activePath) {
-      useWorkspaceStore.getState().setFileViewState(previous, editor.saveViewState());
+      useWorkspaceStore
+        .getState()
+        .setFileViewState(groupId, previous, editor.saveViewState());
     }
 
-    // Every tab closed. Detach rather than leave the editor pointing at a model
-    // that `reconcile` is about to dispose.
+    // Every tab in this group closed. Detach rather than leave the editor
+    // pointing at a model `reconcile` is about to dispose.
     if (!activePath || !file) {
       if (previous) {
         editor.setModel(null);
@@ -186,14 +228,14 @@ const CodeEditor = memo(function CodeEditor({
         outgoing.dispose();
       }
 
-      const saved = useWorkspaceStore.getState().openFiles[activePath]?.viewState;
+      const saved = useWorkspaceStore.getState().groups[groupId].viewStates[activePath];
       if (saved) {
         editor.restoreViewState(saved as monaco.editor.ICodeEditorViewState);
       }
     }
     attachedPathRef.current = activePath;
     revisionRef.current = file.revision;
-  }, [editorState, activePath, file]);
+  }, [editorState, activePath, file, groupId]);
 
   /**
    * Bring a model up to date with the content the server confirmed — the reply
@@ -211,7 +253,7 @@ const CodeEditor = memo(function CodeEditor({
     skipUpdateRef.current = false;
   }, [activePath, file]);
 
-  /** Dispose the model of anything that is no longer open. */
+  /** Dispose the model of anything no group has open any more. */
   useEffect(() => {
     reconcile(openOrder);
   }, [openOrder]);
@@ -248,6 +290,9 @@ const CodeEditor = memo(function CodeEditor({
     const handleFileChanged = (data: FileChangedPayload) => {
       if (data.path !== currentFileRef.current) return;
       revisionRef.current = data.revision;
+      // One model, possibly two editors: applying the edits from both would
+      // insert the remote change twice.
+      if (!isPrimaryFor(data.path)) return;
 
       const editor = editorState;
       const monacoInstance = monacoInstanceRef.current;
@@ -278,7 +323,7 @@ const CodeEditor = memo(function CodeEditor({
       socket.off(ServerEvents.FileContent, handleFileContent);
       socket.off(ServerEvents.FileChanged, handleFileChanged);
     };
-  }, [socket, editorState]);
+  }, [socket, editorState, isPrimaryFor]);
 
   // Draw one remote caret from the last position and selection seen for a user.
   const drawRemoteCursor = useCallback((userId: string, position: Position) => {
@@ -355,6 +400,7 @@ const CodeEditor = memo(function CodeEditor({
 
   // Cleanup on unmount
   useEffect(() => {
+    retainRegistry();
     return () => {
       // Clean up Monaco disposables
       disposablesRef.current.forEach((disposable) => disposable.dispose());
@@ -372,9 +418,11 @@ const CodeEditor = memo(function CodeEditor({
       );
       cleanupTimeoutsRef.current = {};
 
-      // The models go with the editor. Nothing else holds them, and dropping
-      // the reference does not free a model's worker mirror or undo history.
-      disposeAll();
+      // The models go with the LAST editor. Nothing else holds them, and
+      // dropping the reference does not free a model's worker mirror or undo
+      // history — but a collapsing split must not take the surviving group's
+      // models with it, which is what the retain count is for.
+      releaseRegistry();
       attachedPathRef.current = null;
     };
   }, []);
@@ -388,6 +436,10 @@ const CodeEditor = memo(function CodeEditor({
    * Ctrl/Cmd+S. Sends the MODEL's text — not a captured `value` — because that
    * is the only copy guaranteed to be current, and reads the socket out of the
    * store rather than closing over the one that existed at mount.
+   *
+   * Monaco dispatches an action to the editor that has focus, so in a split view
+   * this saves the file in the group you are typing in — which is also the
+   * ACTIVE group, because focusing an editor makes its group active.
    *
    * There was a second Ctrl+S in this app, on `window` in the toolbar, which
    * downloaded the buffer to the user's Downloads folder. Two handlers, one
@@ -427,6 +479,15 @@ const CodeEditor = memo(function CodeEditor({
     editorRef(editor);
     monacoRef(monacoNamespace);
 
+    // Focus decides which group is ACTIVE, and therefore which file the split
+    // view's Ctrl+S and the status bar are talking about. Monaco swallows the
+    // DOM focus event for its own textarea, so this is Monaco's own signal
+    // rather than a React `onFocus` on the container.
+    const focusDisposable = editor.onDidFocusEditorWidget(() => {
+      useWorkspaceStore.getState().setActiveGroup(groupIdRef.current);
+    });
+    disposablesRef.current.push(focusDisposable);
+
     // Set up the editor with the default configuration
     editorService.handleOnMount(
       editor,
@@ -457,21 +518,25 @@ const CodeEditor = memo(function CodeEditor({
             value: string | undefined,
             ev: monaco.editor.IModelContentChangedEvent,
           ) => {
-            editorService.handleOnChange(
-              value,
-              ev,
-              skipUpdateRef,
-              socket,
-              currentFileRef,
-              revisionRef,
-            );
+            // One keystroke on a shared model fires this on both editors. Only
+            // the group that speaks for the file puts it on the wire.
+            if (isPrimaryFor(currentFileRef.current)) {
+              editorService.handleOnChange(
+                value,
+                ev,
+                skipUpdateRef,
+                socket,
+                currentFileRef,
+                revisionRef,
+              );
+            }
             if (!skipUpdateRef.current) setCode(value || '');
           }}
         />
       </div>
 
       {/* AI inline completion ghost text + status badge */}
-      {socket && editorState && (
+      {socket && editorState && withSuggestions && (
         <AISuggestions
           socket={socket}
           editor={editorState}
