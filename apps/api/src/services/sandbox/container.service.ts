@@ -1360,25 +1360,22 @@ export class ContainerService {
 
   /**
    * Empty /app so a user repo can be cloned into it (partial/convert clone).
-   * /app is chmod 1777 and owned by root, but the warm-boot `opencode serve`
-   * (run as `astra`, uid 1100) creates /app/.opencode itself, so that dir is
-   * astra-owned mode 0755. The sandbox runs CapDrop:ALL, so a root exec has no
-   * CAP_DAC_OVERRIDE: it can't write inside the astra-owned .opencode dir and a
-   * root `rm -rf /app/.opencode` fails, leaving /app non-empty — which makes
-   * `git clone … /app` abort with "destination path '/app' already exists and
-   * is not empty". So sweep TWICE: once as root (clears root-owned content — a
-   * prior clone, hydrated files) and once as astra (clears astra-owned content —
-   * .opencode). Between the two passes every ownership mix is removable. The dir
-   * entry itself is kept (mindepth 1) so its perms/ownership persist. Best-effort:
-   * each pass swallows its own errors.
+   *
+   * ONE sweep, as the workspace owner (T042). It used to be two — once as root,
+   * once as the agent — because /app was root-owned mode 1777 while the agent
+   * created `/app/.opencode` as itself. Under `CapDrop: ALL` root has no
+   * CAP_DAC_OVERRIDE, so a root `rm -rf /app/.opencode` failed, /app stayed
+   * non-empty, and `git clone … /app` aborted with "destination path already
+   * exists and is not empty". The second pass existed purely so that between
+   * them every ownership mix was removable.
+   *
+   * There is one owner now, so one pass clears everything. The directory entry
+   * itself is kept (mindepth 1) so its mode and ownership persist.
    */
   public async resetAppDir(containerId: string): Promise<void> {
     const sweep = 'find /app -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null; true';
-    await this.execCapture(containerId, sweep).catch((err: unknown) => {
-      this.log?.warn({ err, containerId }, 'reset_app_dir_root_sweep_failed');
-    });
     await this.execAsUser(containerId, WORKSPACE_USER, sweep).catch((err: unknown) => {
-      this.log?.warn({ err, containerId }, 'reset_app_dir_astra_sweep_failed');
+      this.log?.warn({ err, containerId }, 'reset_app_dir_sweep_failed');
     });
   }
 

@@ -177,7 +177,13 @@ export class ContainerLauncher {
       // cap-drop=ALL removes — so add them back (mirrors v1's sandbox-base). gVisor
       // remains the isolation boundary; the engine processes are capless non-root
       // after the uid switch. SANDBOX_CAP_ADD can extend this set.
-      CapAdd: ['SETUID', 'SETGID', ...d.sandboxCapAdd],
+      // SETUID/SETGID: the entrypoint drops from root into `vessel`.
+      // CHOWN/FOWNER: the agent owns /app and must be able to manage its own
+      // tree — chown a file it created, rename over one, fix a mode. Without
+      // them a workspace can reach a state nothing inside it can repair, which
+      // is what the old double-sweep and uid-probing workarounds existed for.
+      // CapDrop:ALL remains the base; these four are the whole grant.
+      CapAdd: ['SETUID', 'SETGID', 'CHOWN', 'FOWNER', ...d.sandboxCapAdd],
       SecurityOpt: securityOpt,
       Memory: d.memoryLimit,
       CpuQuota: d.cpuQuota,

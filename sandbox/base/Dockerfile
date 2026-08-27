@@ -64,11 +64,17 @@ RUN npm install -g "bun@${BUN_VERSION}" \
     done \
  && echo "sandbox image tool check: all present"
 
-# Users: one unprivileged vessel uid + a workspace uid.
+# ONE unprivileged user owns everything in the workspace.
+#
+# There were two: `vessel` (1100) for the agent and `workspace` (2000) for the
+# user's shells, with /app root-owned mode 1777 so both could write. That split
+# is a trap, not isolation — they share a container, a network namespace and a
+# filesystem, so it buys nothing while guaranteeing that root cannot delete an
+# agent-owned file (no CAP_DAC_OVERRIDE under CapDrop:ALL) and the agent cannot
+# rename over a root-owned one. Every `docker exec` had to guess which identity
+# owned the path it was about to touch.
 RUN groupadd -g 1100 vessel \
- && useradd  -u 1100 -g 1100 -m -s /bin/bash    vessel \
- && groupadd -g 2000 workspace \
- && useradd  -u 2000 -g 2000 -M -s /sbin/nologin workspace
+ && useradd  -u 1100 -g 1100 -m -s /bin/bash vessel
 
 # ── Vendored Vessel agent harness (editable Bun source) ─────────────────────────────
 # bun install at BUILD time (egress available; runtime sandbox is offline).
@@ -137,8 +143,11 @@ ENV PAGE_PROBE_PATH=/opt/resources/page-probe.mjs \
 # default shared-memory renderer transport crashes on write past it — page-probe.mjs
 # is the one place that constructs Chromium's argv, both flags are hard-coded there.
 
-# Shared writable workspace for generated code.
-RUN mkdir -p /app && chmod 1777 /app
+# The workspace. One owner, one uid, no sharing to arbitrate.
+# /app belongs to the user that works in it. NOT root-owned 1777: a sticky
+# world-writable directory means an owner can only remove their OWN entries, so
+# a mixed-uid tree becomes undeletable by anyone in it.
+RUN mkdir -p /app && chown vessel:vessel /app && chmod 0755 /app
 
 # In-container boot scripts.
 RUN mkdir -p /vessel-agent/bin

@@ -72,8 +72,16 @@ services:
       redis: {condition: service_healthy}
       minio: {condition: service_healthy}
     env_file:
+      # User-supplied secrets (LLM keys, GitHub App, Figma...). This is the file
+      # the repo README tells a developer to fill in, so it MUST be loaded — the
+      # stack booted for a week with OPENROUTER_API_KEY sitting in it, unread,
+      # and only the `llm_routing_api_key_missing` warning said so. Optional so a
+      # fresh clone still comes up.
+      - path: ../../.env
+        required: false
       # Generated locally by scripts/gen-dev-secrets.sh — JWT keypair and the two
-      # shared secrets. Gitignored.
+      # shared secrets. Listed SECOND so generated values win over a stale hand-
+      # edited copy. Gitignored.
       - ./env/api.env
     environment:
       NODE_ENV: development

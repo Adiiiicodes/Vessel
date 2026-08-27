@@ -267,7 +267,6 @@ import {
   buildLayoutMarkerWriteScript,
   buildLayoutReindexScript,
   buildPlanScript,
-  buildRestructureOwnerProbeScript as buildOwnerProbeScript,
   classifyRestructureOutcome as classifyOutcome,
   parseLayoutMarker,
   planRestructure,
@@ -3604,39 +3603,29 @@ export class SandboxPipelineService {
       );
       return;
     }
-    // Decide WHO moves before doing anything else (FIX-P3b). The sticky bit on
-    // /app permits a rename only to the entry's OWNER, and the sandbox has no
-    // capability that exempts root from it — so the mover must BE the owner, and
-    // the owner differs by provenance: a greenfield/hydrated workspace is astra
-    // (uid 1100), while a workspace cloned by an older build is root. Ask the
-    // entries rather than inferring from /app/package.json, which a cloned
-    // monorepo doesn't even have (that inference is what silently picked `astra`
-    // for a root-owned clone and made every `mv` EPERM in production).
-    const probe = await this.makeExec(containerId)(buildOwnerProbeScript()).catch(() => '');
-    const fallbackUser = await this.detectWorkspaceUser(containerId);
-    const { user, uids, mixed } = chooseRestructureUser(probe, fallbackUser);
-    if (mixed) {
-      // No single identity can rename all of these. The verification below still
-      // fails the run loudly on the leftovers; this line names the reason.
-      this.log.warn(
-        { ...log, containerId, subdir, user, uids },
-        'incremental_restructure_mixed_ownership',
-      );
-    }
+    // T042: no ownership probe. /app is owned by ONE user and is not sticky, so
+    // the workspace owner can rename anything in it.
+    //
+    // What this replaces: /app was root-owned mode 1777, and the sticky bit
+    // permits a rename only to the entry's OWNER — with no capability exempting
+    // root. So the mover had to BE the owner, and the owner differed by
+    // provenance: greenfield was uid 1100, a clone by an older build was root.
+    // `chooseRestructureUser` probed the entries and picked the majority uid,
+    // warning when the tree was mixed and no single identity could move it all.
+    // With one owner there is no majority to compute and no mixed case to warn
+    // about.
+    const user = await this.detectWorkspaceUser(containerId);
     // An EMPTY sibling dir is the fingerprint of a PRIOR failed attempt: the
-    // `mkdir` succeeded and every `mv` after it failed. Only the dir's owner can
-    // unlink it under sticky /app, and which identity created it depends on which
-    // build failed — so sweep as BOTH root and the chosen mover. `rmdir` refuses a
+    // `mkdir` succeeded and every `mv` after it failed. One sweep as the owner
+    // clears it — /app is no longer sticky, so this no longer needs a second
+    // pass as root to cover whichever identity created it. `rmdir` refuses a
     // non-empty dir, so a real prior restructure is never touched. Best-effort.
     // A SPLIT additionally needs /app/website + /app/backend absent, because its
     // moves are plain renames: an existing destination would nest the source
     // inside it, which is the exact bug this layout removes.
     const targets = plan.kind === 'whole' ? [subdir] : ['website', 'backend'];
     const rmdir = targets.map((d) => `rmdir /app/${d} 2>/dev/null`).join('; ') + '; true';
-    await this.makeExec(containerId)(rmdir).catch(() => undefined);
-    if (user !== 'root') {
-      await this.makeExec(containerId, user)(rmdir).catch(() => undefined);
-    }
+    await this.makeExec(containerId, user)(rmdir).catch(() => undefined);
     // Run the mkdir AND the moves as that one identity, in a single script — the
     // destination dir must be owned by whoever renames the entries into it.
     const out = await this.makeExec(containerId, user)(buildPlanScript(plan)).catch(
@@ -3645,7 +3634,7 @@ export class SandboxPipelineService {
     const outcome = classifyOutcome(out);
     if (!outcome.ok) {
       this.log.error(
-        { ...log, containerId, plan: plan.kind, subdir, user, uids, mixed, ...outcome, out: out.slice(-1200) },
+        { ...log, containerId, plan: plan.kind, subdir, user, ...outcome, out: out.slice(-1200) },
         'incremental_restructure_failed',
       );
       throw new Error(
@@ -3683,7 +3672,7 @@ export class SandboxPipelineService {
       );
     }
     this.log.info(
-      { ...log, containerId, plan: plan.kind, user, uids, moves: plan.marker.moves },
+      { ...log, containerId, plan: plan.kind, user, moves: plan.marker.moves },
       'incremental_restructure_done',
     );
   }
@@ -12088,16 +12077,6 @@ export class SandboxPipelineService {
     projectId: string,
     workDir: string,
     resume = false,
-    /**
-     * A ROOT exec into the same container, used for the `.env.local` write ONLY.
-     *
-     * Everything else here must stay on the workspace user (`exec`), which owns
-     * the generated tree — but the env write cannot: `/app` is sticky and
-     * `.env.local` is root-owned, so the workspace user's rename is EPERM. See
-     * the block comment at the write itself. Optional so the unit tests (and any
-     * caller with no container handle) keep their existing single-exec shape.
-     */
-    rootExec?: (cmd: string) => Promise<string>,
   ): Promise<{
     seedPending: boolean;
     /**
@@ -12248,23 +12227,22 @@ export class SandboxPipelineService {
     // Also inject a stable per-app AUTH_SECRET so the template's lib/auth.ts
     // (HMAC-signed session cookie) works at runtime — it throws without it.
     //
-    // RUN AS ROOT, AND PROVE IT LANDED. Both halves of that sentence are load
-    // bearing, and neither used to be true.
+    // ONE OWNER, AND PROVE IT LANDED. Both halves are load bearing, and neither
+    // used to be true.
     //
-    // This write ran as the WORKSPACE user, on the stated grounds that the file
-    // should be owned by the dev-server user. But `/app` is mode 1777 — STICKY —
-    // and since 2026-08-02 the app-credentials swap (which runs as root, at the
-    // start of every web build) has been creating `.env.local` root-owned. In a
-    // sticky directory `rename(2)` over a file you do not own, in a directory you
-    // do not own, is EPERM unless you hold CAP_FOWNER — and the sandbox is
-    // CapDrop:ALL. So this `mv` failed on EVERY DB-backed web generation for
-    // three days, silently, leaving `.env.local.next` beside an unchanged
+    // The incident: `/app` was mode 1777 — STICKY — and the app-credentials swap
+    // (root, at the start of every web build) created `.env.local` root-owned.
+    // In a sticky directory `rename(2)` over a file you do not own, in a
+    // directory you do not own, is EPERM without CAP_FOWNER, and the sandbox was
+    // CapDrop:ALL. This `mv` failed on EVERY DB-backed web generation for three
+    // days, silently, leaving `.env.local.next` beside an unchanged
     // `.env.local`: the app rendered, and every database read 500'd.
     //
-    // `chown` is not the fix — CAP_CHOWN is dropped too (see the warning in
-    // bootPreviewBestEffort). Root is: uid 0 owns `/app`, which satisfies the
-    // sticky check, and the resulting 0644 file is readable by the dev server
-    // exactly as the credentials file it replaces always has been.
+    // The first fix escalated this one write to root — the only identity that
+    // could satisfy the sticky check. T042 removed the condition instead: the
+    // agent and the dev server are the SAME uid, `/app` is theirs and is 0755,
+    // and no root writer creates files here. There is nothing to rename over and
+    // nothing to escalate. Do not reintroduce a root exec in this path.
     //
     // And it is now VERIFIED. `makeExec` discards exit codes, so the old
     // `.catch()` could not fire for a shell failure: `db_provision_envwrite_failed`
@@ -12283,7 +12261,7 @@ export class SandboxPipelineService {
       // so a fresh one on each resume logs every user out of their own app.
       preserve: [['AUTH_SECRET', authSecret]],
     });
-    const envOut = await (rootExec ?? exec)(envWrite).catch((err: unknown) => {
+    const envOut = await exec(envWrite).catch((err: unknown) => {
       this.log.warn({ err, projectId }, 'db_provision_envwrite_failed');
       return '';
     });
@@ -12624,15 +12602,14 @@ export class SandboxPipelineService {
     // does NOT follow the baked-template node_modules symlink, so the read-only
     // /opt/templates tree is never touched.
     //
-    // > [!warning] THIS chown IS ITSELF A NO-OP IN THE HARDENED SANDBOX.
-    // `chown` needs CAP_CHOWN and the container runs CapDrop:ALL, so uid 0 here
-    // cannot change ownership of anything — the `2>/dev/null || true` swallows the
-    // EPERM and the call silently does nothing. It is left in place because it is
-    // harmless and would start working if the capability were ever restored, but
-    // it must NOT be relied on: the only thing that establishes ownership in this
-    // container is WHICH USER CREATES THE FILE — which is why the exec-bit chmod
-    // below now runs as the workspace user rather than as root. Do not "fix" a
-    // permissions bug in here by adding another root chown.
+    // This chown was a NO-OP until T042 (CapDrop:ALL meant uid 0 could not
+    // chown, and `2>/dev/null || true` swallowed the EPERM). The sandbox now
+    // holds CAP_CHOWN, so it works — but it should find nothing to do, because
+    // /app has a single owner and the agent creates its files as that user. Keep
+    // it as a cheap safety net for anything a template copy leaves root-owned;
+    // do NOT let it become the thing that establishes ownership. If a permission
+    // bug in here tempts you toward a broader root chown, the bug is upstream:
+    // something is running as the wrong user.
     const rootExec = this.makeExec(containerId);
     await rootExec(`chown -R ${user}:${user} ${workDir} 2>/dev/null || true`);
     // RESUME FAST PATH: seed node_modules from the closest baked template when
@@ -12852,8 +12829,7 @@ export class SandboxPipelineService {
       resume,
       async () => {
         const outcome = await this.container.withProjectLock('app-db-provision', projectId, () =>
-          // `rootExec` for the .env.local write only — see provisionAppDatabase.
-          this.provisionAppDatabase(exec, projectId, workDir, resume, rootExec),
+          this.provisionAppDatabase(exec, projectId, workDir, resume),
         );
         if (outcome.ran) return outcome.value;
         this.log.warn({ projectId, workDir }, 'db_provision_skipped_lock_contended');

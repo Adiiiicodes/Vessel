@@ -142,7 +142,12 @@ describe('ContainerLauncher.buildCreateOptions', () => {
     // PID-1 runs as root with CAP_SETUID/SETGID so the entrypoint supervisor can
     // setpriv into each engine's uid to start Anton/Dax/IC as always-on services.
     expect(opts.User).toBe('root');
-    expect(opts.HostConfig?.CapAdd).toEqual(['SETUID', 'SETGID']);
+    // T042: CHOWN and FOWNER let the agent manage the tree it owns. Without them a
+    // workspace can reach a state nothing inside it can repair — which is what the
+    // old double-sweep and uid-probing workarounds were compensating for.
+    // CapDrop:ALL is still the base; these four are the entire grant.
+    expect(opts.HostConfig?.CapAdd).toEqual(['SETUID', 'SETGID', 'CHOWN', 'FOWNER']);
+    expect(opts.HostConfig?.CapDrop).toEqual(['ALL']);
     expect(opts.HostConfig?.SecurityOpt).toContain('no-new-privileges');
     expect(opts.HostConfig?.SecurityOpt).toContain('seccomp=/etc/microdolphin/seccomp.json');
     expect(opts.HostConfig?.SecurityOpt).toContain('apparmor=microdolphin');

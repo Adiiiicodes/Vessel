@@ -9,15 +9,19 @@
 // stayed one. So the invariant is pinned where it is actually visible.
 //
 // WHAT WAS WRONG. The block ran through `rootExec` on the stated reasoning that
-// "a root exec can always set the bits". In this container root cannot:
-//   - the sandbox is CapDrop:ALL, so uid 0 has no CAP_FOWNER and chmod on an
-//     astra-owned tree is EPERM;
-//   - /app is mode 1777 and fs.protected_symlinks stops root following the
-//     astra-owned node_modules symlink at all (see
-//     clean-build-gate-exec-identity.test.ts for the same EACCES);
-//   - there is no CAP_DAC_OVERRIDE to override either.
-// The workspace user owns the tree — materialize's `cp -a` and the `npm install`
-// both run as it — so as the owner it needs no capability to chmod.
+// "a root exec can always set the bits". In this container root could not: the
+// sandbox was CapDrop:ALL (no CAP_FOWNER, so chmod on the agent-owned tree was
+// EPERM), /app was mode 1777 with fs.protected_symlinks stopping root from
+// following the agent-owned node_modules symlink at all (see
+// clean-build-gate-exec-identity.test.ts for the same EACCES), and there was no
+// CAP_DAC_OVERRIDE to override either.
+//
+// T042 collapsed that split — one uid owns /app, and the container holds
+// CAP_CHOWN/CAP_FOWNER — so root is no longer POWERLESS here. The invariant
+// stands anyway, for the better reason: the workspace user owns the tree
+// (materialize's `cp -a` and the `npm install` both run as it), so the owner
+// needs no capability to chmod, and reaching for root to touch a tree you
+// already own is how the ownership split got rebuilt last time.
 
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
