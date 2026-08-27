@@ -180,9 +180,25 @@ export function buildMetroCachePreserveScript(snapDir: string, capMb = MAX_PRESE
  * primary snapshot path nothing else under `.next` is even present, so these are
  * only load-bearing for the fallback.
  */
-/** Regenerable trees, relative to ONE app dir. Applied under every app dir (a
- *  tar `--exclude` pattern is matched against the whole member name, so a root
- *  `./node_modules` pattern never matches `./website/node_modules`). */
+/**
+ * Regenerable trees, relative to ONE app dir. Applied under every app dir (a tar
+ * `--exclude` pattern is matched against the whole member name, so a root
+ * `./node_modules` pattern never matches `./website/node_modules`).
+ *
+ * SINCE ADR-0002 THIS LIST GOVERNS BACKUPS ONLY. `/app` is the workspace volume,
+ * so everything below — `node_modules` included — persists across stop, resume
+ * and container death regardless of what this list says. Waking a workspace has
+ * not reinstalled dependencies since T038, and nothing here can change that.
+ *
+ * `.git` was removed from this list: a repository's history is the one thing
+ * here that cannot be regenerated, so a backup without it is not a backup.
+ *
+ * `node_modules` deliberately STAYS excluded. It is fully reproducible from the
+ * lockfile and runs to several hundred MB per workspace; carrying it would make
+ * every snapshot an order of magnitude larger to protect nothing. (The task list
+ * asked for its removal to stop wakes reinstalling — that goal is already met by
+ * the volume, and removing it here would only inflate backups.)
+ */
 const DEHYDRATE_EXCLUDE_SUBPATHS = [
   'node_modules',
   // Build OUTPUT under .next — never restored; only <app>/.next/cache is kept.
@@ -210,7 +226,6 @@ const DEHYDRATE_EXCLUDE_SUBPATHS = [
   // by construction: it exists only so a post-turn build cannot overwrite the live
   // dev server's .next. Same disposal as .source.
   '.next-verify',
-  '.git',
 ] as const;
 
 export function buildDehydrateExcludes(): string {
@@ -231,7 +246,10 @@ export function buildDehydrateExcludes(): string {
  *  worth keeping is re-added afterwards by buildNextCachePreserveScript. */
 const SNAPSHOT_EXCLUDE_SUBPATHS = [
   'node_modules', '.next', '.next-verify', '.expo', '.expo-web.log', '.metro-cache', 'web-build', 'dist',
-  '.turbo', '.cache', '.figma', '.source', '.git',
+  '.turbo', '.cache', '.figma', '.source',
+  // '.git' deliberately absent — see DEHYDRATE_EXCLUDE_SUBPATHS. The snapshot is
+  // the tar's SOURCE, so excluding history here would drop it from the backup no
+  // matter what the tar excludes say.
 ] as const;
 
 /**

@@ -1,11 +1,17 @@
-// TASK 1.8 — a failed /app dehydration on stop must NOT be swallowed: it is
-// retried, surfaced (metric), and blocks the clean 'stopped' transition (the
-// row goes 'failed' instead) so a resume never silently rehydrates a stale
-// volume.
+// Stopping a container for inactivity.
+//
+// This file used to pin TASK 1.8: a failed /app dehydration on stop must not be
+// swallowed — retry it, surface a metric, and block the clean 'stopped'
+// transition so a resume never rehydrates a stale volume. All correct while
+// /app was a container layer that died with the container.
+//
+// ADR-0002 made /app the workspace volume itself, so nothing can be lost at stop
+// time and there is no copy to fail. The cases below now pin the OPPOSITE
+// property, deliberately: stopping does not dehydrate, and it stops cleanly even
+// when a dehydrate would have failed.
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
 import { ContainerService } from './container.service.js';
-import { dehydrationFailuresTotal } from '../project/metrics.js';
 
 function makeService(
   dehydrate: () => Promise<unknown>,
@@ -80,27 +86,31 @@ describe('stopContainerForInactivity — dehydration failure handling', () => {
     expect(transitionSpy).not.toHaveBeenCalledWith({ containerId: 'c1' }, 'failed', expect.anything());
   });
 
-  it('retries a transient failure, then succeeds → cleanly stopped', async () => {
-    let n = 0;
-    const { svc, transitionSpy, dehydrate } = makeService(() => {
-      n += 1;
-      return n === 1 ? Promise.reject(new Error('transient tar error')) : Promise.resolve({ hydrated: true });
-    });
+  // ADR-0002 REGRESSION GUARD. Stopping used to copy the whole workspace to the
+  // volume, retry once, and — on exhaustion — mark the row `failed` instead of
+  // `stopped` so a resume would treat the volume as stale. All of that was
+  // correct while /app was a container layer that died with the container.
+  //
+  // /app IS the volume now. The copy is a read-and-write-back of the same data,
+  // and worse: its failure path could turn a perfectly healthy stop into a
+  // `failed` row. Reintroducing it would be a silent regression — the stack
+  // would still work, just slower and more fragile at every stop.
+  it('does NOT dehydrate on stop — the volume is already the live store', async () => {
+    const { svc, dehydrate, transitionSpy } = makeService(() => Promise.resolve());
     await svc.stopContainerForInactivity('p1');
-    expect(dehydrate).toHaveBeenCalledTimes(2); // retried once
-    expect(transitionSpy).toHaveBeenCalledWith({ containerId: 'c1' }, 'stopped', expect.anything());
+
+    expect(dehydrate).not.toHaveBeenCalled();
+    expect(transitionSpy).toHaveBeenCalledWith(expect.anything(), 'stopped', expect.anything());
   });
 
-  it('on persistent failure: surfaces (metric) and marks FAILED, not cleanly stopped', async () => {
-    const before = dehydrationFailuresTotal.serialize();
-    const { svc, transitionSpy, dehydrate } = makeService(() => Promise.reject(new Error('volume offline')));
+  it('stops cleanly even when dehydration would have failed', async () => {
+    // The old code marked such a container `failed`. Nothing can be lost at stop
+    // time any more, so there is nothing to report.
+    const { svc, transitionSpy } = makeService(() => Promise.reject(new Error('volume offline')));
     await svc.stopContainerForInactivity('p1');
-    expect(dehydrate).toHaveBeenCalledTimes(2); // both attempts tried
-    // Blocks the clean stop: row goes 'failed', NOT 'stopped'.
-    expect(transitionSpy).toHaveBeenCalledWith({ containerId: 'c1' }, 'failed', expect.anything());
-    expect(transitionSpy).not.toHaveBeenCalledWith({ containerId: 'c1' }, 'stopped', expect.anything());
-    // Surfaced via the metric (no longer silent).
-    expect(dehydrationFailuresTotal.serialize()).not.toBe(before);
+
+    expect(transitionSpy).not.toHaveBeenCalledWith(expect.anything(), 'failed', expect.anything());
+    expect(transitionSpy).toHaveBeenCalledWith(expect.anything(), 'stopped', expect.anything());
   });
 });
 

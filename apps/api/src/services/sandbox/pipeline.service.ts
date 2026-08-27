@@ -4837,8 +4837,11 @@ export class SandboxPipelineService {
       // acceptable, since the user explicitly stopped THIS build to look at it.
       await this.makeExec(prep.containerId)('rm -rf /app/.figma').catch(() => {});
       try {
-        await this.volumes.dehydrateWorkspace(prep.containerId, projectId);
-        this.log.info({ projectId, generationId }, 'dehydrate_on_user_cancel');
+        // NO DEHYDRATE (ADR-0002). The partial build is already on the
+        // workspace volume — /app IS the volume — so the code panel reads it
+        // straight after the container recycles. The old copy existed because
+        // /app was a container layer that died with the container.
+        this.log.info({ projectId, generationId }, 'cancel_partial_work_already_on_volume');
       } catch (err) {
         this.log.warn({ err, projectId, generationId }, 'dehydrate_on_cancel_failed');
       }
@@ -9009,21 +9012,11 @@ export class SandboxPipelineService {
       await this.reapplySchemaAfterModelEdit(spec.containerId, spec.projectId, layout.webDir);
     }
 
-    // Persist /app → project volume so the refined code + updated opencode session
-    // DB survive the next stop/resume. Best-effort — the staging+sentinel swap in
-    // dehydrateWorkspace preserves the existing volume on any hiccup, so we log and
-    // continue rather than fail the turn.
-    if (outcome === 'completed') {
-      try {
-        await this.volumes.dehydrateWorkspace(spec.containerId, spec.projectId);
-      } catch (err) {
-        this.log.error(
-          { err, projectId: spec.projectId, generationId: spec.generationId },
-          'refine_dehydrate_failed_volume_preserved',
-        );
-      }
-    }
-
+    // NO DEHYDRATE (ADR-0002). The refined code and the opencode session DB are
+    // already on the workspace volume and survive the next stop/resume by
+    // construction. Copying /app to the volume when /app IS the volume is a
+    // whole-workspace read-and-write-back on every completed turn, through a
+    // staging swap, for no gain.
     // A refinement makes non-engine calls too — the vision pre-pass when the
     // turn carries an attached image. Without this flush those rows were built
     // into a recorder nobody drained: the spend was invisible AND the map leaked

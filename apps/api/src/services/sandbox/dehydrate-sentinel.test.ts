@@ -94,7 +94,7 @@ describe('buildDehydrateExcludes', () => {
         expect(ex).toContain('--exclude="./.next/cache/images"');
     });
 
-    it('keeps every pre-existing exclusion (node_modules, Expo, build dirs, .git)', () => {
+    it('keeps every regenerable exclusion (node_modules, Expo, build dirs)', () => {
         for (const d of [
             './node_modules',
             './.expo',
@@ -103,7 +103,6 @@ describe('buildDehydrateExcludes', () => {
             './.turbo',
             './.cache',
             './.figma',
-            './.git',
         ]) {
             expect(ex).toContain(`--exclude="${d}"`);
             expect(ex).toContain(`--exclude="${d}/*"`);
@@ -111,12 +110,22 @@ describe('buildDehydrateExcludes', () => {
         expect(ex).toContain('--exclude="./.expo-web.log"');
     });
 
+    // A repository's history is the one thing under /app that cannot be
+    // regenerated, so a backup without it is not a backup. Both lists must agree:
+    // the snapshot is the tar's SOURCE, so excluding .git there would drop it
+    // regardless of what the tar excludes say.
+    it('does NOT exclude .git — history is the one thing a backup must carry', () => {
+        expect(ex).not.toContain('--exclude="./.git"');
+        expect(ex).not.toContain('--exclude="./website/.git"');
+        expect(buildDehydrateSnapshotExcludes('__snap__')).not.toContain('--exclude=./.git');
+    });
+
     // FIX-DD — a tar --exclude pattern is matched against the WHOLE member name,
     // so './node_modules' never matched './website/node_modules'. A dual project
     // therefore shipped website/node_modules + website/.next into the volume.
     it('applies every exclusion under EVERY sibling app dir, not just the root', () => {
         for (const p of ['./website', './backend', './mobile-app']) {
-            for (const d of ['node_modules', '.expo', 'web-build', 'dist', '.turbo', '.cache', '.git']) {
+            for (const d of ['node_modules', '.expo', 'web-build', 'dist', '.turbo', '.cache']) {
                 expect(ex).toContain(`--exclude="${p}/${d}"`);
                 expect(ex).toContain(`--exclude="${p}/${d}/*"`);
             }
@@ -141,7 +150,7 @@ describe('buildDehydrateSnapshotExcludes', () => {
 
     it('keeps the single-engine root patterns (.next excluded WHOLE, cache re-added after)', () => {
         for (const d of ['node_modules', '.next', '.expo', '.expo-web.log', 'web-build', 'dist',
-            '.turbo', '.cache', '.figma', '.source', '.git']) {
+            '.turbo', '.cache', '.figma', '.source']) {
             expect(ex).toContain(`--exclude=./${d}`);
         }
     });
@@ -151,7 +160,7 @@ describe('buildDehydrateSnapshotExcludes', () => {
     // to nest inside itself.
     it('excludes the same trees under website/, backend/ and mobile-app/', () => {
         for (const p of ['./website', './backend', './mobile-app']) {
-            for (const d of ['node_modules', '.next', '.expo', 'web-build', 'dist', '.git']) {
+            for (const d of ['node_modules', '.next', '.expo', 'web-build', 'dist']) {
                 expect(ex).toContain(`--exclude=${p}/${d}`);
             }
         }

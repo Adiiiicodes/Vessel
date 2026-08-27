@@ -21,7 +21,6 @@ import {
 } from './container-launcher.js';
 import { DiagnosticBuffer } from './diagnostic-buffer.js';
 import { VolumeService } from './volume.service.js';
-import { dehydrationFailuresTotal } from '../project/metrics.js';
 import { clearPreviewReadiness } from './preview-readiness.js';
 import { BACKEND_INTERNAL_PORT } from './backend-health.js';
 
@@ -1014,29 +1013,20 @@ export class ContainerService {
     // later resume would rehydrate the stale volume with no signal that the
     // latest in-container work was dropped. Retry once, then surface it
     // (error + metric) and route to a NON-clean stop below (TASK 1.8).
-    let dehydrated = false;
-    let dehydrateErr: unknown = null;
-    for (let attempt = 1; attempt <= 2 && !dehydrated; attempt++) {
-      try {
-        await this.volumes.dehydrateWorkspace(row.container_id, projectId);
-        dehydrated = true;
-      } catch (err) {
-        dehydrateErr = err;
-        if (attempt < 2) {
-          dehydrationFailuresTotal.inc({ outcome: 'retry' });
-          this.log?.warn(
-            { err, projectId, containerId: row.container_id, attempt },
-            'inactivity_dehydrate_failed_retrying',
-          );
-          await new Promise((r) => setTimeout(r, 1000));
-        }
-      }
-    }
+    // NO DEHYDRATE ON STOP (ADR-0002). `/app` IS the workspace volume, so the
+    // work is already persisted — continuously, not at stop time. There is no
+    // window in which stopping could lose anything.
+    //
+    // What this replaces mattered while /app was a container layer: a
+    // whole-workspace copy, one retry, and — on exhaustion — marking the row
+    // `failed` instead of `stopped` so a resume would treat the volume as stale.
+    // Kept as long as it was needed, and no longer: it could turn a healthy stop
+    // into a failure over a copy that is now a no-op.
 
     // Stop THEN remove: the project's code is persisted in its volume
     // (vsl-ws-<id>), so the container itself is disposable. Resume claims a
-    // FRESH warm container and re-hydrates the volume (see ResumeService /
-    // prepareGeneration), so a leftover stopped container would only leak disk
+    // FRESH warm container and BINDS that volume at /app (ADR-0002) — no
+    // rehydration step — so a leftover stopped container would only leak disk
     // and a docker name. Force-remove right after the graceful stop.
     try {
       await container.remove({ force: true });
@@ -1047,26 +1037,11 @@ export class ContainerService {
       }
     }
 
-    if (!dehydrated) {
-      // Dehydration exhausted its retries: do NOT mark cleanly 'stopped'. Mark
-      // 'failed' so the volume's staleness is visible and a resume treats it as
-      // a recovery (it rebuilds + rehydrates the last-good volume) rather than a
-      // clean wake from a faithfully-persisted workspace.
-      dehydrationFailuresTotal.inc({ outcome: 'exhausted' });
-      this.log?.error(
-        { err: dehydrateErr, projectId, containerId: row.container_id },
-        'inactivity_dehydrate_failed_marking_failed',
-      );
-      await this.transitionStatus({ containerId: row.container_id }, 'failed', {
-        nullPorts: true,
-        touchLastStoppedAt: true,
-      });
-    } else {
-      await this.transitionStatus({ containerId: row.container_id }, 'stopped', {
-        nullPorts: true,
-        touchLastStoppedAt: true,
-      });
-    }
+    // A clean stop, unconditionally: nothing can have been lost.
+    await this.transitionStatus({ containerId: row.container_id }, 'stopped', {
+      nullPorts: true,
+      touchLastStoppedAt: true,
+    });
 
     // Drop the warm_containers row for this now-removed container so the pool
     // never hands out (or counts) a docker container that no longer exists —
