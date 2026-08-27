@@ -35,6 +35,7 @@ import {
   type FileOpenedPayload,
   type FileClosedPayload,
   type FileRenamedPayload,
+  type FileTreePayload,
   type FileUnlockedPayload,
   type FileWrittenPayload,
   type ErrorPayload,
@@ -237,14 +238,41 @@ function buildHandlers(): Registration[] {
         }
       },
     ],
+    // ── the file tree ──
+    //
+    // THE TREE IS PATCHED, NOT REFETCHED. The explorer used to own these three
+    // handlers and each one answered with `socket.emit('file:tree', {})` — a
+    // full re-listing of the container's filesystem, per event, for every
+    // connected client, behind a capped `docker exec` scan. Forty files written
+    // by a generation cost every open browser forty complete tree walks, and
+    // the tree lost every expanded folder on each one because it was replaced
+    // wholesale. The whole tree is asked for ONCE, on join.
+    [
+      ServerEvents.FileTree,
+      (data: FileTreePayload) =>
+        store().setFileTree(data.root, data.nodes, data.truncated),
+    ],
     [
       ServerEvents.FileCreated,
-      (data: FileCreatedPayload) => void data,
+      (data: FileCreatedPayload) => {
+        const s = store();
+        s.applyFileCreated(data.path, data.type, data.size);
+        // Only for somebody ELSE's file. The old handler toasted for everyone
+        // including the actor, so a generation writing forty files produced
+        // forty toasts on the machine that asked for them; the file appearing
+        // in the tree is the feedback for your own create.
+        if (data.createdBy.userId !== s.self?.userId) {
+          toast.info(
+            `${data.createdBy.username} added ${data.path.split('/').pop() ?? data.path}`,
+          );
+        }
+      },
     ],
     [
       ServerEvents.FileDeleted,
       (data: FileDeletedPayload) => {
         const s = store();
+        s.applyFileDeleted(data.path);
         s.dropLocksUnder(data.path);
         for (const path of s.openOrder) {
           if (path === data.path || path.startsWith(`${data.path}/`)) {
@@ -257,6 +285,7 @@ function buildHandlers(): Registration[] {
       ServerEvents.FileRenamed,
       (data: FileRenamedPayload) => {
         const s = store();
+        s.applyFileRenamed(data.from, data.to);
         s.renameLocks(data.from, data.to);
         s.renameOpenFile(data.from, data.to);
       },

@@ -48,6 +48,7 @@ import { create } from 'zustand';
 import type {
   ActorRef,
   FileLock,
+  FileNode,
   Presence,
   Selection,
   WorkspaceState,
@@ -238,6 +239,17 @@ export interface WorkspaceStore {
   editors: Record<GroupId, monacoNs.editor.IStandaloneCodeEditor | null>;
   editor: monacoNs.editor.IStandaloneCodeEditor | null;
 
+  // ── explorer ──
+  /**
+   * The file tree, PATCHED IN PLACE by `file:created` / `file:deleted` /
+   * `file:renamed` rather than refetched. See `applyFileCreated` below.
+   */
+  fileTree: FileNode[];
+  treeRoot: string;
+  treeLoaded: boolean;
+  /** The listing hit the hub's entry or depth cap — the tree is incomplete. */
+  treeTruncated: boolean;
+
   // ── terminals ──
   terminals: Record<string, TerminalSession>;
   terminalOrder: string[];
@@ -295,6 +307,12 @@ export interface WorkspaceStore {
     editor: monacoNs.editor.IStandaloneCodeEditor,
     groupId: GroupId,
   ): void;
+
+  // ── actions: explorer ──
+  setFileTree(root: string, nodes: FileNode[], truncated?: boolean): void;
+  applyFileCreated(path: string, type: FileNode['type'], size?: number): void;
+  applyFileDeleted(path: string): void;
+  applyFileRenamed(from: string, to: string): void;
 
   // ── actions: cursors ──
   setRemoteCursor(cursor: RemoteCursor): void;
@@ -362,6 +380,11 @@ const initialState = {
   >,
   editor: null as monacoNs.editor.IStandaloneCodeEditor | null,
 
+  fileTree: [] as FileNode[],
+  treeRoot: '',
+  treeLoaded: false,
+  treeTruncated: false,
+
   terminals: {} as Record<string, TerminalSession>,
   terminalOrder: [] as string[],
   activeTerminalId: null,
@@ -382,6 +405,12 @@ function remapPath(current: string, from: string, to: string): string {
   if (current === from) return to;
   if (current.startsWith(`${from}/`)) return `${to}${current.slice(from.length)}`;
   return current;
+}
+
+/** The parent directory of a path, or `''` for a path at the root. */
+export function parentPath(path: string): string {
+  const cut = path.lastIndexOf('/');
+  return cut === -1 ? '' : path.slice(0, cut);
 }
 
 /**
@@ -459,6 +488,113 @@ function collapseEmpty(
   return {
     groupOrder: surviving,
     activeGroupId: surviving.includes(activeGroupId) ? activeGroupId : surviving[0],
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Tree patching
+//
+// The explorer used to answer every `file:created` / `file:deleted` /
+// `file:renamed` broadcast with `socket.emit('file:tree', {})` — a full
+// re-listing of the container's filesystem, per event, for every connected
+// client. A generation that writes forty files therefore cost N clients forty
+// whole tree walks each, and the tree flickered back to its collapsed state on
+// the way. These functions are the replacement: the tree is a value in the
+// store and a broadcast is a patch to it.
+// ─────────────────────────────────────────────────────────────────────────────
+
+function sortSiblings(nodes: FileNode[]): FileNode[] {
+  return [...nodes].sort((a, b) => {
+    if (a.type === 'directory' && b.type !== 'directory') return -1;
+    if (a.type !== 'directory' && b.type === 'directory') return 1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+/**
+ * Insert `node` under its parent, creating any missing intermediate directories.
+ *
+ * The missing-directory case is real: `file:created` for `src/a/b/c.ts` may be
+ * the first this client hears of `src/a/b` when another user made the whole
+ * chain in one operation, and a patch that dropped the node because its parent
+ * was unknown would silently lose a file until the next full refresh.
+ */
+function insertNode(nodes: FileNode[], path: string, node: FileNode): FileNode[] {
+  const parent = parentPath(path);
+  if (parent === '') {
+    if (nodes.some((n) => n.path === path)) return nodes;
+    return sortSiblings([...nodes, node]);
+  }
+
+  const segments = parent.split('/');
+  const walk = (level: FileNode[], depth: number, prefix: string): FileNode[] => {
+    const name = segments[depth];
+    const here = prefix ? `${prefix}/${name}` : name;
+    const index = level.findIndex((n) => n.path === here);
+    const existing =
+      index === -1
+        ? ({ path: here, name, type: 'directory', children: [] } as FileNode)
+        : level[index];
+    const children = existing.children ?? [];
+    const nextChildren =
+      depth === segments.length - 1
+        ? children.some((n) => n.path === path)
+          ? children
+          : sortSiblings([...children, node])
+        : walk(children, depth + 1, here);
+    const replaced: FileNode = { ...existing, type: 'directory', children: nextChildren };
+    if (index === -1) return sortSiblings([...level, replaced]);
+    const copy = [...level];
+    copy[index] = replaced;
+    return copy;
+  };
+
+  return walk(nodes, 0, '');
+}
+
+/** Drop `path` and everything under it. Returns the SAME array when absent, so
+ *  a broadcast about a file this client never listed costs no re-render. */
+function removeNode(nodes: FileNode[], path: string): FileNode[] {
+  let changed = false;
+  const next: FileNode[] = [];
+  for (const node of nodes) {
+    if (node.path === path) {
+      changed = true;
+      continue;
+    }
+    if (node.children && isSameOrNested(node.path, path)) {
+      const children = removeNode(node.children, path);
+      if (children !== node.children) {
+        changed = true;
+        next.push({ ...node, children });
+        continue;
+      }
+    }
+    next.push(node);
+  }
+  return changed ? next : nodes;
+}
+
+/** Find a node by path, anywhere in the tree. */
+function findNode(nodes: FileNode[], path: string): FileNode | undefined {
+  for (const node of nodes) {
+    if (node.path === path) return node;
+    if (node.children && isSameOrNested(node.path, path)) {
+      const found = findNode(node.children, path);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+/** Rewrite a subtree's paths after its root moved. Names follow the path. */
+function rebaseNode(node: FileNode, from: string, to: string): FileNode {
+  const path = remapPath(node.path, from, to);
+  return {
+    ...node,
+    path,
+    name: path.slice(path.lastIndexOf('/') + 1),
+    children: node.children?.map((child) => rebaseNode(child, from, to)),
   };
 }
 
@@ -843,6 +979,53 @@ export const useWorkspaceStore = create<WorkspaceStore>()((set, get) => ({
       }),
     })),
 
+  // ── explorer ──────────────────────────────────────────────────────────────
+
+  setFileTree: (treeRoot, fileTree, truncated = false) =>
+    set({ treeRoot, fileTree, treeLoaded: true, treeTruncated: truncated }),
+
+  /**
+   * A file or directory appeared. PATCHED, not refetched.
+   *
+   * The explorer's old handler for this event was
+   * `socket.emit(ClientEvents.FileTree, {})`. A generation writing forty files
+   * asked for forty complete trees per connected browser, each one a capped
+   * `docker exec` scan of the container's filesystem, and the tree lost its
+   * expansion state on every one of them.
+   */
+  applyFileCreated: (path, type, size) =>
+    set((state) => {
+      if (!state.treeLoaded) return state;
+      if (findNode(state.fileTree, path)) return state;
+      const node: FileNode = {
+        path,
+        name: path.slice(path.lastIndexOf('/') + 1),
+        type,
+        ...(type === 'directory' ? { children: [] } : {}),
+        ...(size === undefined ? {} : { size }),
+      };
+      return { fileTree: insertNode(state.fileTree, path, node) };
+    }),
+
+  applyFileDeleted: (path) =>
+    set((state) => {
+      if (!state.treeLoaded) return state;
+      const fileTree = removeNode(state.fileTree, path);
+      return fileTree === state.fileTree ? state : { fileTree };
+    }),
+
+  /** A rename is a remove and an insert of the REBASED subtree, not a relabel:
+   *  every descendant's path changes with it, and the destination may be in a
+   *  different directory entirely. */
+  applyFileRenamed: (from, to) =>
+    set((state) => {
+      if (!state.treeLoaded) return state;
+      const node = findNode(state.fileTree, from);
+      if (!node) return state;
+      const without = removeNode(state.fileTree, from);
+      return { fileTree: insertNode(without, to, rebaseNode(node, from, to)) };
+    }),
+
   // ── remote cursors ────────────────────────────────────────────────────────
 
   setRemoteCursor: (cursor) =>
@@ -1042,6 +1225,8 @@ export const selectMonaco = (s: WorkspaceStore) => s.monaco;
 export const selectEditor = (s: WorkspaceStore) => s.editor;
 export const selectProject = (s: WorkspaceStore) => s.project;
 export const selectConnectionError = (s: WorkspaceStore) => s.connectionError;
+export const selectFileTree = (s: WorkspaceStore) => s.fileTree;
+export const selectTreeLoaded = (s: WorkspaceStore) => s.treeLoaded;
 
 /**
  * Which group OWNS a path's wire traffic.

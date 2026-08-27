@@ -1,15 +1,22 @@
 /**
- * Individual file tree item component with recursive rendering.
- * Features:
- * - File/folder icons based on extension
- * - Lock indicators for files locked by others
- * - Expandable folders with chevron animation
- * - Selection highlighting
+ * One row of the explorer, and the input that edits one.
+ *
+ * The row is NOT focusable. A tree is one tab stop with an
+ * `aria-activedescendant` (see `./index.tsx`), so the focus ring here is drawn
+ * rather than owned — `data-focused` and a border, not `:focus`. Making every
+ * row a tab stop puts a thousand-file workspace between the explorer and the
+ * editor for anyone tabbing through the page.
+ *
+ * SELECTION AND ACTIVE ARE DIFFERENT THINGS and the row shows both. `active` is
+ * the file open in the editor; `selected` is what a Delete or a context menu
+ * would act on. They are usually the same row and occasionally are not — a
+ * shift-selection of six files while one of them is open in a tab is exactly
+ * the case where conflating them deletes the wrong thing.
  */
 
 'use client';
 
-import { memo } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import {
   ChevronRight,
@@ -24,18 +31,17 @@ import {
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
 
-import type { FileTreeItemProps, FileTreeNode } from './types';
+import type { TreeRow } from './rows';
 
-/** Get the appropriate icon for a file based on extension */
-const getFileIcon = (extension?: string) => {
-  switch (extension?.toLowerCase()) {
+/** The extension, from the name. The contract's `FileNode` does not carry one. */
+function extensionOf(name: string): string {
+  const dot = name.lastIndexOf('.');
+  return dot <= 0 ? '' : name.slice(dot + 1).toLowerCase();
+}
+
+function getFileIcon(name: string) {
+  switch (extensionOf(name)) {
     case 'ts':
     case 'tsx':
     case 'js':
@@ -57,146 +63,178 @@ const getFileIcon = (extension?: string) => {
     default:
       return <File className="size-4 text-muted-foreground" />;
   }
-};
+}
 
-const FileTreeItem = memo(function FileTreeItem({
-  node,
-  depth,
-  isSelected,
-  isLocked,
+const indent = (depth: number) => 12 + depth * 12;
+
+interface FileTreeItemProps {
+  row: TreeRow;
+  expanded: boolean;
+  /** The file currently open in the editor. */
+  active: boolean;
+  /** Where the keyboard is. */
+  focused: boolean;
+  /** Part of the current selection — what Delete would act on. */
+  selected: boolean;
+  /** Non-null when SOMEONE ELSE holds the lock. */
+  lockedByUsername: string | null;
+  onClick(row: TreeRow, event: React.MouseEvent): void;
+  onContextMenu(event: React.MouseEvent): void;
+}
+
+export function FileTreeItem({
+  row,
+  expanded,
+  active,
+  focused,
+  selected,
   lockedByUsername,
-  onSelect,
+  onClick,
   onContextMenu,
-  expandedFolders,
-  onToggleFolder,
-  selectedFile,
-  onFileSelect,
-  activeLocks,
-  currentUserId,
 }: FileTreeItemProps) {
-  const isFolder = node.type === 'directory';
-  const isExpanded = expandedFolders.has(node.path);
-
-  const handleClick = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (isFolder) {
-      onToggleFolder(node.path);
-    } else {
-      onSelect();
-    }
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      if (isFolder) {
-        onToggleFolder(node.path);
-      } else {
-        onSelect();
-      }
-    }
-  };
-
-  const paddingLeft = 12 + depth * 12;
+  const isFolder = row.node.type === 'directory';
 
   return (
-    <div role="treeitem" aria-selected={isSelected} aria-expanded={isFolder ? isExpanded : undefined}>
-      <div
-        className={cn(
-          'group flex cursor-pointer items-center gap-1.5 py-[5px] pr-2 text-[13px] transition-all duration-150',
-          'hover:bg-white/[0.04]',
-          isSelected && 'bg-[#00e5ff]/[0.08] text-[#e6edf3] border-r-2 border-[#00e5ff]',
-          !isSelected && 'text-[#b1bac4]',
-          isLocked && !isSelected && 'opacity-50',
-        )}
-        style={{ paddingLeft }}
-        onClick={handleClick}
-        onContextMenu={(e) => onContextMenu(e, node)}
-        onKeyDown={handleKeyDown}
-        tabIndex={0}
-        role="button"
-        aria-label={`${node.name}${isLocked ? `, locked by ${lockedByUsername}` : ''}`}
-      >
-        {isFolder ? (
-          <>
-            <ChevronRight
-              className={cn(
-                'size-3.5 shrink-0 text-muted-foreground transition-transform duration-200',
-                isExpanded && 'rotate-90',
-              )}
-            />
-            {isExpanded ? (
-              <FolderOpen className="size-4 shrink-0 text-amber-400" />
-            ) : (
-              <Folder className="size-4 shrink-0 text-amber-400" />
+    <div
+      role="treeitem"
+      id={`tree-row-${row.node.path}`}
+      data-testid={`tree-row-${row.node.path}`}
+      data-focused={focused ? 'true' : 'false'}
+      data-selected={selected ? 'true' : 'false'}
+      aria-level={row.depth + 1}
+      aria-selected={selected}
+      aria-expanded={isFolder ? expanded : undefined}
+      aria-label={
+        lockedByUsername
+          ? `${row.node.name}, locked by ${lockedByUsername}`
+          : row.node.name
+      }
+      onClick={(event) => onClick(row, event)}
+      onContextMenu={onContextMenu}
+      style={{ paddingLeft: indent(row.depth) }}
+      className={cn(
+        'group flex cursor-pointer select-none items-center gap-1.5 py-[5px] pr-2 text-[13px] transition-colors',
+        'hover:bg-white/[0.04]',
+        selected && 'bg-white/[0.06]',
+        active && 'bg-[#00e5ff]/[0.08] text-[#e6edf3]',
+        !active && !selected && 'text-[#b1bac4]',
+        focused && 'ring-1 ring-inset ring-[#00e5ff]/50',
+        active && 'border-r-2 border-[#00e5ff]',
+      )}
+    >
+      {isFolder ? (
+        <>
+          <ChevronRight
+            className={cn(
+              'size-3.5 shrink-0 text-muted-foreground transition-transform duration-150',
+              expanded && 'rotate-90',
             )}
-          </>
-        ) : (
-          <>
-            <span className="size-3.5" /> {/* Spacer for alignment */}
-            {getFileIcon(node.extension)}
-          </>
-        )}
+          />
+          {expanded ? (
+            <FolderOpen className="size-4 shrink-0 text-amber-400" />
+          ) : (
+            <Folder className="size-4 shrink-0 text-amber-400" />
+          )}
+        </>
+      ) : (
+        <>
+          <span className="size-3.5" />
+          {getFileIcon(row.node.name)}
+        </>
+      )}
 
-        <span className="truncate">{node.name}</span>
+      <span className="truncate">{row.node.name}</span>
 
-        {isLocked && (
-          <TooltipProvider>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Lock className="ml-auto size-3 shrink-0 text-amber-500" />
-              </TooltipTrigger>
-              <TooltipContent>
-                <p>Locked by {lockedByUsername}</p>
-              </TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
-        )}
-      </div>
-
-      {/* Render children for expanded folders */}
-      {isFolder && isExpanded && node.children && (
-        <div role="group">
-          {sortNodes(node.children).map((child) => {
-            const childLock = activeLocks[child.path];
-            const childIsLocked =
-              childLock !== undefined && childLock.lockedBy.userId !== currentUserId;
-            const childLockedByUsername = childLock
-              ? childLock.lockedBy.username
-              : null;
-
-            return (
-              <FileTreeItem
-                key={child.path}
-                node={child}
-                depth={depth + 1}
-                isSelected={selectedFile === child.path}
-                isLocked={childIsLocked}
-                lockedByUsername={childLockedByUsername}
-                onSelect={() => onFileSelect(child.path)}
-                onContextMenu={onContextMenu}
-                expandedFolders={expandedFolders}
-                onToggleFolder={onToggleFolder}
-                selectedFile={selectedFile}
-                onFileSelect={onFileSelect}
-                activeLocks={activeLocks}
-                currentUserId={currentUserId}
-              />
-            );
-          })}
-        </div>
+      {/*
+        The holder's NAME, not a padlock with the name hidden in a tooltip. The
+        question a lock badge answers is "who do I go and ask", and a tooltip
+        answers it only for someone who already suspected the answer was there.
+      */}
+      {lockedByUsername && (
+        <span
+          data-testid={`tree-lock-${row.node.path}`}
+          className="ml-auto flex shrink-0 items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-300/90"
+        >
+          <Lock className="size-2.5" aria-hidden="true" />
+          {lockedByUsername}
+        </span>
       )}
     </div>
   );
-});
-
-/** Sort nodes: folders first, then alphabetically */
-function sortNodes(nodes: FileTreeNode[]): FileTreeNode[] {
-  return [...nodes].sort((a, b) => {
-    if (a.type === 'directory' && b.type !== 'directory') return -1;
-    if (a.type !== 'directory' && b.type === 'directory') return 1;
-    return a.name.localeCompare(b.name);
-  });
 }
 
-export { FileTreeItem, sortNodes };
+/**
+ * The inline input for a rename or a new file.
+ *
+ * A DIALOG WAS THE WRONG SHAPE. Renaming used to open an AlertDialog with a
+ * text field and Cancel/Rename buttons, which is three interactions and a modal
+ * for a thing every file explorer does in place. The selection is preserved on
+ * open — the whole name, minus the extension for a file, which is what F2 does
+ * everywhere and what makes renaming `page.tsx` to `layout.tsx` one word rather
+ * than two.
+ */
+export function InlineEditor({
+  depth,
+  initial,
+  testid,
+  onCommit,
+  onCancel,
+}: {
+  depth: number;
+  initial: string;
+  testid: string;
+  onCommit(name: string): void;
+  onCancel(): void;
+}) {
+  const [value, setValue] = useState(initial);
+  const inputRef = useRef<HTMLInputElement>(null);
+  /** Set once the value has left through Enter, so blur does not send it twice. */
+  const done = useRef(false);
+
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.focus();
+    const dot = initial.lastIndexOf('.');
+    if (dot > 0) input.setSelectionRange(0, dot);
+    else input.select();
+  }, [initial]);
+
+  return (
+    <div
+      style={{ paddingLeft: indent(depth) }}
+      className="flex items-center gap-1.5 py-[3px] pr-2"
+    >
+      <span className="size-3.5" />
+      <input
+        ref={inputRef}
+        data-testid={testid}
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        onKeyDown={(event) => {
+          // The tree's own keyboard handler must not see these: ArrowLeft in a
+          // text field moves the caret, not the selection.
+          event.stopPropagation();
+          if (event.key === 'Enter') {
+            done.current = true;
+            onCommit(value);
+          }
+          if (event.key === 'Escape') {
+            done.current = true;
+            onCancel();
+          }
+        }}
+        onBlur={() => {
+          if (done.current) return;
+          done.current = true;
+          // Clicking away COMMITS, the way it does in a file manager. An empty
+          // value is the cancel — `onCommit` refuses a blank name.
+          onCommit(value);
+        }}
+        spellCheck={false}
+        autoComplete="off"
+        className="min-w-0 flex-1 rounded border border-[#00e5ff]/40 bg-[#0d1117] px-1.5 py-0.5 text-[13px] text-[#e6edf3] outline-none"
+      />
+    </div>
+  );
+}
