@@ -24,6 +24,46 @@ const (
 	rateWindow        = time.Minute
 )
 
+// The credential-recovery limits, also copied from `AuthContract` rather than
+// chosen — and copied for a harder reason than the three above.
+//
+// > [!important] THE COUNTER IS SHARED WITH THE TYPESCRIPT API.
+// > `plugins/rate-limit.ts` builds its table from the SAME AuthContract entries
+// > and keys them `rl:{ip}:{path}` — the identical key this Limiter writes. So
+// > while both services are deployed these are not two limits, they are one
+// > counter with two writers. A "modest 10/min" here would not be a stricter
+// > local policy; it would mean the same key is compared against 10 by one
+// > process and against 5 by the other, and which limit a caller met would
+// > depend on which service answered.
+//
+// The windows are minutes to hours rather than the one minute the three routes
+// above use, because these are the endpoints an attacker sprays and a real user
+// touches twice a year:
+//
+//   - verify-email 10/5m — every attempt consumes one of the FIVE guesses the
+//     account gets before a 30-minute lockout, so the HTTP limit only has to
+//     stop a script exhausting somebody else's allowance in a burst.
+//   - resend-otp 5/10m — coarse anti-OTP-bomb; the real defence is the 30-second
+//     per-account cooldown, which this backs up for an attacker rotating
+//     addresses.
+//   - forgot-password 5/15m — mails a live reset link to a third party, so the
+//     cost of an unthrottled endpoint is paid by the victim's inbox.
+//   - reset-password 10/15m — guessing a 32-byte token is hopeless, but a
+//     throttle turns hopeless into pointless.
+const (
+	verifyEmailMax    = 10
+	verifyEmailWindow = 5 * time.Minute
+
+	resendOTPMax    = 5
+	resendOTPWindow = 10 * time.Minute
+
+	forgotPasswordMax    = 5
+	forgotPasswordWindow = 15 * time.Minute
+
+	resetPasswordMax    = 10
+	resetPasswordWindow = 15 * time.Minute
+)
+
 // Routes are the paths this service owns. Written out rather than derived from
 // a mount prefix, because these exact strings are also the rate-limit keys the
 // TypeScript API writes (`rl:{ip}:{path}`), and a prefix that changed shape
@@ -35,6 +75,11 @@ const (
 
 	PathLogout    = "/auth/logout"
 	PathLogoutAll = "/auth/logout-all"
+
+	PathVerifyEmail    = "/auth/verify-email"
+	PathResendOTP      = "/auth/resend-otp"
+	PathForgotPassword = "/auth/forgot-password"
+	PathResetPassword  = "/auth/reset-password"
 )
 
 // NewRouter wires the auth endpoints.
@@ -64,6 +109,17 @@ func NewRouter(h *Handler, lim *Limiter, log *slog.Logger) http.Handler {
 	// already presented a valid access token to get this far.
 	r.With(h.RequireBearer).Post(PathLogout, handle(log, h.Logout))
 	r.With(h.RequireBearer).Post(PathLogoutAll, handle(log, h.LogoutAll))
+
+	// Email verification and password recovery. All four are unauthenticated by
+	// necessity — the caller is someone who cannot get in.
+	r.With(lim.Middleware(PathVerifyEmail, verifyEmailMax, verifyEmailWindow)).
+		Post(PathVerifyEmail, handle(log, h.VerifyEmail))
+	r.With(lim.Middleware(PathResendOTP, resendOTPMax, resendOTPWindow)).
+		Post(PathResendOTP, handle(log, h.ResendOTP))
+	r.With(lim.Middleware(PathForgotPassword, forgotPasswordMax, forgotPasswordWindow)).
+		Post(PathForgotPassword, handle(log, h.ForgotPassword))
+	r.With(lim.Middleware(PathResetPassword, resetPasswordMax, resetPasswordWindow)).
+		Post(PathResetPassword, handle(log, h.ResetPassword))
 
 	// Google and GitHub sign-in, registered in oauth.go — which owns their
 	// credentials, their rate limit and the 503 a deployment without them serves.

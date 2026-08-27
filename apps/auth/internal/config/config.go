@@ -51,6 +51,20 @@ type Config struct {
 	AccessTTL  time.Duration `env:"JWT_ACCESS_EXPIRY" default:"1h"`
 	RefreshTTL time.Duration `env:"JWT_REFRESH_EXPIRY" default:"168h"`
 
+	// --- Transactional email ---
+	// All optional. With no RESEND_API_KEY the service selects the log-only
+	// mailer, which writes the verification code and the reset link to this
+	// log instead of sending them — the same fallback `email.util.ts` makes, so
+	// a developer can exercise the whole flow without a third-party account.
+	ResendAPIKey    string `env:"RESEND_API_KEY"`
+	ResendFromEmail string `env:"RESEND_FROM_EMAIL" default:"noreply@vessel.local"`
+
+	// FrontendURL is the base of the password-reset link. The default is the
+	// TypeScript API's own default for APP_FRONTEND_URL, because the two
+	// services mail links into ONE application and a divergence here would send
+	// half the users to a page that does not exist.
+	FrontendURL string `env:"APP_FRONTEND_URL" default:"http://localhost:5173"`
+
 	// --- Logging ---
 	LogLevel string `env:"LOG_LEVEL" default:"info"`
 }

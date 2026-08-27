@@ -26,6 +26,7 @@ import (
 	"vessel/apps/auth/internal/config"
 	"vessel/apps/auth/internal/health"
 	"vessel/apps/auth/internal/httpapi"
+	"vessel/apps/auth/internal/mailer"
 	"vessel/apps/auth/internal/store/pg"
 	"vessel/apps/auth/internal/store/rds"
 	"vessel/apps/auth/internal/token"
@@ -85,6 +86,9 @@ required variable is missing — reporting all of them at once.
     JWT_ISSUER          default vessel
     JWT_ACCESS_EXPIRY   default 1h   (accepts days: 7d, 180d)
     JWT_REFRESH_EXPIRY  default 168h (accepts days: 7d, 180d)
+    RESEND_API_KEY      unset = NOTHING IS EMAILED; codes and reset links are logged
+    RESEND_FROM_EMAIL   default noreply@vessel.local
+    APP_FRONTEND_URL    default http://localhost:5173, the reset link's base
     LOG_LEVEL           default info
 `)
 }
@@ -149,13 +153,24 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		"access_ttl", cfg.AccessTTL.String(),
 		"refresh_ttl", cfg.RefreshTTL.String())
 
+	// New() announces WHICH mailer it selected, at WARN when that is the
+	// log-only one. The failure it guards against is silent — a deployment that
+	// sends no mail and reports no error — and boot is the one cheap moment to
+	// notice.
+	mail := mailer.New(mailer.Config{
+		APIKey: cfg.ResendAPIKey,
+		From:   cfg.ResendFromEmail,
+	}, log)
+
 	authAPI := httpapi.NewRouter(
 		&httpapi.Handler{
-			Users:      pg.New(pool),
-			Cache:      rds.New(rdb),
-			Signer:     signer,
-			Log:        log,
-			Production: cfg.IsProduction(),
+			Users:       pg.New(pool),
+			Cache:       rds.New(rdb),
+			Signer:      signer,
+			Mailer:      mail,
+			Log:         log,
+			FrontendURL: cfg.FrontendURL,
+			Production:  cfg.IsProduction(),
 		},
 		httpapi.NewLimiter(rdb, log),
 		log,

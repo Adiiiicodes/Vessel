@@ -173,8 +173,96 @@ func validateLogin(b loginBody) *Error {
 	return v.Err()
 }
 
+// pattern applies AJV's `pattern` keyword, and reports it the way AJV does —
+// the regex itself, quoted, in the message. It is not a friendly message, and
+// it is the one the TypeScript service produces for the same body.
+func (v *validation) pattern(name, value string, re *regexp.Regexp) {
+	if !re.MatchString(value) {
+		v.add("/"+name, `must match pattern "`+re.String()+`"`)
+	}
+}
+
+// otpPattern is `VerifyEmailBodySchema`'s `^[0-9]{6}$`.
+//
+// It is what stops a code of `123456 ` or `12345٦` reaching the comparison —
+// which would fail anyway, but would burn one of the five attempts a real user
+// gets, and the lockout is per ACCOUNT rather than per caller.
+var otpPattern = regexp.MustCompile(`^[0-9]{6}$`)
+
 // logoutBody is optional in every part: the refresh token normally arrives in
 // the cookie, and a client that sends neither still logs out.
 type logoutBody struct {
 	RefreshToken *string `json:"refreshToken"`
+}
+
+type verifyEmailBody struct {
+	Email *string `json:"email"`
+	Code  *string `json:"code"`
+}
+
+type resendOTPBody struct {
+	Email *string `json:"email"`
+}
+
+type forgotPasswordBody struct {
+	Email *string `json:"email"`
+}
+
+type resetPasswordBody struct {
+	Token       *string `json:"token"`
+	NewPassword *string `json:"newPassword"`
+}
+
+// validateVerifyEmail mirrors `VerifyEmailBodySchema`.
+func validateVerifyEmail(b verifyEmailBody) *Error {
+	v := &validation{}
+	if v.required("email", b.Email != nil) {
+		v.str("email", *b.Email, 0, 255)
+		v.email("email", *b.Email)
+	}
+	if v.required("code", b.Code != nil) {
+		v.str("code", *b.Code, 6, 6)
+		v.pattern("code", *b.Code, otpPattern)
+	}
+	return v.Err()
+}
+
+// validateResendOTP mirrors `ResendOtpBodySchema`.
+func validateResendOTP(b resendOTPBody) *Error {
+	v := &validation{}
+	if v.required("email", b.Email != nil) {
+		v.str("email", *b.Email, 0, 255)
+		v.email("email", *b.Email)
+	}
+	return v.Err()
+}
+
+// validateForgotPassword mirrors `ForgotPasswordBodySchema`.
+//
+// The 400 for a malformed address is the ONE way this endpoint can answer with
+// something other than its neutral 200 — and it leaks nothing, because it is a
+// judgement about the string, not about whether it names an account.
+func validateForgotPassword(b forgotPasswordBody) *Error {
+	v := &validation{}
+	if v.required("email", b.Email != nil) {
+		v.str("email", *b.Email, 0, 255)
+		v.email("email", *b.Email)
+	}
+	return v.Err()
+}
+
+// validateResetPassword mirrors `ResetPasswordBodySchema`.
+//
+// `newPassword` gets registration's 8-character floor rather than login's 1:
+// this endpoint WRITES a password, and a reset that could set a weaker one than
+// registration allows is a policy with a side door.
+func validateResetPassword(b resetPasswordBody) *Error {
+	v := &validation{}
+	if v.required("token", b.Token != nil) {
+		v.str("token", *b.Token, 1, 256)
+	}
+	if v.required("newPassword", b.NewPassword != nil) {
+		v.str("newPassword", *b.NewPassword, 8, 128)
+	}
+	return v.Err()
 }

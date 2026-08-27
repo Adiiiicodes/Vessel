@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/big"
 	"net"
 	"net/http"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 
+	"vessel/apps/auth/internal/mailer"
 	"vessel/apps/auth/internal/store/pg"
 	"vessel/apps/auth/internal/store/rds"
 	"vessel/apps/auth/internal/token"
@@ -67,7 +67,13 @@ type Handler struct {
 	Users  *pg.Store
 	Cache  *rds.Store
 	Signer *token.Signer
+	Mailer mailer.Mailer
 	Log    *slog.Logger
+	// FrontendURL is APP_FRONTEND_URL, and it is in the auth service because
+	// the password-reset EMAIL contains a link to a page in a different
+	// application. A reset token is only useful alongside the address of the
+	// screen that can redeem it.
+	FrontendURL string
 	// Production hardens the refresh cookie (Secure + SameSite=None). It is
 	// false everywhere else because `Set-Cookie; Secure` is dropped over plain
 	// http on localhost, which would make development look like a broken login.
@@ -168,56 +174,14 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) error {
 
 	// Best-effort verification code. Spec §6: "a mail outage must not fail the
 	// registration that already succeeded", and case #4 of the table says the
-	// same. Failures are logged and swallowed.
-	h.sendVerificationOTP(ctx, user)
+	// same. Failures are logged and swallowed. The Redis writes happen inline
+	// (case #5 asserts both keys exist once this returns 201); only the
+	// delivery is dispatched — see otp.go and mail.go.
+	h.issueVerificationOTPFor(ctx, user)
 
 	h.setRefreshCookie(w, pair.RefreshToken)
 	WriteJSON(w, http.StatusCreated, authResponse{User: profileOf(user), Tokens: pair})
 	return nil
-}
-
-// sendVerificationOTP stores a fresh code and — for now — logs it.
-//
-// T056 replaces the log line with a real mailer. Until then the code is written
-// to the service log at WARN under a fixed message, so it is greppable in
-// development and unmistakable in a production log tail.
-//
-// It runs INLINE rather than in a goroutine, which the TypeScript service does
-// not (`void this.sendVerificationOtp(...)`). Two Redis SETs and a DEL are
-// sub-millisecond, and case #5 of the table — `otp:verify:` and `otp:cooldown:`
-// exist once registration has returned 201 — is a race in the asynchronous
-// version and a fact in this one. When a real mailer lands, the MAIL call is
-// what moves off the request path; the Redis writes should stay on it.
-func (h *Handler) sendVerificationOTP(ctx context.Context, user *pg.User) {
-	if user.EmailVerified {
-		return
-	}
-	code, err := newOTPCode()
-	if err != nil {
-		h.Log.Error("otp_code_generation_failed", "err", err, "user_id", user.ID)
-		return
-	}
-	if err := h.Cache.StoreOTP(ctx, user.Email, code, user.ID); err != nil {
-		h.Log.Error("register_otp_store_failed", "err", err, "user_id", user.ID)
-		return
-	}
-	h.Log.Warn("otp_mailer_stub",
-		"reason", "no mailer is wired yet (T056) — the code is logged instead of sent",
-		"email", rds.NormalizeEmail(user.Email),
-		"code", code,
-		"ttl", rds.OTPTTL.String(),
-	)
-}
-
-// newOTPCode is `String(randomInt(100000, 1000000))` — six digits, never five.
-// The lower bound is what keeps a leading zero from making a 5-digit code that
-// fails the frontend's `^[0-9]{6}$` pattern.
-func newOTPCode() (string, error) {
-	n, err := rand.Int(rand.Reader, big.NewInt(900000))
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%06d", n.Int64()+100000), nil
 }
 
 // ── POST /auth/login ─────────────────────────────────────────────────────────

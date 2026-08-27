@@ -196,6 +196,11 @@ type harness struct {
 	users   *pg.Store
 	cache   *rds.Store
 	signer  *token.Signer
+	// mail records what would have been sent. The OTP code and the reset token
+	// exist NOWHERE ELSE in plaintext — Redis holds only their hashes — so a
+	// test that needs to submit the right code has to read it here, exactly as
+	// a developer reads it out of the stub mailer's log line.
+	mail *recordingMailer
 }
 
 func newHarness(t *testing.T) *harness {
@@ -207,13 +212,23 @@ func newHarness(t *testing.T) *harness {
 	signer := testSigner()
 	users := pg.New(testPool)
 	cache := rds.New(testRedis)
-	h := &Handler{Users: users, Cache: cache, Signer: signer, Log: log, Production: false}
+	mail := &recordingMailer{}
+	h := &Handler{
+		Users:       users,
+		Cache:       cache,
+		Signer:      signer,
+		Mailer:      mail,
+		Log:         log,
+		FrontendURL: testFrontendURL,
+		Production:  false,
+	}
 	return &harness{
 		router:  NewRouter(h, NewLimiter(testRedis, log), log),
 		handler: h,
 		users:   users,
 		cache:   cache,
 		signer:  signer,
+		mail:    mail,
 	}
 }
 
