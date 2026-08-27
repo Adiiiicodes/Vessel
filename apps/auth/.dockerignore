@@ -1,0 +1,24 @@
+# The build context is apps/auth/, not the repo root, so the repo-root
+# .dockerignore is never consulted for this image — Docker reads the one beside
+# the context. Everything the builder needs has to survive this file.
+#
+# Very little is excluded, and that is deliberate. *_test.go stays: `go build
+# ./cmd/authd` does not compile test files, so they cost nothing in the binary,
+# and dropping them would make the context disagree with the module that go.sum
+# describes.
+
+# Local `go build` output. Gitignored (.gitignore: apps/auth/authd and
+# apps/*/cmd/*/[a-z]*d), ~20 MB, and never the binary the image should ship —
+# it would be a host build, quite possibly with cgo on.
+/authd
+/cmd/authd/authd
+
+# Placeholder from before the module had any files.
+.gitkeep
+
+# Documentation reaches nothing the compiler reads.
+*.md
+
+# The build instructions are not an input to the build.
+Dockerfile
+.dockerignore
