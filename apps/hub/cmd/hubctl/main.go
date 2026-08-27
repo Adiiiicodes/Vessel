@@ -11,6 +11,12 @@
 //	hubctl -token bad -expect-close                         # print the close code
 //	hubctl -token "$TOKEN" -workspace "$WS" \
 //	       -send cursor:update -payload '{"path":"a.ts","position":{"line":1,"column":2}}'
+//	hubctl -token "$TOKEN" -workspace "$WS" -script steps.txt
+//
+// A -script file is one frame per line, `<delay-ms> <event> <json payload>`,
+// with blank lines and `#` comments ignored. It exists because a lock is held by
+// a CONNECTION, so "open a.ts, then open b.ts and watch the lock move" cannot be
+// two invocations — they would be two connections and two different holders.
 //
 // Every frame is printed as `>` (sent) or `<` (received) with a millisecond
 // timestamp, so two instances run side by side show fan-out ordering directly.
@@ -23,6 +29,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -40,6 +47,7 @@ func main() {
 		workspace   = flag.String("workspace", "", "workspace id to join; empty = connect only")
 		sendEvent   = flag.String("send", "", "client event to send after joining")
 		payload     = flag.String("payload", "{}", "JSON payload for -send")
+		script      = flag.String("script", "", "file of `<delay-ms> <event> <json>` lines to send in order")
 		sendAfter   = flag.Duration("send-after", 500*time.Millisecond, "delay before -send")
 		leaveAfter  = flag.Duration("leave-after", 0, "send workspace:leave after this long; 0 = never")
 		duration    = flag.Duration("for", 5*time.Second, "how long to stay connected")
@@ -47,7 +55,7 @@ func main() {
 	)
 	flag.Parse()
 
-	if err := run(*addr, *token, *workspace, *sendEvent, *payload, *label,
+	if err := run(*addr, *token, *workspace, *sendEvent, *payload, *label, *script,
 		*viaProtocol, *sendAfter, *leaveAfter, *duration); err != nil {
 		fmt.Fprintf(os.Stderr, "%shubctl: %v\n", prefix(*label), err)
 		os.Exit(1)
@@ -61,7 +69,7 @@ func prefix(label string) string {
 	return "[" + label + "] "
 }
 
-func run(addr, token, workspace, sendEvent, payload, label string,
+func run(addr, token, workspace, sendEvent, payload, label, script string,
 	viaProtocol bool, sendAfter, leaveAfter, duration time.Duration) error {
 
 	p := prefix(label)
@@ -116,6 +124,26 @@ func run(addr, token, workspace, sendEvent, payload, label string,
 		}()
 	}
 
+	if script != "" {
+		steps, err := readScript(script)
+		if err != nil {
+			return err
+		}
+		go func() {
+			for _, st := range steps {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(st.delay):
+				}
+				if err := send(ctx, conn, p, st.event, json.RawMessage(st.payload)); err != nil {
+					fmt.Fprintf(os.Stderr, "%sscript: %v\n", p, err)
+					return
+				}
+			}
+		}()
+	}
+
 	if leaveAfter > 0 && workspace != "" {
 		go func() {
 			select {
@@ -146,6 +174,45 @@ func run(addr, token, workspace, sendEvent, payload, label string,
 		}
 		fmt.Printf("%s%s < %s\n", p, stamp(), string(data))
 	}
+}
+
+// step is one line of a -script file.
+type step struct {
+	delay   time.Duration
+	event   string
+	payload string
+}
+
+// readScript parses `<delay-ms> <event> <json payload>` lines. The delay is
+// measured from the PREVIOUS step, not from the connection, so a sequence reads
+// as "then, 200ms later" rather than as a set of absolute offsets that have to
+// be recomputed whenever a step is inserted.
+func readScript(path string) ([]step, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("script: %w", err)
+	}
+	var steps []step
+	for n, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.SplitN(line, " ", 3)
+		if len(fields) < 2 {
+			return nil, fmt.Errorf("script line %d: want `<delay-ms> <event> <json>`", n+1)
+		}
+		ms, err := strconv.Atoi(fields[0])
+		if err != nil {
+			return nil, fmt.Errorf("script line %d: %q is not a delay in milliseconds", n+1, fields[0])
+		}
+		body := "{}"
+		if len(fields) == 3 {
+			body = fields[2]
+		}
+		steps = append(steps, step{delay: time.Duration(ms) * time.Millisecond, event: fields[1], payload: body})
+	}
+	return steps, nil
 }
 
 func send(ctx context.Context, conn *websocket.Conn, p, event string, payload json.RawMessage) error {

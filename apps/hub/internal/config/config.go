@@ -93,6 +93,17 @@ type Config struct {
 	TURNUsername   string `env:"TURN_USERNAME"`
 	TURNCredential string `env:"TURN_CREDENTIAL"`
 
+	// --- File locks (T068) ---
+	// How long a lock survives without its holder doing anything. See
+	// internal/locks: ten minutes against v1's sixty, and it is the
+	// BACKSTOP — a lock whose holder's connection is gone is stealable at once.
+	LockTTL time.Duration `env:"HUB_LOCK_TTL" default:"10m"`
+	// How often expired locks are deleted AND ANNOUNCED. The deletion is not the
+	// point (expiry is honoured lazily); the `file:unlocked` is, because
+	// v1's Mongo TTL index removed the row with no event and left a
+	// padlock on every client's screen.
+	LockSweepInterval time.Duration `env:"HUB_LOCK_SWEEP_INTERVAL" default:"1m"`
+
 	// --- Logging ---
 	LogLevel string `env:"LOG_LEVEL" default:"info"`
 }

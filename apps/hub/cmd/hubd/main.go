@@ -35,6 +35,7 @@ import (
 	"vessel/apps/hub/internal/health"
 	"vessel/apps/hub/internal/heartbeat"
 	"vessel/apps/hub/internal/hub"
+	"vessel/apps/hub/internal/locks"
 	"vessel/apps/hub/internal/store/pg"
 	"vessel/apps/hub/internal/voice"
 	"vessel/apps/hub/internal/ws"
@@ -105,6 +106,8 @@ required variable is missing — reporting all of them at once.
     HUB_SESSION_STALE_AFTER  default 10m
     JWT_ISSUER               default vessel
     JWT_ACCESS_EXPIRY        default 1h — accepts 7d as well as 168h
+    HUB_LOCK_TTL             default 10m — how long a file lock survives idle
+    HUB_LOCK_SWEEP_INTERVAL  default 1m
     TURN_URL                 TURN relay for voice; unset means public STUN only,
                              which cannot connect two peers behind symmetric NAT
     TURN_USERNAME            TURN long-term credential username
@@ -192,13 +195,29 @@ func run(cfg *config.Config, log *slog.Logger) error {
 	}
 	bootCancel()
 
+	// The lock table, and the seam that releases a connection's locks whenever
+	// its session closes. SessionHook wraps the session recorder rather than
+	// adding a call to the transport's disconnect path, because Hub.Leave
+	// already funnels all three ways of losing a socket — explicit leave,
+	// dropped connection, slow-consumer eviction — through CloseSession.
+	lockManager := locks.New(pool, cfg.LockTTL)
+	sessions := &locks.SessionHook{
+		Inner:   &pg.SessionRecorder{Store: store, Instance: cfg.InstanceID},
+		Manager: lockManager,
+		Log:     log,
+	}
+
 	h := hub.New(hub.Options{
 		InstanceID: cfg.InstanceID,
 		SendBuffer: cfg.SendBuffer,
 		Bus:        bus.New(rdb, log),
-		Sessions:   &pg.SessionRecorder{Store: store, Instance: cfg.InstanceID},
+		Sessions:   sessions,
 		Log:        log,
 	})
+	// The hook broadcasts into the rooms it releases locks from, and the hub
+	// needs the hook to exist before it can be built. Assigned here, before the
+	// listener starts and therefore before anything can observe the nil.
+	sessions.Rooms = h
 
 	// Voice signalling is built FROM the hub it runs over, not beside it: the
 	// voice room is subordinate to the workspace room, so internal/voice reads
@@ -224,6 +243,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		Hub:            h,
 		Verifier:       verifier,
 		Dir:            store,
+		Locks:          lockManager,
 		Log:            log,
 		OriginPatterns: cfg.OriginPatterns(),
 		Heartbeat:      beats.Beat,
@@ -273,6 +293,12 @@ func run(cfg *config.Config, log *slog.Logger) error {
 	defer stop()
 
 	go beats.Run(ctx)
+	go (&locks.Sweeper{
+		Manager:  lockManager,
+		Rooms:    h,
+		Interval: cfg.LockSweepInterval,
+		Log:      log,
+	}).Run(ctx)
 
 	errCh := make(chan error, 1)
 	go func() {

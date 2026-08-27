@@ -106,6 +106,12 @@ type Handler struct {
 	// answers `not_implemented` rather than dropping the frame.
 	Voice VoiceRelay
 
+	// Locks holds the workspace's file locks (T068). See locks.go — the
+	// interface is declared there, and a nil Locks answers the four locking
+	// events with `not_implemented` and joins with an empty lock set rather
+	// than failing the join.
+	Locks LockManager
+
 	ReadLimit int64
 }
 
@@ -338,6 +344,9 @@ func (h *Handler) route(ctx context.Context, c *hub.Client, env contract.Envelop
 		contract.ClientVoiceOffer, contract.ClientVoiceAnswer, contract.ClientVoiceIce,
 		contract.ClientVoiceMute, contract.ClientVoiceParticipants:
 		h.handleVoice(ctx, c, env, log)
+	case contract.ClientFileOpen, contract.ClientFileClose,
+		contract.ClientFileLock, contract.ClientFileUnlock:
+		h.handleLockEvent(ctx, c, env, log)
 	default:
 		// Every remaining client event needs something this milestone does not
 		// have: a filesystem, a pty, a container. Answering `not_implemented`
@@ -402,7 +411,7 @@ func (h *Handler) handleJoin(ctx context.Context, c *hub.Client, env contract.En
 		ConnectionID: c.ID,
 		You:          hub.ActorRef{UserID: c.UserID, Username: c.Username},
 		Presence:     res.Presence,
-		Locks:        []hub.FileLock{},
+		Locks:        h.lockSnapshot(ctx, p.WorkspaceID, log),
 		Notepad:      hub.NotepadState{},
 		State:        state,
 	}))
