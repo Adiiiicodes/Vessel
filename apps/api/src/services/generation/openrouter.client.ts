@@ -807,8 +807,64 @@ export async function streamChatCompletions(
       if (timedOut) {
         throw new OpenRouterError('timeout', 504, `OpenRouter request timed out after ${req.timeoutMs}ms`);
       }
-      // The client hung up before the upstream even answered. Nothing was
-      // generated, so there is nothing to meter and nothing to report.
+      // The client hung up before the upstream even answered — the common case
+      // on a completion endpoint, where a keystroke supersedes the previous
+      // request inside a second.
+      //
+      // This used to return here silently, on the reasoning that nothing was
+      // generated so there was nothing to report. Both halves of that are
+      // wrong. `onUsage` is documented to fire on abort, and a caller that
+      // meters from it (the assist routes) got NO ledger row at all for the
+      // most frequent kind of abandoned call, so "how often are we cancelling,
+      // and what is it costing" was unanswerable for exactly the population
+      // that dominates it. And the request did reach the gateway: the prompt
+      // was accepted and the model was running, we simply never saw a byte.
+      //
+      // So it reports, with every number null: nothing was MEASURED, which is a
+      // different claim from nothing was spent, and null is how this module
+      // says the first one. The `openrouter_usage` line is emitted for the same
+      // reason it is emitted everywhere else in this file — that event name is
+      // grepped by the dashboards, and a class of call that never appears in it
+      // is a class of call nobody can count.
+      const abortedLatencyMs = Date.now() - startedAt;
+      (req.log ?? fallbackLogger()).info(
+        {
+          service: 'core-services',
+          provider: deepinfra ? 'deepinfra' : 'openrouter',
+          caller: req.caller,
+          model,
+          stream: true,
+          prompt_tokens: 0,
+          completion_tokens: 0,
+          total_tokens: 0,
+          cost_usd: 0,
+          cost_source: 'unknown',
+          latency_ms: abortedLatencyMs,
+          provider_gen_id: null,
+          served_by: null,
+          served_model: null,
+          aborted: true,
+        },
+        'openrouter_usage',
+      );
+      try {
+        req.onUsage?.({
+          caller: req.caller ?? 'unknown',
+          model,
+          tokensIn: null,
+          tokensOut: null,
+          costUsd: null,
+          latencyMs: abortedLatencyMs,
+          finishReason: 'client_abort',
+          providerGenId: null,
+          providerName: null,
+          servedModel: null,
+          provider: deepinfra ? 'deepinfra' : 'openrouter',
+          costSource: 'unknown',
+        });
+      } catch (hookErr) {
+        (req.log ?? fallbackLogger()).warn?.({ err: hookErr, caller: req.caller }, 'openrouter_usage_hook_failed');
+      }
       return {
         text: '',
         costUsd: null,

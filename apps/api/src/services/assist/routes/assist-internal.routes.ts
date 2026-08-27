@@ -94,11 +94,40 @@
 // visible and authorisation exists to prevent. Only the four models this
 // deployment already configures are accepted.
 //
-// WHY THE STREAM IS ABORTED ON DISCONNECT. A completion endpoint is invoked on
-// keystrokes; the hub supersedes requests constantly. Without the abort every
-// abandoned request keeps generating to completion and bills for output no one
-// will ever see. `request.raw.on('close')` → AbortController → the upstream
-// fetch. The partial call is STILL metered: those tokens were really produced.
+// WHY THE STREAM IS ABORTED ON DISCONNECT, AND WHY THE LISTENER IS ON
+// `reply.raw`. A completion endpoint is invoked on keystrokes; the hub
+// supersedes requests constantly. Without the abort every abandoned request
+// keeps generating to completion and bills for output no one will ever see.
+//
+// This shipped wired to `request.raw.on('close')` and never fired ONCE. T075
+// measured it three ways and the plainest is `timeout 1 curl -N`: the client
+// was gone after a second, the generation ran its full 2.6 s, and the ledger
+// got a full-cost row saying `aborted:false`.
+//
+// `request.raw` is an `IncomingMessage`, and since Node 16 its 'close' means
+// "the request has been COMPLETED" — the JSON body finished being read — and
+// NOT "the client went away". It is emitted on a `nextTick` about a millisecond
+// into the handler, and the nextTick queue drains BEFORE the promise microtask
+// queue, so a listener registered after `await resolveActor(...)` is attached
+// to an emitter that has already closed and is never called. The bug is silent
+// in both directions, which is why it survived review: registered one tick
+// EARLIER the same line would have aborted every request instantly.
+//
+// `reply.raw` is a `ServerResponse`, whose 'close' means the response finished
+// OR the connection was terminated prematurely — the second of those is the
+// event this needs, and `writableFinished` tells the two apart. The disconnect
+// test in tests/unit/assist/assist-abort.test.ts drives a real socket on a real
+// port, because `app.inject()` has no socket to close and cannot see this bug.
+//
+// The partial call is STILL metered, and what that row can honestly say is
+// bounded by the provider: OpenRouter reports usage ONLY in the final chunk of
+// a stream, and an aborted stream never receives it. So the abort row carries
+// `finish_reason = 'client_abort'` (the ledger has no `aborted` column — see
+// the note on `meter`), zero tokens, and `cost_source = 'unknown'`, which is
+// this codebase's standing convention for "nobody told us" and is NOT a claim
+// that the call was free. It also carries the `provider_gen_id` seen on the
+// stream's first frame, which is what keeps the real billed figure recoverable
+// afterwards from OpenRouter's `GET /api/v1/generation`.
 
 import type {
   FastifyInstance,
@@ -303,10 +332,19 @@ export async function assistInternalRoutes(fastify: FastifyInstance): Promise<vo
    * that project's behalf and hiding it would restore the exact reporting gap
    * side-call metering was introduced to close.
    *
+   * WHERE "ABORTED" IS WRITTEN. `llm_call_events` has no boolean for it, and
+   * this task did not add one: `finish_reason` already carries the streaming
+   * client's `'client_abort'`, which is a strictly more informative value than
+   * a flag (it sits in the same column as 'stop' and 'length', so one query
+   * separates all three). An abandoned call is therefore
+   * `finish_reason = 'client_abort'` with zero tokens and
+   * `cost_source = 'unknown'` — see the header for why the cost is not a
+   * number.
+   *
    * Never throws. The user has already been served their answer by the time this
-   * runs; losing the row is a reporting failure, and reporting failures must not
-   * be presented to a user as a broken feature. It is logged at error level so
-   * it is not silent either.
+   * runs — or has gone away, on the abort path — and losing the row is a
+   * reporting failure, which must not be presented to a user as a broken
+   * feature. It is logged at error level so it is not silent either.
    */
   async function meter(
     request: FastifyRequest,
@@ -346,6 +384,10 @@ export async function assistInternalRoutes(fastify: FastifyInstance): Promise<vo
           promptTokens: usage.tokensIn,
           completionTokens: usage.tokensOut,
           costUsd: usage.costUsd,
+          // 'client_abort' here is how an abandoned call is found in the logs,
+          // and it is the same value the row's finish_reason column gets.
+          finishReason: usage.finishReason,
+          costSource: usage.costSource,
         },
         'assist_metered',
       );
@@ -498,8 +540,26 @@ export async function assistInternalRoutes(fastify: FastifyInstance): Promise<vo
         }
       };
 
+      // `reply.raw`, NOT `request.raw` — see the header. This is the whole of
+      // the abort: the controller's signal goes to `streamChatCompletions`,
+      // which hands it to `fetch`, which errors the SSE body read, which ends
+      // the upstream generation.
       const abort = new AbortController();
-      request.raw.on('close', () => abort.abort());
+      const onClientGone = (): void => {
+        // A response also closes when it ends normally. Only a close BEFORE the
+        // last byte was flushed is a client hanging up.
+        if (reply.raw.writableFinished || abort.signal.aborted) return;
+        request.log.info(
+          { op: 'assist_client_gone', kind, requestId, workspaceId },
+          'assist_client_gone',
+        );
+        abort.abort();
+      };
+      reply.raw.on('close', onClientGone);
+      // A client that hung up while the membership SELECT was in flight is
+      // ALREADY gone by the time we get here, and 'close' will not be emitted a
+      // second time for it. Not checking this is how the original bug worked.
+      if (reply.raw.destroyed) onClientGone();
 
       // A BOX rather than a `let`. The hook that fills this runs inside
       // `streamChatCompletions`, so TypeScript's control-flow analysis cannot
@@ -538,8 +598,26 @@ export async function assistInternalRoutes(fastify: FastifyInstance): Promise<vo
         if (usageBox.value) await meter(request, kind, { requestId, workspaceId, actor }, usageBox.value);
 
         if (result.aborted) {
+          // No `done` frame, deliberately: there is nobody left to read it, and
+          // `done` means "finished and paid for", which this is not. The ledger
+          // row written just above is the record of the call.
           request.log.info(
-            { op: 'assist_aborted', kind, requestId, chars: result.text.length },
+            {
+              op: 'assist_aborted',
+              kind,
+              requestId,
+              workspaceId,
+              actor,
+              model: result.servedModel ?? result.requestedModel,
+              // CHARACTERS, not tokens. A chars/4 estimate here would sit in
+              // the same field the completed path fills with the provider's own
+              // count, and nothing downstream could tell them apart.
+              chars: result.text.length,
+              // The key that makes the real billed cost recoverable later.
+              providerGenId: usageBox.value?.providerGenId ?? null,
+              ttfbMs: firstChunkAt === null ? null : firstChunkAt - startedAt,
+              abortedAfterMs: Date.now() - startedAt,
+            },
             'assist_aborted',
           );
           return;
