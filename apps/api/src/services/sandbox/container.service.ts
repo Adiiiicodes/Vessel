@@ -2766,6 +2766,18 @@ export class WarmContainerPool {
    */
   private async probeEngineHealth(bridgeIp: string, port: number): Promise<boolean> {
     try {
+      // THE TIMEOUT IS LOAD BEARING — do not remove it to "wait properly".
+      //
+      // The agent's HTTP port starts listening about a second in, but a request
+      // that arrives before it can serve is neither answered nor refused: it is
+      // ACCEPTED AND HELD. Measured at ~303.7 s, three times, to the same tenth
+      // of a second — a fixed timeout somewhere below us. Meanwhile a request
+      // issued a few seconds later is answered in 527 ms by that same process.
+      //
+      // So abort-and-retry is what makes this gate work: each attempt is cheap,
+      // and one of them lands after the agent is ready. A single unbounded
+      // request against a container that has just started hangs for five
+      // minutes instead. Measured boot to first 200 with this loop: ~6.6 s.
       const res = await fetch(`http://${bridgeIp}:${port}/config`, {
         signal: AbortSignal.timeout(3000),
       });
