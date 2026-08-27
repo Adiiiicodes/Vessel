@@ -30,6 +30,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"vessel/apps/hub/internal/auth"
+	"vessel/apps/hub/internal/bus"
 	"vessel/apps/hub/internal/config"
 	"vessel/apps/hub/internal/health"
 	"vessel/apps/hub/internal/hub"
@@ -175,6 +176,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 	h := hub.New(hub.Options{
 		InstanceID: cfg.InstanceID,
 		SendBuffer: cfg.SendBuffer,
+		Bus:        bus.New(rdb, log),
 		Log:        log,
 	})
 
