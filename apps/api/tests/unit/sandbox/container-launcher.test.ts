@@ -147,13 +147,33 @@ describe('ContainerLauncher.buildCreateOptions', () => {
     expect(opts.HostConfig?.SecurityOpt).toContain('seccomp=/etc/microdolphin/seccomp.json');
     expect(opts.HostConfig?.SecurityOpt).toContain('apparmor=microdolphin');
     expect(opts.HostConfig?.NetworkMode).toBe('vessel_sandbox');
-    expect(opts.HostConfig?.PortBindings?.['3000/tcp']?.[0]?.HostPort).toBe('8100');
-    expect(opts.HostConfig?.PortBindings?.['5000/tcp']?.[0]?.HostPort).toBe('9100');
+    // ADR-0001: sandboxes publish NOTHING to the host. This used to assert a
+    // binding of :3000 to host port 8100 — the model that capped the platform at
+    // ~100 concurrent workspaces, one host port each.
+    expect(opts.HostConfig?.PortBindings).toBeUndefined();
+    // The ports are still ADVERTISED, so `docker inspect` reports what the
+    // container serves; only the host bindings are gone.
+    expect(opts.ExposedPorts).toMatchObject({ '3000/tcp': {}, '5000/tcp': {}, '8000/tcp': {} });
     // Lane source is BAKED into the image; no read-only binds by default. The
     // dev-only BIND_MOUNT_SOURCE overlay (tested separately) is the only path
     // that adds Binds, so without it Binds is omitted entirely.
     expect(opts.HostConfig?.Binds).toBeUndefined();
     expect(opts.HostConfig?.Tmpfs?.['/tmp']).toMatch(/^rw,/);
+  });
+
+  it('publishes to loopback only under the Docker Desktop escape hatch', () => {
+    const { docker } = makeMockDocker();
+    // The ONE reason this hatch exists: Docker Desktop runs the daemon in a VM
+    // that cannot route from the host to a container bridge IP.
+    const launcher = new ContainerLauncher(docker, makeConfig({ publishHostPorts: true }));
+    const opts = launcher.buildCreateOptions(SPEC);
+
+    expect(opts.HostConfig?.PortBindings?.['3000/tcp']?.[0]?.HostIp).toBe('127.0.0.1');
+    // Docker picks the host port, never PortAllocator: a Docker-assigned binding
+    // is released with its container, so there is no allocation row to leak.
+    expect(opts.HostConfig?.PortBindings?.['3000/tcp']?.[0]?.HostPort).toBeUndefined();
+    // And it falls back to the default bridge, because that is the whole point.
+    expect(opts.HostConfig?.NetworkMode).toBeUndefined();
   });
 
   it('omits Runtime/seccomp/apparmor when their env vars are empty (dev opt-out)', () => {
@@ -235,15 +255,15 @@ describe('ContainerLauncher.buildCreateOptions', () => {
     const launcher = new ContainerLauncher(docker, makeConfig());
     const opts = launcher.buildCreateOptions(SPEC);
     expect(opts.Labels?.['vessel.runner']).toBe('true');
-    expect(opts.Labels?.['microdolphin.container_id']).toBe(SPEC.containerId);
-    expect(opts.Labels?.['microdolphin.project_id']).toBe('proj-1');
+    expect(opts.Labels?.['vessel.container_id']).toBe(SPEC.containerId);
+    expect(opts.Labels?.['vessel.project_id']).toBe('proj-1');
   });
 
   it('warm-pool builds (no projectId) omit the project_id label', () => {
     const { docker } = makeMockDocker();
     const launcher = new ContainerLauncher(docker, makeConfig());
     const opts = launcher.buildCreateOptions({ ...SPEC, projectId: undefined });
-    expect(opts.Labels?.['microdolphin.project_id']).toBeUndefined();
+    expect(opts.Labels?.['vessel.project_id']).toBeUndefined();
   });
 });
 

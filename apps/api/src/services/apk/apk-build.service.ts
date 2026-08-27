@@ -263,9 +263,9 @@ export class ApkBuildService {
         Tty: false,
         Env: env,
         Labels: {
-          'microdolphin.apk_build_id': buildId,
-          'microdolphin.project_id': projectId,
-          'microdolphin.kind': 'apk-build',
+          'vessel.apk_build_id': buildId,
+          'vessel.project_id': projectId,
+          'vessel.kind': 'apk-build',
         },
         HostConfig: {
           Binds: [`${sourceVolume}:/src:ro`, `${gradleVolume}:/gradle-cache`],
@@ -478,7 +478,7 @@ export class ApkBuildService {
       await this.docker.getVolume(name).inspect();
     } catch {
       await this.docker
-        .createVolume({ Name: name, Labels: { 'microdolphin.kind': 'apk-gradle-cache' } })
+        .createVolume({ Name: name, Labels: { 'vessel.kind': 'apk-gradle-cache' } })
         .catch(() => undefined);
     }
     return name;

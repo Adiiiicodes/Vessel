@@ -305,8 +305,8 @@ export class VolumeService {
       await this.docker.createVolume({
         Name: name,
         Labels: {
-          'microdolphin.project_id': projectId,
-          'microdolphin.kind': 'project-workspace',
+          'vessel.project_id': projectId,
+          'vessel.kind': 'project-workspace',
         },
       });
       this.log?.info({ projectId, volume: name }, 'project_volume_created');

@@ -104,7 +104,7 @@ export function containerReachableHttpEndpoint(url: string): string {
  * Warm-pool containers are created WITHOUT an explicit `name`, so Docker assigns
  * a friendly random name (e.g. `magical_lamport`) and the tracking UUID can no
  * longer be passed to `docker.getContainer()` directly. Every launched container
- * carries the tracking id as the `microdolphin.container_id` label, so we look it
+ * carries the tracking id as the `vessel.container_id` label, so we look it
  * up by that label and return the real Docker handle.
  *
  * Falls back to a direct `getContainer(trackingId)` when no labelled container
@@ -119,7 +119,7 @@ export async function resolveSandboxContainer(
   try {
     const matches = await docker.listContainers({
       all: true,
-      filters: JSON.stringify({ label: [`microdolphin.container_id=${trackingId}`] }),
+      filters: JSON.stringify({ label: [`vessel.container_id=${trackingId}`] }),
     });
     if (matches[0]) return docker.getContainer(matches[0].Id);
   } catch {
@@ -170,11 +170,13 @@ export class ContainerLauncher {
       SecurityOpt: securityOpt,
       Memory: d.memoryLimit,
       CpuQuota: d.cpuQuota,
-      // PROD: attach to the sandbox bridge network and address engines by bridge
-      // IP. LOCAL DEV (publishHostPorts): no custom network — Docker Desktop
-      // cannot route from the host to a container bridge IP, so we leave Docker's
-      // default bridge and instead PUBLISH the engine service ports to loopback
-      // (see PortBindings below).
+      // Attach to the sandbox network. The API is on it too, which is what makes
+      // dialing a container bridge IP possible at all (ADR-0001).
+      //
+      // The publishHostPorts branch drops back to Docker's default bridge, for
+      // Docker Desktop only — its daemon runs in a VM that cannot route from the
+      // host to a bridge IP, so a developer there reaches previews through
+      // published ports instead. Default off.
       ...(d.publishHostPorts ? {} : { NetworkMode: d.sandboxNetworkName }),
       // Map host.docker.internal → host gateway so the injected REDIS_URL (and
       // any other loopback-rewritten host) resolves from inside the container.
@@ -192,34 +194,36 @@ export class ContainerLauncher {
       ExtraHosts: [
         `host.docker.internal:${d.sandboxHostGatewayIp || 'host-gateway'}`,
       ],
-      PortBindings: {
-        '3000/tcp': [{ HostIp: '127.0.0.1', HostPort: String(spec.previewPort) }],
-        '5000/tcp': [{ HostIp: '127.0.0.1', HostPort: String(spec.backendPort) }],
-        // :3001 — the SECOND dev server a DUAL web+mobile project runs (Expo web
-        // from /app/mobile-app, while the website's Next/Vite holds :3000). The
-        // preview proxy's `mobile-<projectId>` lane forwards here.
-        //
-        // Deliberately published with an EMPTY HostPort (Docker picks a free one)
-        // rather than through PortAllocator: a Docker-assigned binding is released
-        // with the container, so unlike preview_port/backend_port there is no
-        // port_allocations row to persist, reconcile, or leak when a reap path
-        // forgets to release it. The live mapping is read back via inspect
-        // (ContainerService.inspectMobileHostPort) — the same read-it-back pattern
-        // the local-dev engine ports below already use.
-        '3001/tcp': [{ HostIp: '127.0.0.1' }],
-        // LOCAL DEV: also publish Anton(:8000)/Dax(:8001)/IC(:8080) to 127.0.0.1
-        // on docker-assigned host ports (empty HostPort = Docker picks a free
-        // one). Host-side CoreService reads the live mapping back via inspect
-        // (ContainerService.getEngineEndpoints) and drives the engines over
-        // loopback. PROD reaches these same ports over the bridge network.
-        ...(d.publishHostPorts
-          ? {
+      // ADR-0001 — SANDBOXES PUBLISH NOTHING TO THE HOST.
+      //
+      // The API attaches to the sandbox network and dials container bridge IPs
+      // (`http://172.31.x.y:3000`). Publishing was never about reachability: it
+      // was about a host process being unable to route to a bridge IP, and the
+      // API is no longer a host process. What publishing did cost was a hard
+      // ceiling of ~100 concurrent workspaces (one host port each from the
+      // 8100-8200 range) and a PortAllocator managing scarcity that publishing
+      // itself manufactured. Container ports are per-namespace; :3000 in one
+      // container has nothing to do with :3000 in another.
+      //
+      // ExposedPorts below is kept, so `docker inspect` still advertises what a
+      // container serves. Only the host BINDINGS are gone.
+      ...(d.publishHostPorts
+        ? {
+            // ESCAPE HATCH, default off. Exists for exactly one reason: Docker
+            // Desktop on macOS/Windows runs the daemon inside a VM and CANNOT
+            // route from the host to a container bridge IP. A developer there
+            // needs published ports to reach a preview without the edge. Docker
+            // picks every host port (empty HostPort) — never PortAllocator, so
+            // a binding is released with its container and there is no row to
+            // leak. A development affordance, not a deployment mode.
+            PortBindings: {
+              '3000/tcp': [{ HostIp: '127.0.0.1' }],
+              '3001/tcp': [{ HostIp: '127.0.0.1' }],
+              '5000/tcp': [{ HostIp: '127.0.0.1' }],
               '8000/tcp': [{ HostIp: '127.0.0.1' }],
-              '8001/tcp': [{ HostIp: '127.0.0.1' }],
-              '8080/tcp': [{ HostIp: '127.0.0.1' }],
-            }
-          : {}),
-      },
+            },
+          }
+        : {}),
       // /tmp must be writable — the agent writes transient files there.
       Tmpfs: {
         '/tmp': 'rw,nosuid,nodev,size=512m',
@@ -229,7 +233,7 @@ export class ContainerLauncher {
 
     return {
       // No `name` — let Docker assign a friendly random name (e.g. magical_lamport).
-      // The tracking UUID is attached as the `microdolphin.container_id` label
+      // The tracking UUID is attached as the `vessel.container_id` label
       // (see Labels below); every container lookup goes through
       // `resolveSandboxContainer()`, which finds the container by that label. Do
       // NOT reintroduce `name: spec.containerId` — but equally, never look a warm
@@ -244,19 +248,20 @@ export class ContainerLauncher {
       // Per-engine recovery: core-services `docker exec --user <engine>` a
       // *-server.sh script to restart a crashed engine.
       User: 'root',
+      // Advertised, not published. `docker inspect` reports these so a reader
+      // can see what the container serves; nothing is bound on the host.
+      // :8001 and :8080 were the retired Dax and IC services (T009) and are gone.
       ExposedPorts: {
-        '3000/tcp': {},
-        '3001/tcp': {},
-        '5000/tcp': {},
-        '8000/tcp': {},
-        '8001/tcp': {},
-        '8080/tcp': {},
+        '3000/tcp': {}, // primary dev server
+        '3001/tcp': {}, // second dev server on a dual web+mobile project
+        '5000/tcp': {}, // generated backend
+        '8000/tcp': {}, // vessel-agent (opencode serve)
       },
       Env: this.buildEnvVars(spec),
       Labels: {
         'vessel.runner': 'true',
-        'microdolphin.container_id': spec.containerId,
-        ...(spec.projectId ? { 'microdolphin.project_id': spec.projectId } : {}),
+        'vessel.container_id': spec.containerId,
+        ...(spec.projectId ? { 'vessel.project_id': spec.projectId } : {}),
       },
       HostConfig: hostConfig,
     };
