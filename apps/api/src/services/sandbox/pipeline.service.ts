@@ -164,8 +164,15 @@ import {
   renderVisualRepairPrompt,
   renderVisionPrompt,
   parseVisionVerdict,
+  visualVerifyRequired,
   type VisionVerdict,
 } from './visual-verify.js';
+import {
+  buildSceneBaselineCommand,
+  evaluateSceneBaseline,
+  parseSceneBaselineOutput,
+  renderSceneBaselineSummary,
+} from './scene-baseline.js';
 import { describeImages, type RecordedUsage } from '../generation/openrouter.client.js';
 import {
   buildAppCredentials,
@@ -5385,6 +5392,25 @@ export class SandboxPipelineService {
         abortSignal: spec.abortSignal,
       });
 
+      // THE FROZEN 3D SCENE LIBRARY — is it still the one the image shipped?
+      //
+      // Runs BEFORE the render probe, and before any repair turn, on purpose: a
+      // hand-authored scene is a fact about the workspace, not about how the page
+      // renders, and it must be reported from the state the model actually left
+      // rather than from whatever a later repair turn edited on top of it.
+      await this.enforceSceneBaseline({
+        containerId: prep.containerId,
+        projectId,
+        generationId,
+        workDir: webDirForGate,
+        motionLevel: motionLevelFor('web'),
+        onChunk: (t) => spec.onChunk?.('web', t),
+        onEvent: (name, data) => spec.onEvent?.('web', name, data),
+      }).catch((err: unknown) => {
+        this.log.warn({ err, projectId, generationId }, 'scene_baseline_failed_continuing');
+        return undefined;
+      });
+
       // VISUAL VERIFICATION — the only gate that looks at a rendered pixel.
       //
       // Last of the three on purpose. A page that does not compile has a build
@@ -7707,6 +7733,91 @@ export class SandboxPipelineService {
   }
 
   /**
+   * Is the FROZEN 3D scene library still the one the image shipped?
+   *
+   * One exec, no model call, no repair turn. `THREE_D_RULE`, the scene-match
+   * block and §3 of the `react-three-fiber` skill all now say the same thing —
+   * the 28-scene catalogue is frozen, pick the closest and brand it through
+   * `params` — but all three of those are PROMPT, and the one time it was
+   * measured the model wrote its own scene anyway and edited two frozen registry
+   * files to mount it. Nothing noticed, because the result typechecked, built and
+   * served a 200.
+   *
+   * This is what notices: `components/three/` in the workspace, hashed, against
+   * the identical directory baked into the image the workspace was staged from.
+   * See scene-baseline.ts for why the comparison is in-container (the API image
+   * carries no copy of the templates) and why "the check could not run" can never
+   * compute as a pass.
+   *
+   * REPORTED, NOT REPAIRED. There is no repair machinery to feed this to that
+   * would not make things worse: the only mechanical fix is deleting the model's
+   * scene and swapping the page to a catalogue one, which is a design decision
+   * about the user's page, and a repair turn told to "undo your scene" is as
+   * likely to hand-write a second one. So the finding goes to the user, on the
+   * stream, with the file names — the same posture the visual gate takes when it
+   * runs out of repair attempts, and the same one `collectPageWiringFinding`
+   * takes. It is a `scene_baseline` event so a caller can branch on it, and the
+   * log line is the machine-readable copy.
+   *
+   * WEB + 3D/animated ONLY. `standard` never stages `web-experience`, so there is
+   * no frozen library in the workspace to compare and the check would report its
+   * own absence on every plain build.
+   */
+  private async enforceSceneBaseline(spec: {
+    containerId: string;
+    projectId: string;
+    generationId: string;
+    workDir: string;
+    motionLevel?: MotionLevel | undefined;
+    onChunk?: ((text: string) => void) | undefined;
+    onEvent?: ((eventName: string, data: string) => void) | undefined;
+  }): Promise<void> {
+    if (spec.motionLevel !== '3d' && spec.motionLevel !== 'animated') return;
+
+    // WORKSPACE_USER, like every other gate exec: /app is mode 1777 and the
+    // exec-identity invariant lives in one place rather than one per caller.
+    const exec = this.makeExec(spec.containerId, WORKSPACE_USER);
+    const raw = await exec(buildSceneBaselineCommand({ workDir: spec.workDir })).catch(
+      (err: unknown) => {
+        this.log.warn({ err, projectId: spec.projectId }, 'scene_baseline_exec_failed');
+        return '';
+      },
+    );
+    const result = evaluateSceneBaseline(parseSceneBaselineOutput(raw));
+
+    this.log.info(
+      {
+        projectId: spec.projectId,
+        generationId: spec.generationId,
+        checked: result.checked,
+        clean: result.clean,
+        findings: result.totalFindings,
+        sceneFindings: result.sceneFindings,
+        uncheckedReason: result.uncheckedReason,
+        paths: result.findings.map((f) => `${f.kind}:${f.path}`),
+      },
+      'scene_baseline',
+    );
+
+    if (result.checked && result.clean) return;
+
+    for (const line of renderSceneBaselineSummary(result)) spec.onChunk?.(line);
+    spec.onEvent?.(
+      'scene_baseline',
+      JSON.stringify({
+        engine: 'web',
+        data: {
+          checked: result.checked,
+          reason: result.uncheckedReason,
+          findings: result.findings.map((f) => ({ kind: f.kind, path: f.path, isScene: f.isScene })),
+          total: result.totalFindings,
+          scenes: result.sceneFindings,
+        },
+      }),
+    );
+  }
+
+  /**
    * Load the finished page in a real browser and repair what is actually broken.
    *
    * WHAT THIS ADDS. Every other gate reads SOURCE: the motion and cinematic gates
@@ -7728,8 +7839,23 @@ export class SandboxPipelineService {
    * incapable of reading as a pass. That is the same failure the clean-build
    * gate's `routeUnreachable` had to be retrofitted for.
    *
-   * Off by default (VESSEL_AGENT_VISUAL_VERIFY_ENABLED) until the Chromium image has
-   * been built and smoke-tested on a worker.
+   * WHEN IT RUNS. Unconditionally on a `3d` build, and behind
+   * VESSEL_AGENT_VISUAL_VERIFY_ENABLED on every other tier. The flag existed
+   * because the probe was unproven — "until the Chromium image has been built and
+   * smoke-tested on a worker" — and it stayed false for so long that the probe,
+   * the Chromium in the image and this whole method had never executed once
+   * against a real page. T106 ran it, against a real generated 3D page and then
+   * against the same page with its scene deliberately broken, and it reported
+   * both correctly (see .agent/logs.md).
+   *
+   * 3D is where it is not optional. That tier's entire value is a canvas that
+   * renders, and a canvas that renders NOTHING is the one defect no other gate
+   * can see: the page typechecks, `next build` succeeds, the route answers 200,
+   * every source-reading gate passes, and the visitor gets a black rectangle.
+   * Leaving the only check that can catch it behind a flag that defaults to false
+   * is the same as not having it. Cheaper tiers keep the flag because a headless
+   * Chromium run is real time and real memory to spend on a page with no canvas
+   * to look at.
    */
   private async enforceVisualVerify(spec: {
     containerId: string;
@@ -7751,7 +7877,15 @@ export class SandboxPipelineService {
     onEvent?: ((eventName: string, data: string) => void) | undefined;
     abortSignal?: AbortSignal | undefined;
   }): Promise<void> {
-    if (!this.config.agent.visualVerifyEnabled) return;
+    // See `visualVerifyRequired` for why `3d` is not subject to the flag.
+    if (
+      !visualVerifyRequired({
+        motionLevel: spec.motionLevel,
+        flagEnabled: this.config.agent.visualVerifyEnabled,
+      })
+    ) {
+      return;
+    }
     if (!spec.previewPort) return;
 
     const exec = this.makeExec(spec.containerId);

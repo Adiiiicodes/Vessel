@@ -22,6 +22,7 @@ import { join } from 'node:path';
 
 import {
   SCENE_CATALOG,
+  SCENE_POLICY_SENTENCE,
   findSceneEntry,
   matchScene,
   renderSceneMatchPrompt,
@@ -421,7 +422,7 @@ describe('renderSceneMatchPrompt', () => {
     }
   });
 
-  it('names the runner-up as a craft reference, not an exclusive alternative', () => {
+  it('names the runner-up as the only other legitimate choice', () => {
     const match = matchScene('a gym landing page');
     expect(renderSceneMatchPrompt(match)).toContain(match.runnerUp);
   });
@@ -455,35 +456,69 @@ describe('renderSceneMatchPrompt', () => {
   });
 
   /**
-   * A confident catalogue match must still be offered as a strong starting point AND told it may
-   * be set aside for a bespoke scene — the two are not mutually exclusive. The file/props
-   * convention has to be spelled out (`SceneParams`, `R3FCanvas`, the four entry points) or a
-   * bespoke scene the model writes anyway silently fails the sync guard's on-disk checks.
+   * THE POLICY. This block used to name the closest catalogue scene and then, in the same
+   * paragraph, tell the model that authoring a bespoke scene was "ENCOURAGED, not a fallback
+   * plan" — while `THREE_D_RULE` and §3 of the `react-three-fiber` skill banned exactly that.
+   * A model handed two contradictory rules and no tie-breaker picks one at random, and the run
+   * that was measured picked "write your own" (six edits, plus two hand-edited registry files).
+   *
+   * These two tests are the pin: the frozen-catalogue policy appears VERBATIM on every branch,
+   * and the encouragement to author a scene appears on none of them.
    */
-  it('offers the matched scene as a starting point AND names the option to author a bespoke one', () => {
+  it('states the frozen-catalogue policy verbatim, on every branch', () => {
+    for (const prompt of [
+      'a gym landing page',
+      'artisan bakery',
+      'luxury watch brand',
+      'a one page site for my friend',
+      'a modern minimal portfolio for a photographer',
+      '',
+    ]) {
+      const block = renderSceneMatchPrompt(matchScene(prompt));
+      expect(block, prompt).toContain(SCENE_POLICY_SENTENCE);
+      expect(block, prompt).toContain('the catalogue is frozen');
+    }
+  });
+
+  it('never encourages authoring a bespoke scene, on any brief', () => {
+    for (const prompt of [
+      'a gym landing page',
+      'artisan bakery',
+      'a car workshop that restores classic engines',
+      'a one page site for my friend',
+      'a modern minimal portfolio for a photographer',
+      '',
+    ]) {
+      const block = renderSceneMatchPrompt(matchScene(prompt));
+      expect(block, prompt).not.toMatch(/bespoke/i);
+      expect(block, prompt).not.toMatch(/author (a|your own) .*scene/i);
+      expect(block, prompt).not.toMatch(/write your own scene/i);
+      expect(block, prompt).not.toMatch(/ENCOURAGED/);
+      // The convention for WRITING a scene has no reason to be in the prompt at all now, and
+      // its presence is what made "you may write one" readable as "here is how".
+      expect(block, prompt).not.toContain('resolveSceneParams');
+      expect(block, prompt).not.toContain('SceneBackground');
+    }
+  });
+
+  it('gives a confident match as the decision, not as one of two options', () => {
     const block = renderSceneMatchPrompt(matchScene('a gym landing page'));
-    expect(block).toContain('FitnessRig directly');
-    expect(block).toMatch(/bespoke scene/i);
-    expect(block).toContain('components/three/scenes/');
-    expect(block).toContain('ENCOURAGED');
-    expect(block).toContain('SceneParams');
-    expect(block).toContain('R3FCanvas');
-    expect(block).toContain('resolveSceneParams');
-    expect(block).toContain('SceneBackground');
+    expect(block).toContain('Your scene: **FitnessRig**');
+    expect(block).toMatch(/use these params verbatim/);
+    expect(block).not.toMatch(/two legitimate paths/i);
   });
 
   /**
    * The other half of "kill the blanket ShaderGradient fallback": a brief with NO keyword
-   * evidence must be told plainly that the catalogue has nothing for its subject, and pointed at
-   * authoring one — not handed ShaderGradient dressed up as a confident recommendation.
+   * evidence is still told plainly that the catalogue depicts nothing for its subject — the
+   * honesty is kept — but the instruction that follows is now "this is a MOOD choice, brand it",
+   * not "write one".
    */
-  it('tells the model there is no catalog scene for a zero-score brief, and to author one', () => {
+  it('is honest about a zero-score brief without inviting a new scene', () => {
     const block = renderSceneMatchPrompt(matchScene('a one page site for my friend'));
-    expect(block).toMatch(/No catalog scene depicts this brief's subject/);
-    expect(block).not.toContain('Closest catalog match');
-    expect(block).toMatch(/bespoke scene/i);
-    // The safety net is still named and still a real, mountable scene — just not "the choice".
-    expect(block).toMatch(/Safety net/i);
+    expect(block).toMatch(/No catalogue scene DEPICTS this brief's subject/);
+    expect(block).not.toContain('Your scene:');
+    expect(block).toMatch(/MOOD choice, not a depiction/);
     expect(block).toContain('<Hero3D scene="ShaderGradient"');
   });
 
@@ -491,16 +526,16 @@ describe('renderSceneMatchPrompt', () => {
    * A brief that only ties a scene's DOMAIN list (no keyword ever fired) is exactly as weak as a
    * zero score — `matchScene('a modern minimal portfolio for a photographer')` resolves to
    * GlassBlob on the bare domain word "portfolio" alone, which is not evidence the brief is about
-   * glass sculpture. It must get the same honest "no catalog scene for this subject" treatment,
-   * not the confident-match framing a stronger brief earns.
+   * glass sculpture. It must get the same honest "nothing depicts this" treatment, not the
+   * confident-match framing a stronger brief earns.
    */
   it('treats a domain-only match as weak evidence, same as a zero score', () => {
     const match = matchScene('a modern minimal portfolio for a photographer');
     expect(match.scene, match.rationale).toBe('GlassBlob');
     expect(match.rationale).toMatch(/matched this brief's domain/);
     const block = renderSceneMatchPrompt(match);
-    expect(block).toMatch(/No catalog scene depicts this brief's subject/);
-    expect(block).not.toContain('Closest catalog match');
+    expect(block).toMatch(/No catalogue scene DEPICTS this brief's subject/);
+    expect(block).not.toContain('Your scene:');
   });
 
   /** Variant is called out as the first, cheapest lever — ahead of framing and grade. */

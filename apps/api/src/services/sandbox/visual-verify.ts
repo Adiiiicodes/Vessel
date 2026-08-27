@@ -29,6 +29,46 @@
 // (see `VisualVerifyResult.clean`), so it is structurally impossible for an
 // unverified run to compute as clean.
 
+// ── when the probe runs at all ─────────────────────────────────────────────
+
+/**
+ * Structurally identical to pipeline.service.ts's `MotionLevel`, declared here
+ * rather than imported for exactly the reason three-d-intent.ts gives for doing
+ * the same: pipeline.service.ts imports THIS module, and importing back would
+ * close a cycle for a three-member string union.
+ */
+export type VisualVerifyMotionLevel = 'standard' | 'animated' | '3d';
+
+/**
+ * Does the render probe run for this build?
+ *
+ * `3d` ALWAYS, every other tier behind the flag.
+ *
+ * VESSEL_AGENT_VISUAL_VERIFY_ENABLED defaulted to false with the comment "the
+ * probe is unproven against a real container", and it stayed false long enough
+ * that the probe, the Chromium baked into the sandbox image and the whole gate
+ * around them had never executed once — the feature shipped disabled and was
+ * never switched on to find out. T106 ran it against a real generated 3D page and
+ * then against the same page with its scene deliberately blanked, and it reported
+ * both correctly.
+ *
+ * The 3D tier is where the flag was doing real harm. Its entire value is a canvas
+ * that renders, and a canvas that renders NOTHING is the one defect no other gate
+ * can see: the page typechecks, `next build` succeeds, the route answers 200,
+ * every source-reading gate passes, and the visitor is shown a black rectangle.
+ * The only check that can catch that cannot be the one that is off by default.
+ *
+ * The flag survives for the cheaper tiers because a headless Chromium run is real
+ * time and real memory, and on a page with no canvas the probe is looking for
+ * console errors and same-origin 404s that other gates already cover.
+ */
+export function visualVerifyRequired(input: {
+  motionLevel?: VisualVerifyMotionLevel | undefined;
+  flagEnabled: boolean;
+}): boolean {
+  return input.motionLevel === '3d' || input.flagEnabled;
+}
+
 // ── the shell command that runs the probe ──────────────────────────────────
 
 /** Where page-probe.mjs is baked into the image — see sandbox-base/Dockerfile. */
@@ -42,14 +82,20 @@ export const DEFAULT_SHOTS_DIR = '/tmp/page-probe-shots';
 
 /**
  * Outer shell-level timeout, comfortably above page-probe.mjs's own internal
- * HARD_TIMEOUT_MS (45s). Normal path: the script's own JS timer fires first
+ * HARD_TIMEOUT_MS (600s). Normal path: the script's own JS timer fires first
  * and always emits a JSON line — that is the whole point of that timer. This
  * outer `timeout` is the last-resort kill for the one failure mode the
  * script's own timer cannot catch: the node process wedged inside a blocking
  * native call, where no JS-level timer gets a chance to run at all. Kept
  * comfortably ABOVE the script's own deadline so it is normally a no-op.
+ *
+ * It was 60s against a 45s script deadline, and both were far too small for what
+ * they are pointed at: a `next dev` server rendering WebGL through SwiftShader,
+ * where ONE screenshot measured 100-140s (T106). Raised together — and the script
+ * now also handles SIGTERM, so if this outer kill ever does fire it still reaps
+ * the browser instead of orphaning it.
  */
-export const PROBE_OUTER_TIMEOUT_S = 60;
+export const PROBE_OUTER_TIMEOUT_S = 660;
 
 export interface BuildProbeCommandInput {
   /** The URL to visit — the live preview, e.g. `http://127.0.0.1:3000/`. */
@@ -430,6 +476,38 @@ export function evaluateVisualVerify(report: ProbeReport): VisualVerifyResult {
       thirdPartyNetworkIssues: 0,
       navigationTimedOut: false,
       screenshots: report.screenshots,
+    };
+  }
+
+  // NOTHING WAS LOOKED AT.
+  //
+  // `ok` only means the probe NAVIGATED — page-probe.mjs sets it the moment the
+  // load event resolves, on purpose, so that everything after it reads as signal
+  // about the page. But the two checks this module exists for are both computed
+  // FROM the screenshots: canvas uniformity is luminance variance sampled out of
+  // them, and the vision critique is the images themselves. With an empty
+  // `screenshots` array neither one ran, and what is left — console entries and
+  // request failures — is a subset of what the console and the clean-build gate
+  // already cover.
+  //
+  // So an empty list is not "a page with nothing wrong", it is "a page nobody
+  // looked at", and it must not compute as clean. MEASURED (T106): three probe
+  // runs against a real generated 3D page came back `ok: true`, `canvases: []`,
+  // `screenshots: []` — every `Page.captureScreenshot` had timed out against a
+  // SwiftShader-composited WebGL canvas — and every one of them evaluated as
+  // `clean: true, verified: true`. A blank hero would have passed identically.
+  // (page-probe.mjs's screenshot budget was raised in the same task so this is
+  // now the rare case rather than the normal one.)
+  if (report.screenshots.length === 0) {
+    return {
+      clean: false,
+      verified: false,
+      unverifiedReason:
+        'the probe navigated the page but captured no screenshots, so the canvas and look checks never ran',
+      findings: [],
+      thirdPartyNetworkIssues: 0,
+      navigationTimedOut: report.navigation.timedOut,
+      screenshots: [],
     };
   }
 

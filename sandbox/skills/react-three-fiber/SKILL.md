@@ -473,11 +473,14 @@ a thrown scene or a still-loading chunk all fall back to the poster; the canvas 
 `aria-hidden` unless you name it; and `prefers-reduced-motion` drops the pin, laying the
 chapters out as a plain two-column section with the scene on one fully-formed frame.
 
-### Writing your own scroll-aware scene
+### How a scene reads the scroll — reference, not a licence to write one
 
-The 28 shipped scenes already implement all of this. You only need it if you are registering
-a bespoke scene (§3) and want it to work inside a story or on a draggable `<Product3D>` stage as
-well as a hero — all three feed the scene through the same progress channel.
+All 28 shipped scenes already implement this, which is why any of them can be dropped into a
+`<Scene3DStory>`, a draggable `<Product3D>` stage or a plain hero and behave correctly in all
+three: they feed through the same progress channel. **You do not need to write any of this** —
+the catalogue is frozen (§3) and there is no scene for you to author. It is documented so that
+reading a shipped scene makes sense, and so the `progress === null` rule below is legible when
+you are choosing between the entry points.
 
 **Why the plumbing looks odd:** `<Canvas>` mounts its **own React reconciler**, and React context
 does **not** cross that boundary in R3F v8. A `useContext` call from inside the canvas reads the
@@ -549,12 +552,11 @@ Helpers, all in `components/three/scene-progress.ts`:
 | `progressTo(v, from, to)` | anywhere | map progress onto a band — `progressTo(p, 8, 2)` dollies z from 8 to 2 across the section |
 | `stepProgress(v, n)` | anywhere | `{ index, local }` — run a per-chapter beat instead of one long sweep |
 
-The rules, every one of them load-bearing:
+The contract every shipped scene already implements, and every one of these is load-bearing:
 
-1. **Accept and forward `onReady`** to `<R3FCanvas onReady={onReady}>`. Without it the poster
-   behind the canvas never retires and its gradient bleeds through the finished render. It is
-   already on `SceneComponentProps`; a bespoke props interface must declare
-   `onReady?: () => void` too.
+1. **`onReady` is forwarded** to `<R3FCanvas onReady={onReady}>`. Without it the poster behind
+   the canvas never retires and its gradient bleeds through the finished render. It is already on
+   `SceneComponentProps`, which every catalogue scene accepts.
 2. **Call `useInvalidateOnProgress(progress)` inside the canvas.** A non-ambient scene runs
    `frameloop="demand"`: it renders once and then sleeps. Without this it freezes on frame one
    and never responds to the scroll at all — no error, no warning, just a dead canvas.
@@ -575,10 +577,11 @@ The rules, every one of them load-bearing:
    drei `<Text>`, no `useGLTF` / `useTexture`.
 
 **Make the scrub worth the runway.** A reviewer must be able to scroll and *see* the scene
-change. A token rotation is not a story — move the **camera** *and* change one **material or
-geometry** property: the shipped scenes dolly in while bands multiply, gems part, terrain
-amplifies, curtains shift hue. Amplitudes should be generous but never nauseating, and the end
-state must look as good as the start, because half the audience will read it backwards.
+change — which is a reason to pick a scene whose motion suits the story, and to give the story
+only as many chapters as it genuinely has. The shipped scenes already do the work: they dolly in
+while bands multiply, gems part, terrain amplifies, curtains shift hue. Choose the one whose
+change means something for this brief, and remember the end state is read as often as the start,
+because half the audience scrolls it backwards.
 
 ---
 

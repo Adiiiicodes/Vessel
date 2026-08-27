@@ -13,6 +13,7 @@ import {
   renderVisionPrompt,
   parseVisionVerdict,
   renderVisualRepairPrompt,
+  visualVerifyRequired,
   PAGE_PROBE_SCRIPT_PATH,
   DEFAULT_SCROLL_FRACTIONS,
   DEFAULT_SHOTS_DIR,
@@ -543,5 +544,93 @@ describe('renderVisualRepairPrompt', () => {
     expect(prompt).toContain('GET /api/x → HTTP 500');
     expect(prompt).toContain('context lost');
     expect(prompt).toContain('no visible text');
+  });
+});
+
+/**
+ * THE FLAG THAT MEANT THIS FILE HAD NEVER RUN.
+ *
+ * Every test above proves the module maps a probe report to a verdict correctly.
+ * None of them could prove the probe was ever INVOKED, and it was not: the gate
+ * sat behind VESSEL_AGENT_VISUAL_VERIFY_ENABLED, which defaults to false, for the
+ * whole life of the feature. The 3D tier now runs it unconditionally — that is
+ * the one tier whose defining failure (a canvas rendering nothing) is invisible
+ * to every other gate — and these four cases are what keeps that true.
+ */
+describe('visualVerifyRequired — 3D always, everything else behind the flag', () => {
+  it('runs on a 3D build with the flag off', () => {
+    expect(visualVerifyRequired({ motionLevel: '3d', flagEnabled: false })).toBe(true);
+  });
+
+  it('runs on a 3D build with the flag on', () => {
+    expect(visualVerifyRequired({ motionLevel: '3d', flagEnabled: true })).toBe(true);
+  });
+
+  it('skips the cheaper tiers while the flag is off', () => {
+    expect(visualVerifyRequired({ motionLevel: 'animated', flagEnabled: false })).toBe(false);
+    expect(visualVerifyRequired({ motionLevel: 'standard', flagEnabled: false })).toBe(false);
+    expect(visualVerifyRequired({ flagEnabled: false })).toBe(false);
+  });
+
+  it('the flag still turns it on everywhere', () => {
+    expect(visualVerifyRequired({ motionLevel: 'animated', flagEnabled: true })).toBe(true);
+    expect(visualVerifyRequired({ motionLevel: 'standard', flagEnabled: true })).toBe(true);
+    expect(visualVerifyRequired({ flagEnabled: true })).toBe(true);
+  });
+});
+
+/**
+ * A PROBE THAT PHOTOGRAPHED NOTHING IS NOT A PASS.
+ *
+ * Measured on the first real run of this gate: three probes against a working
+ * generated 3D page came back `ok: true` with `screenshots: []` and
+ * `canvases: []`, because every `Page.captureScreenshot` had timed out against a
+ * SwiftShader-composited WebGL canvas. Every one of them evaluated as
+ * `clean: true, verified: true` — and a hero rendering a black void would have
+ * evaluated identically, because the check that would have caught it is computed
+ * from the images that were never taken.
+ */
+describe('evaluateVisualVerify — no screenshots means nothing was looked at', () => {
+  it('is unverified, not clean, when the probe captured no screenshots', () => {
+    const result = evaluateVisualVerify(okReport({ screenshots: [] }));
+    expect(result.verified).toBe(false);
+    expect(result.clean).toBe(false);
+    expect(result.unverifiedReason).toMatch(/no screenshots/);
+  });
+
+  it('stays unverified even when every other signal is clean', () => {
+    const result = evaluateVisualVerify(
+      okReport({
+        screenshots: [],
+        canvases: [],
+        console: { entries: [], truncated: false, count: 0 },
+        layout: {
+          scrollHeight: 4199,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+          hasVisibleText: true,
+          visibleTextChars: 2480,
+          horizontalOverflowElements: 0,
+        },
+      }),
+    );
+    expect(result.clean).toBe(false);
+    expect(result.findings).toEqual([]);
+  });
+
+  it('still carries the navigation-timeout flag so a caller can say why', () => {
+    const result = evaluateVisualVerify(
+      okReport({ screenshots: [], navigation: { finalUrl: 'u', status: 200, timedOut: true } }),
+    );
+    expect(result.navigationTimedOut).toBe(true);
+    expect(result.verified).toBe(false);
+  });
+
+  it('one screenshot is enough to be verified', () => {
+    const result = evaluateVisualVerify(
+      okReport({ screenshots: [{ fraction: 0, path: '/tmp/s.png', width: 1280, height: 800 }] }),
+    );
+    expect(result.verified).toBe(true);
+    expect(result.clean).toBe(true);
   });
 });

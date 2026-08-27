@@ -8,17 +8,30 @@
 // brand params to compose it with. Another agent injects `renderSceneMatchPrompt()` into the
 // build prompt.
 //
-// THE CATALOGUE IS A REFERENCE, NOT A LAW. An earlier version of this module told the model
-// "already chosen, use exactly this" for every brief, and a hard-coded ShaderGradient for every
-// brief that scored zero. That produced the opposite failure to guessing: instead of one glass
-// blob everywhere, it was one gradient everywhere the catalogue had no row for, and a real match
-// the model was never allowed to improve on when the catalogue's version was only a rough fit.
-// `renderSceneMatchPrompt()` now offers the matched scene as a strongly-argued starting point and
-// the rest of the catalogue as craft examples — file layout, `SceneParams` handling, the four
-// composition entry points — and tells the model plainly when it should author a bespoke scene
-// under `components/three/scenes/` instead. `matchScene()` itself did not change: it is still the
-// deterministic, no-model-call scorer other callers depend on (see `sceneMatchIsFallback` in
-// `pipeline.service.ts`, which reads `rationale`'s format directly).
+// THE CATALOGUE IS FROZEN. This block used to say the opposite in its second half — it named the
+// closest catalogue scene and then, in the same breath, told the model that authoring a bespoke
+// scene under `components/three/scenes/` was "ENCOURAGED, not a fallback plan". So the injected
+// block contradicted itself, and it contradicted `THREE_D_RULE` in `pipeline.service.ts` and §3
+// of the `react-three-fiber` skill, both of which ban exactly that. Three instructions, two
+// answers, no tie-breaker: the model did whichever it felt like, run to run, and the one time it
+// was measured (2026-08-15) it wrote `components/three/scenes/VantageWorkshop.tsx` over six edits
+// and hand-edited `scene-params.ts` and `Hero3DLoader.tsx` to register it. The result was
+// hand-written WebGL that looked hand-written.
+//
+// So the policy is now ONE policy, stated the same way in all three places: pick the closest
+// catalogue scene and BRAND it through its parameters — `primary`/`accent`/`background`, `look`,
+// `density`, `speed`, `variant`. An abstract scene in the right palette and grade reads as art
+// direction; a hand-authored scene reads as broken. `scene-baseline.ts` is the deterministic
+// host-side check that the library on disk is still the one the image shipped, because a prompt
+// is a request and this one has already been ignored once.
+//
+// What this did NOT go back to is "already chosen, use exactly this" for every brief including
+// the ones that scored zero — that is what once put the same hard-coded ShaderGradient on every
+// unmatched site. When nothing matches the subject, the honest answer is still said out loud
+// (`hasSubjectEvidence`), and the instruction is to pick the closest MOOD from the abstract ten
+// and brand it, not to pretend the match is a depiction. `matchScene()` itself did not change: it
+// is still the deterministic, no-model-call scorer other callers depend on (see
+// `sceneMatchIsFallback` in `pipeline.service.ts`, which reads `rationale`'s format directly).
 //
 // Everything here is PURE — string scanning over an in-memory catalogue. No fs, no network, no
 // clock, no `Math.random`: the same prompt always produces the same scene, on every machine and
@@ -692,8 +705,9 @@ export const SCENE_CATALOG: readonly SceneCatalogEntry[] = [
 /**
  * The safety net when a brief names no recognisable subject: cheapest scene in the set, and the
  * one a model that ignores every instruction in `renderSceneMatchPrompt()` still mounts something
- * valid with. It is NOT presented as "the choice" — see `renderSceneMatchPrompt()`, which tells
- * the model there is no catalogue scene for this subject and to author one instead.
+ * valid with. It is NOT presented as "the choice" — see `renderSceneMatchPrompt()`, which says
+ * plainly that no catalogue scene DEPICTS this subject, and asks for the closest abstract mood,
+ * branded, rather than for a depiction the catalogue does not contain.
  */
 const DEFAULT_SCENE = 'ShaderGradient';
 /** The runner-up named alongside {@link DEFAULT_SCENE} as a second craft reference to read. */
@@ -1002,82 +1016,71 @@ function heroJsx(match: SceneMatch, props: string): string[] {
 }
 
 /**
- * The convention sentence for authoring a bespoke scene, shared by both branches below. Naming
- * `R3FCanvas`, `resolveSceneParams` and `SceneBackground` explicitly rather than just saying "match
- * the style" is deliberate: those three are exactly what `scene-catalog.test.ts`'s sync guard
- * pins against every file on disk, so a bespoke scene that follows this sentence passes the same
- * checks a catalogue scene does.
+ * The one-line policy statement, verbatim in both branches below and asserted by
+ * `scene-catalog.test.ts`.
+ *
+ * Deliberately a shared constant rather than two hand-written sentences: the whole defect this
+ * rewrite fixes was two halves of one prompt block saying different things, and two copies of a
+ * rule are exactly how that happens again.
  */
-function conventionSentence(readFiles: string): string {
-  return (
-    `Read ${readFiles} first — not necessarily for the subject, but for the convention every ` +
-    'scene in this template follows: a `params?: SceneParams` prop resolved through ' +
-    '`resolveSceneParams()`, background painted with `<SceneBackground>`, everything wrapped in ' +
-    '`<R3FCanvas>` (never a raw `@react-three/fiber` `<Canvas>`), then `export default`ed and ' +
-    'composed through the same four entry points as every catalog scene — `<Hero3D>` / ' +
-    '`<Product3D>` / `<Scene3DStory>` / `<Scene3DBackdrop>`.'
-  );
-}
+export const SCENE_POLICY_SENTENCE =
+  'The 28-scene catalogue is FROZEN: pick the closest catalogue scene and BRAND it through ' +
+  '`params`. Do NOT create a file under `components/three/scenes/`, do NOT edit `scene-params.ts` ' +
+  'or `Hero3DLoader.tsx`, and do NOT hand-write geometry, materials, shaders or a `<Canvas>`.';
 
 /**
- * The prompt block: offers the matched scene as a strong, argued starting point — and the
- * catalogue as a whole as craft reference — for the build model's 3D scene decision.
+ * The prompt block: names the catalogue scene this brief gets, the params to brand it with, and
+ * the frozen-catalogue policy that governs both.
  *
- * NOT an instruction to use the matched scene verbatim. An earlier version of this function said
- * "already chosen, use exactly this" for every brief, including the briefs that scored zero, which
- * is what put the same ShaderGradient on every unrelated site. Scene choice is still the single
- * biggest lever on whether a generated page looks made-for-this-brand or made-by-a-machine, but the
- * lever is "does this brief deserve a scene the catalogue doesn't have", and only the model — with
- * the actual brief in front of it — can pull that one. What this function still owns
- * deterministically: which catalogue scene is the closest reference, which params fit the brief's
- * brand and tone, and the file/props convention a bespoke scene has to follow to compose the same
- * way. The JSX is copy-paste ready and uses the real prop names on `<Hero3D>` / `<Product3D>` /
- * `<Scene3DStory>` / `<Scene3DBackdrop>` (`scene` and `params`).
+ * IT IS AN INSTRUCTION, and that is the fix. The previous version presented the match as "a
+ * reference, not a mandate" and then offered authoring a bespoke scene as an equally legitimate
+ * second path — "ENCOURAGED, not a fallback plan" — while `THREE_D_RULE` and the
+ * `react-three-fiber` skill both banned it outright. A model given two contradictory rules and no
+ * tie-breaker picks one at random, and the measured outcome (2026-08-15) was six edits' worth of
+ * hand-written WebGL plus two edited registry files.
+ *
+ * What this function owns deterministically, and now states without hedging: which catalogue scene
+ * is closest, which params fit the brief's brand and tone, and — when nothing in the catalogue
+ * DEPICTS the subject — that this is a mood choice rather than a depiction, which is honest
+ * without being an invitation to invent one. The JSX is copy-paste ready and uses the real prop
+ * names on `<Hero3D>` / `<Product3D>` / `<Scene3DStory>` / `<Scene3DBackdrop>` (`scene`, `params`).
  *
  * @example
  * const block = renderSceneMatchPrompt(matchScene('a gym landing page'));
- * // '## 3D scene — a reference, not a mandate …  <Hero3D scene="FitnessRig" params={{ density: 'dense', … }} … />'
+ * // '## 3D scene — the catalogue is frozen …  <Hero3D scene="FitnessRig" params={{ density: 'dense', … }} … />'
  */
 export function renderSceneMatchPrompt(match: SceneMatch): string {
   const entry = findSceneEntry(match.scene);
   const props = renderParams(match.params);
   const confident = hasSubjectEvidence(match);
 
-  const lines: string[] = ['## 3D scene — a reference, not a mandate', ''];
+  const lines: string[] = ['## 3D scene — the catalogue is frozen; brand this one', ''];
 
   if (confident) {
     lines.push(
-      `Closest catalog match: **${match.scene}**${entry ? ` — ${entry.description}.` : '.'}`,
+      `Your scene: **${match.scene}**${entry ? ` — ${entry.description}.` : '.'}`,
       `Why: ${match.rationale}.`,
       '',
-      "This is a strong starting point, argued from the brief's own words — not an order. Two " +
-        'legitimate paths from here:',
-      `1. **Compose ${match.scene} directly.** It already depicts this brief; the JSX below is ` +
-        "copy-paste ready with this brief's params filled in.",
-      `2. **Author a bespoke scene** under \`components/three/scenes/\` instead, when the brief ` +
-        `names a concrete subject ${match.scene} does not actually cover. This is ENCOURAGED, not ` +
-        `a fallback plan — a scene that names the brief's real product beats a close-enough ` +
-        `stand-in. ${conventionSentence(`\`${match.scene}.tsx\` (or another catalog scene)`)}`,
+      SCENE_POLICY_SENTENCE,
       '',
-      "If you take option 1, use these params verbatim — they are this brief's brand fit, not a " +
-        'starting point to improve on:',
+      `Compose \`${match.scene}\` and use these params verbatim — they are this brief's brand fit, ` +
+        'not a starting point to improve on:',
       '',
       ...heroJsx(match, props),
     );
   } else {
     lines.push(
-      `No catalog scene depicts this brief's subject — ${match.rationale}.`,
+      `No catalogue scene DEPICTS this brief's subject — ${match.rationale}. That is normal: ` +
+        'eighteen of the 28 scenes depict something and the other ten are abstract on purpose, ' +
+        'because not every product is a thing you can show.',
       '',
-      'Author a bespoke scene under `components/three/scenes/` for what this site is actually ' +
-        'about. That is the expected outcome here, not a consolation prize: an abstract scene worn ' +
-        'for lack of a better idea is exactly what makes generated 3D sites look interchangeable. ' +
-        conventionSentence(
-          `\`${match.scene}.tsx\`${match.runnerUp !== match.scene ? ` and \`${match.runnerUp}.tsx\`` : ''}`,
-        ),
+      SCENE_POLICY_SENTENCE,
       '',
-      `Safety net, if you truly have nothing better: mount \`${match.scene}\` as-is — it is a ` +
-        'neutral background, not a scene for this brief, so treat it as a last resort, not the ' +
-        'answer.',
+      `So this is a MOOD choice, not a depiction. \`${match.scene}\` is the closest the catalogue ` +
+        `has, \`${match.runnerUp}\` is the runner-up, and the palette and grade are what make ` +
+        'either of them this brand rather than any other. An abstract scene in the right colours ' +
+        'and the right grade reads as deliberate art direction; a hand-authored one reads as ' +
+        'broken, every time, and costs you the build time the page needed.',
       '',
       ...heroJsx(match, props),
     );
@@ -1085,27 +1088,26 @@ export function renderSceneMatchPrompt(match: SceneMatch): string {
 
   lines.push(
     '',
-    `- \`params\` is optional on every scene, and every field inside it is optional. Whichever ` +
-      `scene you end up composing — this one or a bespoke one — ${
-        match.params.primary !== undefined
-          ? "pass at least the brand colours above: an unbranded scene is a wasted one."
-          : "pass the brand's colours as `primary` / `accent` once the brief gives you any: an unbranded scene is a wasted one."
-      }`,
+    `- \`params\` is optional on every scene, and every field inside it is optional. ${
+      match.params.primary !== undefined
+        ? 'Pass at least the brand colours above: an unbranded scene is a wasted one.'
+        : "Pass the brand's colours as `primary` / `accent` once the brief gives you any: an unbranded scene is a wasted one."
+    }`,
     `- Use \`<Product3D scene="${match.scene}"${props} title="…" />\` instead of \`<Hero3D>\` when ` +
       'the scene depicts the thing the site sells: it gives the object the frame instead of ' +
-      'putting copy over it. Works the same for a bespoke scene — swap in its name.',
+      'putting copy over it.',
     `- Use \`<Scene3DStory scene="…"${props} steps={[…]} />\` for a scroll-driven section, and give ` +
-      'it a DIFFERENT scene from the hero.',
+      'it a DIFFERENT catalogue scene from the hero.',
     '- Never write your own `<Canvas>` and never import `three` / `@react-three/*` directly in ' +
-      'PAGE code — compose `components/three/*` there. Those imports belong inside the scene file ' +
-      'itself, catalog or bespoke, which is exactly where every catalog scene keeps them.',
+      'PAGE code — compose `components/three/*` there. Those imports live inside the catalogue ' +
+      'scene files, which you are not editing.',
   );
 
   if (entry?.variants && entry.variants.length > 1) {
     lines.push(
       '',
-      `- **Variant — the cheapest lever for making \`${match.scene}\` specific to this brief, ` +
-        `before reaching for a bespoke scene.** It accepts \`variant\`: ${entry.variants
+      `- **Variant — the cheapest lever for making \`${match.scene}\` specific to this brief.** It ` +
+        `accepts \`variant\`: ${entry.variants
           .map((name) => `\`'${name}'\``)
           .join(' | ')} (default \`'${entry.variants[0]}'\`). Re-read the brief for which of these ` +
         'it actually describes — only use one of those strings.',
@@ -1124,7 +1126,8 @@ export function renderSceneMatchPrompt(match: SceneMatch): string {
         : `\`'${match.params.look}'\` is already in the params above; only change it if the brief clearly asks for a different mood.`
     }`,
     '',
-    `Closest alternative in the catalogue, worth a skim for craft either way: ${match.runnerUp}.`,
+    `Second-closest scene in the catalogue, if the brief reads better as that one: ${match.runnerUp}. ` +
+      'Those two are the choice. There is no third option, and there is no file to write.',
   );
 
   return lines.join('\n');

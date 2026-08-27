@@ -56,12 +56,79 @@ import zlib from 'node:zlib';
 // ── Bounds. Every one of these exists because something upstream must be
 // able to promise a caller "this will not take longer / more memory than X",
 // regardless of what the page being probed does. ─────────────────────────────
-const HARD_TIMEOUT_MS = 45_000; // absolute wall-clock budget for the whole run
+// MEASURED, 2026-08-27 (T106, the first time this script was ever run against a
+// real generated page). Every number below was too small, and each was too small
+// for the same reason: the target is a `next dev` server compiling on demand, and
+// the WebGL it serves renders through SwiftShader on the CPU because a sandbox
+// has no GPU. Both are the normal case here, not a slow outlier.
+//
+//   45 s whole-run  -> the probe died mid-screenshot, three runs out of three,
+//                      reporting a page it had navigated but never photographed.
+//   15 s navigation -> the load event on a cold `next dev` route arrived at ~16 s.
+//    8 s per CDP call -> every `Page.captureScreenshot` of the live canvas timed
+//                      out, so `screenshots` came back EMPTY on a working page —
+//                      and an empty screenshot list is not a cosmetic loss: the
+//                      canvas-uniformity check and the vision critique are both
+//                      computed FROM those images, so the two checks that exist
+//                      for 3D silently did not happen.
+//
+// ONE SCREENSHOT OF THAT PAGE COST 100-140 SECONDS, repeatedly, on an otherwise
+// idle 8-core host. That is the price of compositing a full-viewport WebGL layer
+// through SwiftShader, and there is no flag that makes it cheap — the budgets
+// below are sized to let the probe FINISH rather than to make it fast, because a
+// probe that does not finish is a probe that reports nothing. A three-step sweep
+// of a 3D page therefore takes minutes; `visual-verify.ts` sizes its own outer
+// `timeout` above HARD_TIMEOUT_MS to match.
+const HARD_TIMEOUT_MS = 600_000; // absolute wall-clock budget for the whole run
 const DEVTOOLS_READY_TIMEOUT_MS = 10_000; // chromium spawn -> "DevTools listening on" line
 const WS_HANDSHAKE_TIMEOUT_MS = 5_000;
 const CDP_CALL_TIMEOUT_MS = 8_000; // any single CDP round-trip
-const NAV_TIMEOUT_MS = 15_000; // Page.navigate -> Page.loadEventFired
+// Screenshots get their own, much larger budget. Encoding a 1280x800 PNG of a
+// software-rasterised WebGL canvas is the single most expensive thing this script
+// asks Chromium to do, and it is nothing like the millisecond `Runtime.evaluate`
+// calls CDP_CALL_TIMEOUT_MS was sized for.
+const SCREENSHOT_TIMEOUT_MS = 150_000;
+// The DOM walk (LAYOUT_SCRIPT) gets its own budget for the same reason, one step
+// down. MEASURED (T106): with 150 s of screenshot budget the probe photographed
+// the page at scroll 0 and STILL reported an empty `canvases` array — the
+// `Runtime.evaluate` that reads the canvas rects had timed out at 8 s, because
+// the main thread was busy compiling SwiftShader shaders for the scene that had
+// just mounted. Scroll 0 is the only step where a hero canvas is in the viewport,
+// so losing that one evaluation loses the canvas check entirely.
+const LAYOUT_TIMEOUT_MS = 40_000;
+const NAV_TIMEOUT_MS = 45_000; // Page.navigate -> Page.loadEventFired
 const SETTLE_MS = 700; // after load, let hydration / first animation frame(s) catch up
+// EXTRA settle, and only for a page that is going to have a canvas.
+//
+// MEASURED (T106): on the first real generated 3D page, `document.querySelector
+// ('canvas')` was still null 8 seconds after the load event. Every entry point in
+// the web-experience template mounts its scene through `next/dynamic(..., { ssr:
+// false })`, so the canvas cannot exist until the client bundle has hydrated and
+// then fetched a separate scene chunk — which on a `next dev` server, in a
+// container, is tens of seconds. The probe sampled at 700 ms, found no canvas,
+// and every canvas field came back empty on a page whose 3D was working
+// perfectly.
+//
+// That is not a cosmetic gap: the ONLY check that can catch a blank hero is
+// per-canvas luminance variance, and it needs the canvas to be in the DOM, in the
+// viewport, and photographed. On a hero scene it is in the viewport at scroll 0
+// and nowhere else, so "sample scroll 0 too early" and "never check the canvas at
+// all" are the same outcome.
+//
+// So: poll for one, cheaply (a one-expression `Runtime.evaluate`, once a second),
+// and give up quietly. A page that genuinely has no canvas pays this budget once,
+// in full — which is the honest price of not being able to tell "no canvas yet"
+// from "no canvas ever" without waiting.
+//
+// THREE MINUTES, and that is not padding. Mounting the scene BLOCKS the renderer's
+// main thread while SwiftShader compiles its shaders, and while it is blocked
+// nothing can be evaluated in the page at all — the poll below simply does not
+// answer. MEASURED (T106): at a 60 s budget the wait expired, and the layout
+// evaluation that follows it then burned its own 40 s and returned nothing, on a
+// page whose scene mounted perfectly a minute later. The wait is what makes the
+// difference between measuring the canvas and reporting that there wasn't one.
+const CANVAS_MOUNT_TIMEOUT_MS = 180_000;
+const CANVAS_POLL_INTERVAL_MS = 1_000;
 const SCROLL_SETTLE_MS = 350; // after each scroll, let scroll-triggered animation catch up
 const MAX_CONSOLE_ENTRIES = 50;
 const MAX_NETWORK_ENTRIES = 200;
@@ -97,6 +164,42 @@ let emitted = false;
 let latestResult = fatalResult('probe did not start');
 const startedAt = Date.now();
 
+// THE BROWSER THIS SCRIPT SPAWNED, AND WHY IT IS A MODULE-LEVEL VARIABLE.
+//
+// `main()`'s `finally` killed the child, and `finally` is exactly the thing that
+// does NOT run on the paths that matter: the hard-timeout timer, the
+// uncaughtException handler and a SIGTERM from the caller's `timeout` wrapper all
+// reach `process.exit()` without unwinding it. So every probe that hit its own
+// deadline left a headless Chromium — a WebGL page in a software rasteriser, at
+// 100% of a core — running in the user's workspace forever. MEASURED (T106): 22
+// live chromium processes in one container after five timed-out probes, on a host
+// with 8 cores; the sixth probe then failed with "devtools endpoint did not come
+// up in time" because the ones before it were still using the machine.
+//
+// Registering the child here and reaping it inside `emitAndExit` makes the kill
+// share a code path with the ONE thing every exit already goes through.
+let activeChromium = null;
+let activeUserDataDir = null;
+
+function reapChromium() {
+  if (activeChromium) {
+    try {
+      activeChromium.kill('SIGKILL');
+    } catch {
+      /* already gone */
+    }
+    activeChromium = null;
+  }
+  if (activeUserDataDir) {
+    try {
+      fs.rmSync(activeUserDataDir, { recursive: true, force: true });
+    } catch {
+      /* best effort — a leaked temp dir is far cheaper than a leaked browser */
+    }
+    activeUserDataDir = null;
+  }
+}
+
 function emitAndExit(resultObj) {
   if (emitted) return;
   emitted = true;
@@ -105,6 +208,9 @@ function emitAndExit(resultObj) {
   } catch {
     /* timer already gone — fine */
   }
+  // Before anything else: the caller may be about to kill this process, and the
+  // browser must not outlive it.
+  reapChromium();
   const obj = resultObj || latestResult;
   obj.durationMs = Date.now() - startedAt;
   let line;
@@ -154,6 +260,17 @@ const hardTimeoutHandle = setTimeout(() => {
   latestResult.error = latestResult.error || 'hard timeout exceeded before the probe finished';
   emitAndExit(latestResult);
 }, HARD_TIMEOUT_MS);
+
+// A SIGTERM from the caller's `timeout` wrapper is the one deadline this script
+// does not own, and it used to be the worst leak of all: no handler at all meant
+// node died instantly with the browser still running. Emit what we have (the
+// caller's parser reads the last JSON line either way) and reap.
+for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+  process.on(sig, () => {
+    latestResult.error = latestResult.error || `probe killed by ${sig}`;
+    emitAndExit(latestResult);
+  });
+}
 
 process.on('uncaughtException', (err) => {
   latestResult.ok = false;
@@ -830,6 +947,45 @@ function scrollScript(fraction) {
   })()`;
 }
 
+// THE CANVAS MEASUREMENT, ON ITS OWN.
+//
+// LAYOUT_SCRIPT walks up to MAX_LAYOUT_ELEMENTS_SCANNED elements calling
+// getBoundingClientRect() on each — a forced layout per node — and on a page with
+// a live WebGL canvas it is expensive enough to blow any budget put on it.
+// MEASURED (T106): it timed out at 8 s, then at 40 s, on a page whose canvas was
+// already in the DOM; every canvas field came back empty because the one call
+// that would have filled them also carried the text scan.
+//
+// So the canvas rects and the WebGL flags — the only inputs the blank-canvas
+// check has — are collected by THIS script instead: a `querySelectorAll('canvas')`
+// and a handful of rects, no tree walk. LAYOUT_SCRIPT still runs, still fills in
+// text and overflow, and is now allowed to fail without taking the 3D signal with
+// it. Two cheap calls beat one that measures everything or nothing.
+const CANVAS_SCRIPT = `(() => {
+  try {
+    const doc = document;
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    const canvases = [];
+    const els = doc.querySelectorAll('canvas');
+    for (let i = 0; i < els.length && i < ${MAX_CANVASES}; i++) {
+      const c = els[i];
+      const rect = c.getBoundingClientRect();
+      canvases.push({
+        index: i,
+        width: c.width || 0,
+        height: c.height || 0,
+        rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+        inViewport: rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 && rect.left < viewportWidth && rect.top < viewportHeight,
+      });
+    }
+    const webgl = window.__pageProbe || { contextCreated: false, contextTypes: [], contextLost: false, contextRestored: false };
+    return { canvases, webgl };
+  } catch (e) {
+    return { error: String(e) };
+  }
+})()`;
+
 const LAYOUT_SCRIPT = `(() => {
   try {
     const doc = document;
@@ -925,6 +1081,33 @@ function writeScreenshot(outDir, index, fraction, buf) {
   }
 }
 
+/**
+ * Resolve as soon as the page has a canvas element, or when the budget runs out.
+ * True = one appeared; false = it did not, which is a perfectly ordinary answer
+ * for a page with no 3D on it.
+ *
+ * Deliberately asks the cheapest question that answers "has the 3D mounted" —
+ * `document.getElementsByTagName('canvas').length > 0` — rather than reusing
+ * LAYOUT_SCRIPT, which walks up to 5,000 elements and is not something to run
+ * once a second.
+ */
+async function waitForCanvas(cdp, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const res = await cdp
+      .send(
+        'Runtime.evaluate',
+        { expression: "document.getElementsByTagName('canvas').length", returnByValue: true },
+        CDP_CALL_TIMEOUT_MS,
+      )
+      .catch(() => null);
+    const n = res && res.result ? res.result.value : 0;
+    if (typeof n === 'number' && n > 0) return true;
+    await sleep(CANVAS_POLL_INTERVAL_MS);
+  }
+  return false;
+}
+
 // ── main ──────────────────────────────────────────────────────────────────
 async function main() {
   const { url, scroll, out } = parseArgs(process.argv.slice(2));
@@ -944,7 +1127,9 @@ async function main() {
   try {
     const execPath = findChromium();
     userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'page-probe-'));
+    activeUserDataDir = userDataDir;
     chromiumChild = spawnChromium(execPath, userDataDir);
+    activeChromium = chromiumChild;
 
     const browserWsUrl = await waitForDevtoolsUrl(chromiumChild, DEVTOOLS_READY_TIMEOUT_MS);
     const pageWsUrl = await openPageTarget(browserWsUrl);
@@ -1034,6 +1219,10 @@ async function main() {
     result.ok = true;
 
     await sleep(SETTLE_MS);
+    // See CANVAS_MOUNT_TIMEOUT_MS: a lazily-mounted scene is not on the page yet
+    // at this point, and scroll 0 is the only step where a hero canvas is in the
+    // viewport, so sampling now would permanently miss it.
+    await waitForCanvas(cdp, CANVAS_MOUNT_TIMEOUT_MS);
 
     const decodedByFraction = [];
     for (const fraction of scroll) {
@@ -1041,8 +1230,29 @@ async function main() {
         await cdp.send('Runtime.evaluate', { expression: scrollScript(fraction) }).catch(() => {});
         await sleep(SCROLL_SETTLE_MS);
 
+        // Cheap first, and independent: whatever the DOM walk below does, the
+        // canvas rects and the WebGL flags are already recorded.
+        const canvasRes = await cdp
+          .send('Runtime.evaluate', { expression: CANVAS_SCRIPT, returnByValue: true }, LAYOUT_TIMEOUT_MS)
+          .catch(() => null);
+        const canvasVal = canvasRes && canvasRes.result ? canvasRes.result.value : null;
+        if (canvasVal && typeof canvasVal === 'object' && !canvasVal.error) {
+          if (canvasVal.webgl && typeof canvasVal.webgl === 'object') {
+            result.webgl.contextCreated = result.webgl.contextCreated || Boolean(canvasVal.webgl.contextCreated);
+            result.webgl.contextLost = result.webgl.contextLost || Boolean(canvasVal.webgl.contextLost);
+            result.webgl.contextRestored = result.webgl.contextRestored || Boolean(canvasVal.webgl.contextRestored);
+            if (Array.isArray(canvasVal.webgl.contextTypes)) {
+              for (const t of canvasVal.webgl.contextTypes) {
+                const ts = String(t);
+                if (!result.webgl.contextTypes.includes(ts)) result.webgl.contextTypes.push(ts);
+              }
+            }
+          }
+          if (Array.isArray(canvasVal.canvases)) mergeCanvasRects(result.canvases, canvasVal.canvases, fraction);
+        }
+
         const layoutRes = await cdp
-          .send('Runtime.evaluate', { expression: LAYOUT_SCRIPT, returnByValue: true }, CDP_CALL_TIMEOUT_MS)
+          .send('Runtime.evaluate', { expression: LAYOUT_SCRIPT, returnByValue: true }, LAYOUT_TIMEOUT_MS)
           .catch(() => null);
         const val = layoutRes && layoutRes.result ? layoutRes.result.value : null;
         if (val && typeof val === 'object' && !val.error) {
@@ -1075,7 +1285,9 @@ async function main() {
           if (Array.isArray(val.canvases)) mergeCanvasRects(result.canvases, val.canvases, fraction);
         }
 
-        const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, CDP_CALL_TIMEOUT_MS).catch(() => null);
+        const shot = await cdp
+          .send('Page.captureScreenshot', { format: 'png' }, SCREENSHOT_TIMEOUT_MS)
+          .catch(() => null);
         if (shot && typeof shot.data === 'string') {
           const buf = Buffer.from(shot.data, 'base64');
           if (buf.length <= MAX_SCREENSHOT_BYTES) {
@@ -1143,20 +1355,8 @@ async function main() {
         /* already gone */
       }
     }
-    if (chromiumChild) {
-      try {
-        chromiumChild.kill('SIGKILL');
-      } catch {
-        /* already gone */
-      }
-    }
-    if (userDataDir) {
-      try {
-        fs.rmSync(userDataDir, { recursive: true, force: true });
-      } catch {
-        /* best effort */
-      }
-    }
+    // One reaper, shared with every abnormal exit path — see reapChromium().
+    reapChromium();
   }
 
   emitAndExit(result);
