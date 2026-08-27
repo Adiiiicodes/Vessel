@@ -1,0 +1,34 @@
+# Build context is the repo root. Keep it small and keep secrets out.
+
+# Never ship secrets — .env holds real credentials once you fill it in.
+.env
+.env.*
+!.env.example
+infra/compose/env/
+
+**/node_modules
+**/dist
+**/build
+**/.next
+**/coverage
+**/*.tsbuildinfo
+
+.git
+.github
+.agent
+**/*.md
+!README.md
+
+# The vendored agent is baked into the SANDBOX image, not this one. It is the
+# single largest directory in the repo; including it would add hundreds of MB to
+# a context the API build never reads.
+sandbox/
+
+**/*.test.ts
+**/__tests__
+apps/api/tests
+
+# Other apps have no source yet and are not part of this image.
+apps/web
+apps/auth
+apps/hub

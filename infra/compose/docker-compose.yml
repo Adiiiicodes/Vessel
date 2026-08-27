@@ -1,0 +1,138 @@
+# Vessel — development stack.
+#
+#   bash scripts/gen-dev-secrets.sh          # once: generate local secrets
+#   docker compose -f infra/compose/docker-compose.yml up -d --build
+#   docker compose -f infra/compose/docker-compose.yml exec api node dist/migrate.js
+#
+# Part 2 of the three-part architecture ("complete backend"): the API plus the
+# datastores it owns. Project sandboxes are NOT here — they are created at
+# runtime by the API against the Docker socket, which is why it is mounted.
+
+name: vessel
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: vessel
+      POSTGRES_PASSWORD: vessel
+      POSTGRES_DB: vessel
+    ports: ["5432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vessel -d vessel"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [backend]
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["6379:6379"]
+    volumes: ["redisdata:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [backend]
+
+  # Object storage for build artifacts. Stands in for S3 locally so no cloud
+  # account is needed to run the stack.
+  minio:
+    image: minio/minio:latest
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: vessel
+      MINIO_ROOT_PASSWORD: vessel-dev-secret
+    ports: ["9000:9000", "9001:9001"]
+    volumes: ["miniodata:/data"]
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [backend]
+
+  api:
+    build:
+      context: ../..
+      dockerfile: apps/api/Dockerfile
+    image: vessel-api:dev
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      minio: {condition: service_healthy}
+    env_file:
+      # Generated locally by scripts/gen-dev-secrets.sh — JWT keypair and the two
+      # shared secrets. Gitignored.
+      - ./env/api.env
+    environment:
+      NODE_ENV: development
+      PORT: "3000"
+      HOST: 0.0.0.0
+      LOG_PRETTY: "false"
+      # Service names, not localhost: these resolve on the compose network.
+      DATABASE_URL: postgresql://vessel:vessel@postgres:5432/vessel
+      REDIS_URL: redis://redis:6379
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: vessel
+      MINIO_SECRET_KEY: vessel-dev-secret
+      MINIO_BUCKET: vessel-artifacts
+      SUPABASE_S3_ENDPOINT: http://minio:9000
+      SUPABASE_S3_REGION: us-east-1
+      SUPABASE_S3_ACCESS_KEY_ID: vessel
+      SUPABASE_S3_SECRET_ACCESS_KEY: vessel-dev-secret
+      SUPABASE_BUCKET: vessel-artifacts
+      # The API creates project containers on the host daemon and reaches them by
+      # bridge IP on this network (ADR-0001 — no host port publishing).
+      SANDBOX_NETWORK_NAME: vessel_sandbox
+      SANDBOX_PUBLISH_HOST_PORTS: "false"
+      # 16 GB laptop with ~7 GB usable. the previous default of 5 warm
+      # containers would exhaust it — see .agent/memory.md.
+      WARM_POOL_TARGET_SIZE: "1"
+      # Off until the sandbox base image and squid egress proxy exist.
+      EGRESS_PROXY_ENFORCED: "false"
+      GVISOR_RUNTIME_NAME: ""
+      SECCOMP_PROFILE_PATH: ""
+      APPARMOR_PROFILE_NAME: ""
+      PREVIEW_PROXY_ENABLED: "true"
+      PREVIEW_PROXY_PORT: "3100"
+      CORE_SERVICES_URL: http://host.docker.internal:3000
+    ports: ["3000:3000", "3100:3100"]
+    volumes:
+      # The API's job is to create and drive project containers, so it needs the
+      # daemon. This is real privilege — access to the socket is access to the
+      # host — and is the reason vessel-api must never run untrusted code itself.
+      - /var/run/docker.sock:/var/run/docker.sock
+    # The socket is root:docker 0660 and the container runs as uid 1000, so
+    # without this the API dies at boot with `EACCES /var/run/docker.sock`.
+    # The GID differs per host (984 here, 999 on Debian, 20 on macOS), so it is
+    # written into infra/compose/.env by scripts/gen-dev-secrets.sh rather than
+    # hardcoded. Adding a supplementary group keeps the process non-root; running
+    # as root to reach the socket would give away the whole point.
+    group_add: ["${DOCKER_GID:-999}"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    networks: [backend, sandbox]
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
+
+networks:
+  backend:
+    name: vessel_backend
+  # Subnet PINNED to match infra/iptables/apply-sandbox-rules.sh, which filters
+  # 172.31.0.0/16 and addresses squid at 172.31.0.2. Docker choosing its own pool
+  # would leave every one of those rules matching nothing — silently, since the
+  # containers still start. 172.31 rather than 172.30 because the separate
+  # Microdolphin deployment owns 172.30.0.0/16.
+  sandbox:
+    name: vessel_sandbox
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.31.0.0/16
+          gateway: 172.31.0.1
