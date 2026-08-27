@@ -33,6 +33,7 @@ import (
 	"vessel/apps/hub/internal/bus"
 	"vessel/apps/hub/internal/config"
 	"vessel/apps/hub/internal/health"
+	"vessel/apps/hub/internal/heartbeat"
 	"vessel/apps/hub/internal/hub"
 	"vessel/apps/hub/internal/store/pg"
 	"vessel/apps/hub/internal/ws"
@@ -171,13 +172,36 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		"team_members_table", teamsLanded,
 		"rule", map[bool]string{true: "owner OR team member", false: "owner only"}[teamsLanded])
 
+	// Boot reconciliation. Rows for THIS instance id belong to a previous
+	// process that died without running its disconnect path; rows from any
+	// instance older than the staleness window belong to one that is never
+	// coming back. Both are deleted before a single connection is accepted, so
+	// the table describes reality from the first second.
+	mine, stale, err := store.SweepSessions(bootCtx, cfg.InstanceID, cfg.SessionStaleAfter)
+	if err != nil {
+		log.Warn("session sweep failed; workspace_sessions may hold stale rows", "err", err)
+	} else {
+		log.Info("session sweep complete",
+			"own_rows_deleted", mine, "stale_rows_deleted", stale,
+			"stale_after", cfg.SessionStaleAfter.String())
+	}
 	bootCancel()
 
 	h := hub.New(hub.Options{
 		InstanceID: cfg.InstanceID,
 		SendBuffer: cfg.SendBuffer,
 		Bus:        bus.New(rdb, log),
+		Sessions:   &pg.SessionRecorder{Store: store, Instance: cfg.InstanceID},
 		Log:        log,
+	})
+
+	beats := heartbeat.New(heartbeat.Driver{
+		BaseURL:  cfg.APIBaseURL,
+		Hub:      h,
+		Sessions: store,
+		Instance: cfg.InstanceID,
+		Interval: cfg.HeartbeatInterval,
+		Log:      log,
 	})
 
 	socket := &ws.Handler{
@@ -186,6 +210,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		Dir:            store,
 		Log:            log,
 		OriginPatterns: cfg.OriginPatterns(),
+		Heartbeat:      beats.Beat,
 	}
 	if err := socket.Validate(); err != nil {
 		return err
@@ -229,6 +254,8 @@ func run(cfg *config.Config, log *slog.Logger) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	go beats.Run(ctx)
 
 	errCh := make(chan error, 1)
 	go func() {
