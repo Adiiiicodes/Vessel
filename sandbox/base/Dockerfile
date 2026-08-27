@@ -43,14 +43,26 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends \
         ripgrep tar git tini zip unzip jq procps util-linux bubblewrap \
         curl ca-certificates \
+        iproute2 net-tools \
+        python3 python3-venv \
         chromium fonts-liberation fonts-dejavu-core; \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*; \
     command -v chromium || command -v chromium-browser
 
 # Bun — the harness runtime (the vendored Vessel agent source runs on Bun).
 ARG BUN_VERSION=1.3.14
-RUN npm install -g "bun@${BUN_VERSION}" && bun --version && command -v rg \
- && (! command -v python3 || (echo "python3 unexpectedly present" >&2; exit 1))
+# Assert the image contains the tools its OWN code calls, and fail the build if
+# not. This inverts what was here: the source asserted python3 was ABSENT while
+# the static-html and python dev-server strategies shell out to `python3`
+# (known defect #6), and port-detector.ts parses `ss -ltn` / `netstat
+# -ltn` with neither installed. Both failed at RUNTIME, inside a container, as a
+# dev server that never came up — the most expensive place to discover a missing
+# package.
+RUN npm install -g "bun@${BUN_VERSION}" \
+ && for t in python3 ss netstat rg git tini zip bun node; do \
+      command -v "$t" >/dev/null || { echo "MISSING REQUIRED TOOL: $t" >&2; exit 1; }; \
+    done \
+ && echo "sandbox image tool check: all present"
 
 # Users: one unprivileged vessel uid + a workspace uid.
 RUN groupadd -g 1100 vessel \
@@ -62,7 +74,7 @@ RUN groupadd -g 1100 vessel \
 # bun install at BUILD time (egress available; runtime sandbox is offline).
 # --ignore-scripts skips native postinstalls (node-pty/tree-sitter — used only by
 # the dropped TUI/LSP, not by `serve`).
-COPY Vessel agent /opt/vessel-agent
+COPY sandbox/agent /opt/vessel-agent
 RUN set -eux; \
     cd /opt/vessel-agent; \
     bun install --ignore-scripts; \
@@ -74,7 +86,7 @@ ENV VESSEL_AGENT_HARNESS_DIR=/opt/vessel-agent
 # ── /opt/resources/templates: baked, offline-installable starter templates ────
 # Copied + npm-installed BEFORE the skills layer below, so iterating on a skill
 # never invalidates this expensive template bake (npm install per template).
-COPY sandbox/base/resources/templates /opt/resources/templates
+COPY sandbox/templates /opt/resources/templates
 RUN set -eux; \
     export NPM_CONFIG_FUND=false NPM_CONFIG_AUDIT=false; \
     baked=0; \
@@ -99,7 +111,7 @@ RUN set -eux; \
 # ── /opt/resources/skills: world-readable skill guides (SKILL.md) ─────────────
 # A cheap layer AFTER the template bake so editing a skill rebuilds in seconds.
 # The ui-ux-design skill is injected into every session via opencode `instructions`.
-COPY sandbox/base/resources/skills /opt/resources/skills
+COPY sandbox/skills /opt/resources/skills
 RUN chown -R root:root /opt/resources/skills && chmod -R a+rX /opt/resources/skills
 
 # ── page-probe.mjs: in-container headless-render probe ────────────────────────

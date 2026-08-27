@@ -1,0 +1,36 @@
+# Build context for the SANDBOX image, which is the repo root.
+#
+# WHY THIS FILE EXISTS. Docker applies the context root's `.dockerignore` to
+# every build from that context — and the API image's ignore file excludes
+# `sandbox/` (correctly: `vessel-api` never reads it, and the vendored agent is
+# the largest directory in the repo). This image is almost entirely `sandbox/`,
+# so that exclusion made it unbuildable with an opaque
+# `"/sandbox/base/dev-server.sh": not found`.
+#
+# BuildKit looks for `<dockerfile-path>.dockerignore` before falling back to the
+# context root's, so the two images can want opposite things from one context.
+
+# Never ship secrets.
+.env
+.env.*
+!.env.example
+infra/compose/env/
+
+**/node_modules
+**/dist
+**/build
+**/.next
+**/coverage
+**/*.tsbuildinfo
+
+.git
+.github
+.agent
+docs
+migrations
+infra
+
+# The API and the other apps are a separate image entirely.
+apps
+packages
+scripts
