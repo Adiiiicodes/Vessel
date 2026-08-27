@@ -266,6 +266,10 @@ export const ClientEvents = {
   WorkspaceStop: 'workspace:stop',
   WorkspaceResume: 'workspace:resume',
   WorkspaceStatus: 'workspace:status',
+
+  // Assistant
+  AssistRequest: 'assist:request',
+  AssistCancel: 'assist:cancel',
 } as const;
 
 export type ClientEventName = (typeof ClientEvents)[keyof typeof ClientEvents];
@@ -328,6 +332,11 @@ export const ServerEvents = {
   // Workspace lifecycle
   WorkspaceStatus: 'workspace:status',
   WorkspaceError: 'workspace:error',
+
+  // Assistant
+  AssistChunk: 'assist:chunk',
+  AssistDone: 'assist:done',
+  AssistError: 'assist:error',
 
   // Generic
   Error: 'error',
@@ -557,6 +566,62 @@ export interface WorkspaceResumePayload {
 
 export interface WorkspaceStatusRequestPayload {
   workspaceId: string;
+}
+
+/**
+ * Which assistant flow a request is. These are codex's three AI socket events
+ * — `ai-suggest`, `ai-explain`, `ai-debug-error` — collapsed into one event
+ * with a discriminant, because they differ only in the prompt the server
+ * builds. Three events meant three payload shapes, three result events, and no
+ * shared way to correlate or cancel any of them.
+ */
+export type AssistKind = 'complete' | 'explain' | 'diagnose';
+
+/** How much explanation `explain` should produce. */
+export type ExplainLevel = 'brief' | 'detailed' | 'withExamples';
+
+/**
+ * Ask the assistant about the file being edited.
+ *
+ * NO `workspaceId`: the hub uses the room the connection is in, exactly as
+ * `presence:list` does. A client-supplied id would let a member of workspace A
+ * spend workspace B's model budget, and the API would authorise it whenever
+ * they were a member of both.
+ *
+ * `content` is the WHOLE file, not a window. The cursor window is cut server
+ * side, next to the prompt it feeds and the scrubber that redacts it — which
+ * is the only place those three can be kept in step.
+ *
+ * `cursor` is 1-based, Monaco's convention, and the COLUMN matters: the marker
+ * the model sees is spliced at it, so a completion triggered mid-line describes
+ * the editing position the user is actually in. Required in practice for
+ * `complete`; the other two default to 1:1.
+ */
+export interface AssistRequestPayload {
+  requestId: string;
+  kind: AssistKind;
+  file: { path: string; language: string };
+  content: string;
+  cursor: { line: number; col: number };
+  /** explain / diagnose: what the user highlighted. */
+  selection?: string;
+  /** diagnose: REQUIRED. The error being asked about. */
+  errorText?: string;
+  /** Must be one of the models the deployment configures; anything else is refused. */
+  model?: string;
+  /** explain only. */
+  level?: ExplainLevel;
+}
+
+/**
+ * Stop a request that is still streaming.
+ *
+ * A stale id is a no-op, not an error: a `done` in flight crossing a cancel is
+ * normal. Sending a NEW request of the same `kind` cancels the previous one
+ * implicitly, which is what a completion firing on keystrokes relies on.
+ */
+export interface AssistCancelPayload {
+  requestId: string;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -870,6 +935,46 @@ export interface WorkspaceErrorPayload {
   retryable?: boolean;
 }
 
+/** One delta of the assistant's answer. Many per request, in order. */
+export interface AssistChunkPayload {
+  requestId: string;
+  text: string;
+}
+
+/** The provider's own billed usage, as written to the ledger. */
+export interface AssistUsage {
+  promptTokens: number;
+  completionTokens: number;
+  costUsd: number;
+}
+
+/**
+ * The assistant finished. `model` is what actually answered, which is not
+ * always what was asked for, and `usage` is the row this call wrote to
+ * `llm_call_events` — the accounting codex's version had none of.
+ */
+export interface AssistDonePayload {
+  requestId: string;
+  usage: AssistUsage;
+  model: string;
+}
+
+/**
+ * The assistant failed, or was cancelled.
+ *
+ * EXACTLY ONE terminal frame per request — this or `assist:done`, never both
+ * and never neither — so a client can free the request's state without a
+ * timeout. `code` is the provider-level union the API already uses (`timeout`,
+ * `rate_limited`, `upstream_error`, …) plus the hub's own `cancelled`,
+ * `not_found`, `invalid_payload`, `provider_not_configured`,
+ * `model_not_allowed`, `unavailable` and `internal`.
+ */
+export interface AssistErrorPayload {
+  requestId: string;
+  code: string;
+  message: string;
+}
+
 /**
  * The catch-all failure. `event` names the client event that caused it when
  * there was one. `retryable` is the field the source never had: every failure
@@ -921,6 +1026,8 @@ export type ClientPayloads = {
   'workspace:stop': WorkspaceStopPayload;
   'workspace:resume': WorkspaceResumePayload;
   'workspace:status': WorkspaceStatusRequestPayload;
+  'assist:request': AssistRequestPayload;
+  'assist:cancel': AssistCancelPayload;
 };
 
 export type ServerPayloads = {
@@ -960,6 +1067,9 @@ export type ServerPayloads = {
   'voice:participants': VoiceParticipantsPayload;
   'workspace:status': WorkspaceStatusPayload;
   'workspace:error': WorkspaceErrorPayload;
+  'assist:chunk': AssistChunkPayload;
+  'assist:done': AssistDonePayload;
+  'assist:error': AssistErrorPayload;
   error: ErrorPayload;
 };
 

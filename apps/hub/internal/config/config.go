@@ -112,6 +112,14 @@ type Config struct {
 	ResumePollInterval time.Duration `env:"HUB_RESUME_POLL_INTERVAL" default:"1s"`
 	ResumePollBound    time.Duration `env:"HUB_RESUME_POLL_BOUND" default:"30s"`
 
+	// --- Assistant (T075) ---
+	// AssistTimeout bounds ONE whole assistant stream. Generous against the ~2 s
+	// the three flows measure, because it bounds a WEDGED provider rather than a
+	// slow one: frames arrive incrementally, so a client sees progress long
+	// before this matters, and cutting a stream that is still producing text is
+	// worse than waiting.
+	AssistTimeout time.Duration `env:"HUB_ASSIST_TIMEOUT" default:"60s"`
+
 	// --- Sessions ---
 	// Rows in workspace_sessions older than this, from ANY instance, are swept
 	// at boot: they belong to a hub that died without closing its connections.

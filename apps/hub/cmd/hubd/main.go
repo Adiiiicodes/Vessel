@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"vessel/apps/hub/internal/assist"
 	"vessel/apps/hub/internal/auth"
 	"vessel/apps/hub/internal/bus"
 	"vessel/apps/hub/internal/collab"
@@ -119,6 +120,7 @@ required variable is missing — reporting all of them at once.
                              somebody opens it, and stream the transitions
     HUB_RESUME_POLL_INTERVAL default 1s
     HUB_RESUME_POLL_BOUND    default 30s — how long a resume is watched for
+    HUB_ASSIST_TIMEOUT       default 60s — one whole assistant stream
     HUB_HEARTBEAT_INTERVAL   default 30s
     HUB_SESSION_STALE_AFTER  default 10m
     JWT_ISSUER               default vessel
@@ -338,9 +340,11 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		Log:        log,
 	})
 
-	// THE INTERNAL API SEAM (T073). The client authenticates as a SERVICE with
-	// INTERNAL_SHARED_SECRET and names the connected user it is acting for; it
-	// never touches a container directly.
+	// THE INTERNAL API SEAM (T073/T075). Both clients authenticate as a SERVICE
+	// with INTERNAL_SHARED_SECRET and name the connected user they are acting
+	// for; neither of them touches a container or a model provider directly.
+	// One base URL, because the lifecycle routes and the assistant routes are two
+	// prefixes on one API.
 	lifecycle := engine.New(engine.Options{
 		BaseURL:     cfg.APIInternalURL,
 		Secret:      cfg.InternalSecret,
@@ -348,20 +352,27 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		WakeTimeout: cfg.EngineWakeTimeout,
 		Log:         log,
 	})
+	assistant := assist.New(assist.Options{
+		BaseURL: cfg.APIInternalURL,
+		Secret:  cfg.InternalSecret,
+		Timeout: cfg.AssistTimeout,
+		Log:     log,
+	})
 	if lifecycle.Configured() {
 		log.Info("internal API seam ready",
 			"url", cfg.APIInternalURL,
 			"auth_header", engine.HeaderInternalToken, "actor_header", engine.HeaderActingUser,
 			"status_timeout", cfg.EngineTimeout.String(),
 			"wake_timeout", cfg.EngineWakeTimeout.String(),
-			"resume_on_join", cfg.ResumeOnJoin)
+			"resume_on_join", cfg.ResumeOnJoin,
+			"assist_timeout", cfg.AssistTimeout.String())
 	} else {
 		// ONCE, AT WARN, AND SAYING WHAT IT COSTS — the same shape as the terminal
-		// fallback warning. Two features are off and the API's reaper will stop
+		// fallback warning. Three features are off and the API's reaper will stop
 		// containers that people are typing in, which is not a thing to discover
 		// from an ABSENCE of log lines.
-		log.Warn("NO INTERNAL_SHARED_SECRET: workspace heartbeats and lifecycle "+
-			"commands (workspace:stop/resume/status) are DISABLED. "+
+		log.Warn("NO INTERNAL_SHARED_SECRET: workspace heartbeats, lifecycle commands "+
+			"(workspace:stop/resume/status) and the assistant are ALL DISABLED. "+
 			"The API's reaper will stop containers that are being worked in.",
 			"expected_from", "infra/compose/env/api.env", "url", cfg.APIInternalURL)
 	}
@@ -400,6 +411,9 @@ func run(cfg *config.Config, log *slog.Logger) error {
 	if lifecycle.Configured() {
 		socket.Engine = lifecycle
 	}
+	if assistant.Configured() {
+		socket.Assist = assistant
+	}
 	if err := socket.Validate(); err != nil {
 		return err
 	}
@@ -415,6 +429,10 @@ func run(cfg *config.Config, log *slog.Logger) error {
 			// a shell in somebody's container — so the count belongs in the
 			// liveness answer rather than only in the logs.
 			"terminals": terminals.Count(),
+			// Assistant streams are the other thing this process holds outside
+			// itself: an open HTTP response against the API, against a provider,
+			// costing money for as long as it runs.
+			"assists": assistant.Count(),
 		})
 	})
 	// Deliberately distinct from /health/live. Liveness answers "is the process
@@ -473,6 +491,10 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		// else's container, and a hub that exits without killing them leaves a
 		// shell per open terminal running in every workspace it was serving.
 		terminals.Shutdown()
+		// Then the assistant streams, for the same reason and one more: each one
+		// is a metered generation, and a hub that exits without aborting them
+		// bills for output that has nowhere to be delivered.
+		assistant.Shutdown()
 		// Then the notepads, while Postgres is still reachable. Anything typed
 		// inside the debounce window is in memory and nowhere else; dropping it
 		// on a rolling restart is exactly the failure the debounce must not

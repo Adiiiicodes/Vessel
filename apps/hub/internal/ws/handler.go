@@ -158,6 +158,10 @@ type Handler struct {
 	// in the same second is the normal case, not the edge one.
 	resumes resumeTracker
 
+	// Assist streams the assistant features (T075). See assist.go. Nil answers
+	// the two assist events with `not_implemented`.
+	Assist AssistService
+
 	ReadLimit int64
 }
 
@@ -274,6 +278,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// last output and their `terminal:exit` still reach the room.
 		if h.Terminals != nil {
 			h.Terminals.CloseConnection(client.ID)
+		}
+		// Then the assistant streams. Aborting them aborts the upstream HTTP
+		// request, which is what makes the API stop generating — and being
+		// billed for — output for a browser that has gone.
+		if h.Assist != nil {
+			h.Assist.CloseConnection(client.ID)
 		}
 		h.Hub.Unregister(cleanupCtx, client, hub.ReasonDisconnected)
 		// The notepad LAST and only if the room is now empty: it belongs to the
@@ -422,6 +432,8 @@ func (h *Handler) route(ctx context.Context, c *hub.Client, env contract.Envelop
 	case contract.ClientWorkspaceStop, contract.ClientWorkspaceResume,
 		contract.ClientWorkspaceStatus:
 		h.handleLifecycle(ctx, c, env, log)
+	case contract.ClientAssistRequest, contract.ClientAssistCancel:
+		h.handleAssist(ctx, c, env, log)
 	default:
 		// Every remaining client event needs something this milestone does not
 		// have: a filesystem, a pty, a container. Answering `not_implemented`
@@ -524,6 +536,12 @@ func (h *Handler) handleLeave(ctx context.Context, c *hub.Client, env contract.E
 	h.Collab.Disconnect(ctx, actorOf(c))
 	if h.Terminals != nil {
 		h.Terminals.CloseConnection(c.ID)
+	}
+	// An assist request names the WORKSPACE it is about and the API
+	// membership-checks it, so a socket that has left the room has no business
+	// still generating against it.
+	if h.Assist != nil {
+		h.Assist.CloseConnection(c.ID)
 	}
 	h.Hub.Leave(ctx, c, hub.ReasonLeft)
 	h.releaseNotepad(ctx, workspaceID, true)

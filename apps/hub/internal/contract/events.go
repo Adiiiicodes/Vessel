@@ -77,6 +77,14 @@ const (
 	ClientWorkspaceStop   = "workspace:stop"
 	ClientWorkspaceResume = "workspace:resume"
 	ClientWorkspaceStatus = "workspace:status"
+
+	// The assistant (T075). NOT codex's `ai-suggest`/`ai-explain`/
+	// `ai-debug-error`, which socket-contract.md dropped: one event per feature
+	// with a differently-shaped payload each, no request id, and no way to
+	// cancel. One request event carrying a `kind` and a `requestId` replaces all
+	// three, and the reply is a STREAM rather than a single result frame.
+	ClientAssistRequest = "assist:request"
+	ClientAssistCancel  = "assist:cancel"
 )
 
 // Server → client event names. Mirrors ServerEvents.
@@ -125,6 +133,10 @@ const (
 
 	ServerWorkspaceStatus = "workspace:status"
 	ServerWorkspaceError  = "workspace:error"
+
+	ServerAssistChunk = "assist:chunk"
+	ServerAssistDone  = "assist:done"
+	ServerAssistError = "assist:error"
 
 	ServerError = "error"
 )
@@ -199,6 +211,8 @@ var ClientEvents = []string{
 	ClientWorkspaceStop,
 	ClientWorkspaceResume,
 	ClientWorkspaceStatus,
+	ClientAssistRequest,
+	ClientAssistCancel,
 }
 
 // ServerEvents enumerates every server → client event name.
@@ -239,6 +253,9 @@ var ServerEvents = []string{
 	ServerVoiceParticipants,
 	ServerWorkspaceStatus,
 	ServerWorkspaceError,
+	ServerAssistChunk,
+	ServerAssistDone,
+	ServerAssistError,
 	ServerError,
 }
 
