@@ -20,7 +20,6 @@ function minimalEnv(): Record<string, string> {
     NODE_ENV: 'test',
     DATABASE_URL: 'postgresql://localhost:5432/test',
     REDIS_URL: 'redis://localhost:6379',
-    JWT_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----',
     JWT_PUBLIC_KEY: '-----BEGIN PUBLIC KEY-----\nfake\n-----END PUBLIC KEY-----',
     INTERNAL_SHARED_SECRET: 'super-secret-internal-key',
     SUPABASE_S3_ENDPOINT: 'https://storage.supabase.co',
@@ -99,11 +98,17 @@ describe('parseEnv — missing required vars throws', () => {
     expect(() => parseEnv()).toThrow('Environment validation failed');
   });
 
-  it('throws when JWT_PRIVATE_KEY is absent', () => {
+  // The inverse of what this used to assert, and deliberately so. T059 removed
+  // JWT_PRIVATE_KEY from this service's environment: it stopped signing tokens
+  // when apps/auth took over /auth/*, and a process that only verifies must not
+  // be handed a signing key — one it cannot read is one it cannot leak. A
+  // future change that reinstates the key as required would fail here, which is
+  // the point.
+  it('does NOT require JWT_PRIVATE_KEY — this service verifies, it does not sign', () => {
     const env = minimalEnv();
     delete env.JWT_PRIVATE_KEY;
     Object.assign(process.env, env);
-    expect(() => parseEnv()).toThrow('Environment validation failed');
+    expect(() => parseEnv()).not.toThrow();
   });
 
   it('throws when JWT_PUBLIC_KEY is absent', () => {

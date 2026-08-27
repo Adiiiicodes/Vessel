@@ -37,7 +37,7 @@ function makeConfig(overrides: Partial<AppConfig['github']> = {}): AppConfig {
     server: { port: 3000, host: '0.0.0.0', env: 'test', corsOrigins: 'http://localhost:5173', proxyHops: 1 },
     database: { url: 'postgres://localhost/test' },
     redis: { url: 'redis://localhost' },
-    jwt: { privateKey: '', publicKey: '', accessExpiryMs: 0, refreshExpiryMs: 0, issuer: 'test' },
+    jwt: { publicKey: '', accessExpiryMs: 0, issuer: 'test' },
     rateLimit: { max: 100, windowMs: 60000 },
     logging: { level: 'silent' },
     minio: { endpoint: '', accessKey: '', secretKey: '', bucket: '' },
@@ -103,9 +103,6 @@ function makeConfig(overrides: Partial<AppConfig['github']> = {}): AppConfig {
       callbackUrl: 'https://api.test.local/github/callback',
       frontendUrl: 'https://app.test.local',
       ...overrides,
-    },
-    google: {
-      clientId: '',
     },
     openrouter: {
       apiKey: '',

@@ -45,6 +45,21 @@ export const PreferencesSchema = Type.Object({
 });
 export type PreferencesDto = Static<typeof PreferencesSchema>;
 
+/**
+ * `{ message: string }` — the body of every route here that has nothing to
+ * return but a confirmation.
+ *
+ * It lived in `services/auth/types/auth.dto.ts` until T059 deleted that
+ * service, and the user routes imported it across the service boundary. It is
+ * two lines and it is used HERE, so it is declared here rather than reaching
+ * into another service's DTOs for it. (`apps/auth` mints the identical shape
+ * for the routes it took over — see `httpapi.messageResponse`.)
+ */
+export const MessageResponseSchema = Type.Object({
+  message: Type.String(),
+});
+export type MessageResponse = Static<typeof MessageResponseSchema>;
+
 export const UserProfileSchema = Type.Object({
   id: Type.String({ format: 'uuid' }),
   email: Type.String(),

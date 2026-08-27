@@ -22,17 +22,13 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
  * is exact and not spoofable via the raw URL.
  */
 const PUBLIC_ROUTES: ReadonlySet<string> = new Set([
-  // Auth — unauthenticated by definition (login/register/recover).
-  '/auth/register',
-  '/auth/login',
-  '/auth/refresh',
-  '/auth/google',
-  '/auth/github',
-  '/auth/apple',
-  '/auth/forgot-password',
-  '/auth/reset-password',
-  '/auth/verify-email',   // BE-3
-  '/auth/resend-otp',     // BE-3
+  // NO /auth/* ENTRIES, and their absence is deliberate rather than an
+  // oversight. This service stopped implementing those routes in T059 — the
+  // edge sends /auth/* to the Go auth service — and an allow-list entry for a
+  // route that does not exist is worse than useless: it is a standing
+  // permission that silently applies to whatever is registered at that URL
+  // next. The guard matches `request.routeOptions.url`, so an unmatched path
+  // is a 404 and never reaches this list anyway.
 
   // Billing — public catalogue + gateway resolution (no user context).
   '/billing/plans',

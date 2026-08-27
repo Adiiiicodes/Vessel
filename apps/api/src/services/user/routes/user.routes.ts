@@ -9,11 +9,11 @@ import {
   UpdatePreferencesBodySchema,
   PreferencesSchema,
   UserProfileSchema,
+  MessageResponseSchema,
   type UpdateProfileBody,
   type ChangePasswordBody,
   type UpdatePreferencesBody,
 } from '../types/user.dto.js';
-import { MessageResponseSchema } from '../../auth/types/auth.dto.js';
 import { ErrorResponseSchema } from '@vessel/shared';
 
 export async function userRoutes(fastify: FastifyInstance): Promise<void> {

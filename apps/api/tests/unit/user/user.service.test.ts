@@ -20,7 +20,7 @@ vi.mock('../../../src/services/user/user.repository.js', () => ({
   })),
 }));
 
-vi.mock('../../../src/services/auth/utils/password.util.js', () => ({
+vi.mock('../../../src/utils/password.util.js', () => ({
   hashPassword:   vi.fn().mockResolvedValue('$2b$12$new-hashed-password'),
   verifyPassword: vi.fn(),
 }));
@@ -35,7 +35,7 @@ vi.mock('../../../src/config/index.js', () => ({
 
 import { UserService } from '../../../src/services/user/user.service.js';
 import { UserRepository } from '../../../src/services/user/user.repository.js';
-import { hashPassword, verifyPassword } from '../../../src/services/auth/utils/password.util.js';
+import { hashPassword, verifyPassword } from '../../../src/utils/password.util.js';
 import { createUserId } from '@vessel/shared';
 
 // ── Fixtures ───────────────────────────────────────────────────────────────────

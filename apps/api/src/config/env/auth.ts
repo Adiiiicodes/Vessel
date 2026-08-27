@@ -1,29 +1,40 @@
-// auth/ — User authentication (JWT signing, OAuth providers, transactional email) and service-to-service authentication.
+// auth/ — Token VERIFICATION and service-to-service authentication.
 //
 // One slice of the environment schema. Composed into the whole in
 // ./index.ts; nothing imports a slice directly.
+//
+// T059 removed eight keys from this slice, and the list is the point: this
+// service stopped SIGNING. JWT_PRIVATE_KEY, JWT_REFRESH_EXPIRY, GOOGLE_CLIENT_ID,
+// the four APPLE_* and the two RESEND_* were read only by `services/auth`,
+// which the Go auth service replaced. They are still real variables — apps/auth
+// reads JWT_PRIVATE_KEY and the OAuth ones, `scripts/gen-dev-secrets.sh` still
+// generates the keypair into infra/compose/env/api.env, and both containers
+// still load that one file — but they are no longer part of THIS process's
+// environment, so they are not in THIS schema. `.env.example` is generated from
+// these slices and therefore no longer lists them; `authd --help` and
+// docs/specs/auth.md document what the auth service needs.
+//
+// Dropping JWT_PRIVATE_KEY is the one that is a decision rather than tidying:
+// a process that only verifies has no use for a signing key, and a key it
+// cannot read is a key it cannot leak.
 
 import { Type } from '@sinclair/typebox';
 
 export const authEnvSchema = {
-  // JWT
-  JWT_PRIVATE_KEY: Type.String({ description: 'RS256 private key (PEM)' }),
+  // JWT — VERIFICATION ONLY. The public key must be the pair of the private key
+  // apps/auth signs with (one api.env, so there is nothing to drift), and the
+  // issuer must match what apps/auth is configured with: `microdolphin` here,
+  // NOT the Go service's compiled-in default of `vessel`.
   JWT_PUBLIC_KEY: Type.String({ description: 'RS256 public key (PEM)' }),
+  // NO LONGER THE TOKEN LIFETIME. apps/auth mints one-hour access tokens
+  // (JWT_ACCESS_EXPIRY is pinned to 1h on the auth container); this value is
+  // what the API uses as the TTL on the revocation records it writes —
+  // `revoked:{jti}` on account deletion and `revoked:user:{id}` on a password
+  // change. 7d is therefore 168x longer than it needs to be, which errs in the
+  // safe direction (a revocation outliving the token it revokes) and should be
+  // brought down to the real access TTL when one number can serve both.
   JWT_ACCESS_EXPIRY: Type.String({ default: '7d' }),
-  JWT_REFRESH_EXPIRY: Type.String({ default: '180d' }),
   JWT_ISSUER: Type.String({ default: 'microdolphin' }),
-  // Google OAuth
-  GOOGLE_CLIENT_ID: Type.String({ default: '' }),
-  // Sign in with Apple (BE-5) — ALL optional so the server boots without them.
-  // When APPLE_CLIENT_ID is unset, POST /auth/apple returns 503 (not configured).
-  // Verifying an Apple id_token only needs the audience (Service ID); the
-  // Team ID / Key ID / private key are needed for the authorization-code
-  // exchange variant, scaffolded for future use.
-  APPLE_CLIENT_ID: Type.String({ default: '', description: 'Apple Service ID (OAuth client_id / id_token audience)' }),
-  APPLE_TEAM_ID: Type.String({ default: '' }),
-  APPLE_KEY_ID: Type.String({ default: '' }),
-  // Base64-encoded contents of the .p8 private key. Empty = code-exchange disabled.
-  APPLE_PRIVATE_KEY: Type.String({ default: '' }),
   // THE internal shared secret. One value authenticates every hop that does not
   // carry a user JWT: sandbox -> API callbacks, the preview-registration
   // callback, and the API -> in-container agent direction. Optional at boot so
@@ -38,9 +49,4 @@ export const authEnvSchema = {
   INTERNAL_MTLS_CA_PATH: Type.String({ default: '/etc/microdolphin/ca.crt' }),
   INTERNAL_MTLS_CLIENT_CERT_PATH: Type.String({ default: '/etc/microdolphin/core-services.crt' }),
   INTERNAL_MTLS_CLIENT_KEY_PATH: Type.String({ default: '/etc/microdolphin/core-services.key' }),
-  // Transactional email — Resend (BE-2 password reset)
-  // Leave RESEND_API_KEY empty in dev — the mailer falls back to log-only mode.
-  RESEND_API_KEY: Type.String({ default: '' }),
-  // "From" address shown to recipients. Must be from a domain verified in Resend.
-  RESEND_FROM_EMAIL: Type.String({ default: 'noreply@vessel.local' }),
 };

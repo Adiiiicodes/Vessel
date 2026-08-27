@@ -26,7 +26,9 @@ import websocketPlugin from '@fastify/websocket';
 import cookiePlugin from '@fastify/cookie';
 
 // Routes
-import { registerAuthRoutes } from './services/auth/routes/index.js';
+// NOTE: there is no registerAuthRoutes. /auth/* belongs to the Go auth service
+// (apps/auth) since M2 and the edge routes it there; this process only VERIFIES
+// the tokens it mints (plugins/auth.ts).
 import { registerUserRoutes } from './services/user/routes/index.js';
 import { registerGenerationRoutes } from './services/generation/routes/index.js';
 import { registerSandboxRoutes } from './services/sandbox/routes/index.js';
@@ -250,7 +252,6 @@ export async function buildApp(): Promise<FastifyInstance> {
   // surface — verified via grep that nothing imports them outside their own
   // directory). src/services/{neon,ingestion} are libraries (no routes/ dir),
   // not route modules, so they're not expected to appear in this list either.
-  await app.register(registerAuthRoutes);
   await app.register(registerUserRoutes);
   await app.register(registerGenerationRoutes);
   // DEV-ONLY (T045). Unauthenticated, and it creates real containers — the

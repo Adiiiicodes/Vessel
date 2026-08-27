@@ -19,7 +19,6 @@ import { SCROLL_VIDEO_CLIP_CREDITS_DEFAULT } from '../services/billing/utils/cre
 const REQUIRED_ENV: Record<string, string> = {
   DATABASE_URL: 'postgres://user:pass@localhost:5432/db',
   REDIS_URL: 'redis://localhost:6379',
-  JWT_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----',
   JWT_PUBLIC_KEY: '-----BEGIN PUBLIC KEY-----\nx\n-----END PUBLIC KEY-----',
   INTERNAL_SHARED_SECRET: 'test-secret',
   SUPABASE_S3_ENDPOINT: 'https://s3.test',

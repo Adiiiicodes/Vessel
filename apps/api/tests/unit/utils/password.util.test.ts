@@ -1,12 +1,12 @@
 // Unit tests for password utilities
 // hashPassword/verifyPassword are security primitives — any regression is a critical vulnerability.
+//
+// Moved from tests/unit/auth/ in T059 with the file they cover. The
+// generateSecureToken block went with the refresh- and reset-token minting that
+// used it, which is now the Go service's.
 
 import { describe, it, expect } from 'vitest';
-import {
-  hashPassword,
-  verifyPassword,
-  generateSecureToken,
-} from '../../../src/services/auth/utils/password.util.js';
+import { hashPassword, verifyPassword } from '../../../src/utils/password.util.js';
 
 // ── hashPassword ───────────────────────────────────────────────────────────────
 
@@ -16,6 +16,10 @@ describe('hashPassword', () => {
     expect(hash).toMatch(/^\$2b\$12\$/);
   });
 
+  // The cost is pinned because apps/auth writes the SAME users.password_hash
+  // column at cost 12. bcrypt encodes its cost in the hash, so old hashes keep
+  // verifying — but two writers disagreeing about the cost of NEW hashes is a
+  // divergence nothing would report.
   it('produces a hash of expected length (~60 chars)', async () => {
     const hash = await hashPassword('password');
     expect(hash.length).toBeGreaterThanOrEqual(59);
@@ -39,6 +43,16 @@ describe('hashPassword', () => {
     const hash = await hashPassword('a'.repeat(128));
     expect(typeof hash).toBe('string');
     expect(hash.length).toBeGreaterThan(20);
+  });
+
+  // The interop fact the Go service had to be written around: bcrypt reads at
+  // most 72 bytes and node.bcrypt.js truncates there SILENTLY, so two passwords
+  // sharing a 72-byte prefix are one password. apps/auth truncates explicitly to
+  // reproduce this; if node ever stopped truncating, this test fails and the two
+  // services would have started disagreeing about who can log in.
+  it('ignores everything past 72 bytes, which is what apps/auth mirrors', async () => {
+    const hash = await hashPassword('a'.repeat(72));
+    expect(await verifyPassword('a'.repeat(72) + 'DIFFERENT-TAIL', hash)).toBe(true);
   });
 }, 30_000); // bcrypt is slow by design — allow 30s per suite
 
@@ -72,37 +86,3 @@ describe('verifyPassword', () => {
     expect(await verifyPassword('Password', hash)).toBe(true);
   });
 }, 30_000);
-
-// ── generateSecureToken ────────────────────────────────────────────────────────
-
-describe('generateSecureToken', () => {
-  it('returns a non-empty string', () => {
-    expect(generateSecureToken().length).toBeGreaterThan(0);
-  });
-
-  it('uses base64url encoding — no +, /, or = characters', () => {
-    for (let i = 0; i < 20; i++) {
-      expect(generateSecureToken(32)).not.toMatch(/[+/=]/);
-    }
-  });
-
-  it('generates unique tokens on every call', () => {
-    const tokens = new Set(Array.from({ length: 20 }, () => generateSecureToken()));
-    expect(tokens.size).toBe(20);
-  });
-
-  it('respects the byte parameter — more bytes = longer token', () => {
-    const short = generateSecureToken(8);
-    const medium = generateSecureToken(32);
-    const long = generateSecureToken(64);
-    expect(long.length).toBeGreaterThan(medium.length);
-    expect(medium.length).toBeGreaterThan(short.length);
-  });
-
-  it('default (32 bytes) produces a token of expected length', () => {
-    // 32 bytes in base64url ≈ 43 characters
-    const token = generateSecureToken(32);
-    expect(token.length).toBeGreaterThanOrEqual(40);
-    expect(token.length).toBeLessThanOrEqual(46);
-  });
-});

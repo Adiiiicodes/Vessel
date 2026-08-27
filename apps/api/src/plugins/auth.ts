@@ -1,14 +1,20 @@
 // JWT auth plugin — exposed via fp() (practice #64)
 // Decorates request.userId — verifies Bearer token in onRequest hook (practice #25)
+//
+// THIS SERVICE VERIFIES TOKENS IT DOES NOT ISSUE. Since M2 they are minted by
+// the Go auth service (apps/auth), which the edge routes every /auth/* request
+// to; this process holds the matching RS256 PUBLIC key and reads the same two
+// Redis revocation keys the Go service writes. That is the whole of the seam —
+// there is no call between the two services on the request path.
 
 import fp from 'fastify-plugin';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { UnauthorizedError, createUserId } from '@vessel/shared';
-import { verifyAccessToken } from '../services/auth/utils/jwt.util.js';
+import { verifyAccessToken } from '../utils/access-token.util.js';
 import {
   isTokenIssuedBeforeEpoch,
   userEpochKey,
-} from '../services/auth/utils/token-epoch.util.js';
+} from '../utils/token-epoch.util.js';
 
 async function authPlugin(fastify: FastifyInstance): Promise<void> {
   /**

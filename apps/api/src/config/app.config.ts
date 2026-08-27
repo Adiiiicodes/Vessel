@@ -140,11 +140,15 @@ export interface AppConfig {
   redis: {
     url: string;
   };
+  /**
+   * Token verification. No private key and no refresh lifetime: this service
+   * has not signed a token since T059 — apps/auth does — and `accessExpiryMs`
+   * survives as the TTL for the revocation records the API writes, not as a
+   * statement about how long a token lives.
+   */
   jwt: {
-    privateKey: string;
     publicKey: string;
     accessExpiryMs: number;
-    refreshExpiryMs: number;
     issuer: string;
   };
   /**
@@ -357,24 +361,11 @@ export interface AppConfig {
     /** Frontend base URL for post-OAuth redirects (shared with github). */
     frontendUrl: string;
   };
-  email: {
-    /** Resend API key. Empty string = log-only fallback (dev/test). */
-    resendApiKey: string;
-    /** Verified sender address shown to recipients. */
-    fromEmail: string;
-  };
-  google: {
-    clientId: string;
-  };
-  /** Sign in with Apple (BE-5). Empty clientId = integration not configured (503). */
-  apple: {
-    /** Apple Service ID — the OAuth client_id and the id_token audience. */
-    clientId: string;
-    teamId: string;
-    keyId: string;
-    /** Decoded .p8 private key (PEM). Empty = code-exchange path disabled. */
-    privateKey: string;
-  };
+  // `email`, `google` and `apple` were removed in T059 with the service that
+  // read them. Transactional mail is apps/auth's (internal/mailer, the same
+  // Resend account and the same subject lines), Google sign-in is
+  // apps/auth/internal/oauth, and Apple sign-in was never implemented in
+  // either — it was a 503 scaffold here and was not in the rewrite's scope.
   /**
    * Which gateway serves chat-completions traffic. `openrouter` unless
    * DEEPINFRA_ENABLED=true. Read by the boot log and the container launcher; the
@@ -588,11 +579,12 @@ export const config = {
     url: env.REDIS_URL,
   },
   jwt: {
-    // Convert escaped \n in env to actual newlines for PEM format
-    privateKey: env.JWT_PRIVATE_KEY.replace(/\\n/g, '\n'),
+    // Convert escaped \n in env to actual newlines for PEM format. apps/auth
+    // does the same un-escaping for the same reason: both read the one-line
+    // values in infra/compose/env/api.env, because a compose env_file has no
+    // multi-line value syntax.
     publicKey: env.JWT_PUBLIC_KEY.replace(/\\n/g, '\n'),
     accessExpiryMs: parseTimeToMs(env.JWT_ACCESS_EXPIRY),
-    refreshExpiryMs: parseTimeToMs(env.JWT_REFRESH_EXPIRY),
     issuer: env.JWT_ISSUER,
   },
   internal: {
@@ -753,22 +745,6 @@ export const config = {
     // override so local testing can return to the local frontend without
     // repointing APP_FRONTEND_URL (which github/vercel also use).
     frontendUrl: env.FIGMA_FRONTEND_URL || env.APP_FRONTEND_URL,
-  },
-  email: {
-    resendApiKey: env.RESEND_API_KEY,
-    fromEmail: env.RESEND_FROM_EMAIL,
-  },
-  google: {
-    clientId: env.GOOGLE_CLIENT_ID,
-  },
-  apple: {
-    clientId: env.APPLE_CLIENT_ID,
-    teamId: env.APPLE_TEAM_ID,
-    keyId: env.APPLE_KEY_ID,
-    // .p8 is base64-encoded in env (same convention as GITHUB_PRIVATE_KEY).
-    privateKey: env.APPLE_PRIVATE_KEY
-      ? Buffer.from(env.APPLE_PRIVATE_KEY, 'base64').toString('utf-8')
-      : '',
   },
   llmRoute: LLM_ROUTE,
   openrouter: {

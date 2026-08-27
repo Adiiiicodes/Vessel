@@ -4,8 +4,8 @@ import type { Pool } from 'pg';
 import type { Redis } from 'ioredis';
 import { ConflictError, BadRequestError, NotFoundError, type UserId } from '@vessel/shared';
 import { UserRepository } from './user.repository.js';
-import { verifyPassword, hashPassword } from '../auth/utils/password.util.js';
-import { revokeUserTokensIssuedBefore } from '../auth/utils/token-epoch.util.js';
+import { verifyPassword, hashPassword } from '../../utils/password.util.js';
+import { revokeUserTokensIssuedBefore } from '../../utils/token-epoch.util.js';
 import { config } from '../../config/index.js';
 import type { UpdateProfileBody, ChangePasswordBody, UpdatePreferencesBody, PreferencesDto, UserProfileDto } from './types/user.dto.js';
 
