@@ -112,9 +112,9 @@ type Handler struct {
 	// than failing the join.
 	Locks LockManager
 
-	// Files reads the workspace container's filesystem (T069). See fs.go. Nil
-	// answers the file events with `not_implemented`.
-	Files FileReader
+	// Files reads and writes the workspace container's filesystem (T069/T070).
+	// See fs.go. Nil answers the six file events with `not_implemented`.
+	Files FileService
 
 	ReadLimit int64
 }
@@ -353,6 +353,9 @@ func (h *Handler) route(ctx context.Context, c *hub.Client, env contract.Envelop
 		h.handleLockEvent(ctx, c, env, log)
 	case contract.ClientFileTree, contract.ClientFileRead:
 		h.handleFileEvent(ctx, c, env, log)
+	case contract.ClientFileWrite, contract.ClientFileCreate,
+		contract.ClientFileRename, contract.ClientFileDelete:
+		h.handleFileWrite(ctx, c, env, log)
 	default:
 		// Every remaining client event needs something this milestone does not
 		// have: a filesystem, a pty, a container. Answering `not_implemented`
