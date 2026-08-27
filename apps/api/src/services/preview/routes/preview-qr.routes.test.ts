@@ -37,8 +37,8 @@ describe('resolvePreviewSource', () => {
   it('prefers the legacy DAX exp:// deep link when a target is registered', async () => {
     const target: PreviewTarget = {
       projectId: 'proj-1',
-      upstreamHost: '127.0.0.1',
-      metroPort: 8081,
+      containerIp: '172.31.0.7',
+      ports: [{ name: 'mobile', port: 8081, visibility: 'public' }],
       expUrl: 'exp://192.168.1.5:8081',
       webUrl: 'https://proj-1.testing.preview.microdolphin.com/',
       strategy: 'expo-proxy',

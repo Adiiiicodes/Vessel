@@ -21,7 +21,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { toString as renderQrCodeSvg } from 'qrcode';
 import { verifyPreviewToken, previewCookieName } from '../../../utils/preview-token.util.js';
 import { isSafeUpstreamHost } from '../preview-proxy.util.js';
-import type { PreviewNotifyBody, PreviewTarget } from '../preview.types.js';
+import { PORT_WEB, PORT_MOBILE, type PreviewNotifyBody, type PreviewTarget } from '../preview.types.js';
 import { publishPreviewReadiness } from '../../sandbox/preview-readiness.js';
 
 /**
@@ -156,9 +156,16 @@ export async function previewRoutes(fastify: FastifyInstance): Promise<void> {
 
       const target: PreviewTarget = {
         projectId,
-        upstreamHost,
-        metroPort,
-        ...(webPort !== undefined ? { webPort } : {}),
+        containerIp: upstreamHost,
+        // Metro is the native lane; the optional web port is the browser lane.
+        // Named now rather than positional, so a project serving a third thing
+        // has somewhere to put it.
+        ports: [
+          { name: PORT_MOBILE, port: metroPort, visibility: 'public' },
+          ...(webPort !== undefined
+            ? [{ name: PORT_WEB, port: webPort, visibility: 'public' as const }]
+            : []),
+        ],
         ...(body.public_base_url ? { publicBaseUrl: body.public_base_url } : {}),
         ...(body.exp_url ? { expUrl: body.exp_url } : {}),
         ...(body.web_url ? { webUrl: body.web_url } : {}),

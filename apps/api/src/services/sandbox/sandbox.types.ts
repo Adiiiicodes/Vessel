@@ -18,6 +18,17 @@ export interface ContainerState {
   status: ContainerStatus;
   containerId?: string;
   imageId?: string;
+  /**
+   * The container's address on the sandbox network, e.g. `172.31.0.7` — how the
+   * API and the preview proxy actually reach it (ADR-0001). Under the Docker
+   * Desktop escape hatch this is `127.0.0.1`, because there loopback genuinely
+   * is the reachable address.
+   *
+   * Stored rather than inspected per request: the proxy is on the hot path and
+   * a `docker inspect` per preview request would be absurd. Rewritten on every
+   * (re)start, since a bridge IP does not survive one.
+   */
+  containerIp?: string;
   // Host port mapped to container:3000 (frontend dev server). Named `port`
   // for legacy reasons; treat as the frontend / preview port.
   port?: number;

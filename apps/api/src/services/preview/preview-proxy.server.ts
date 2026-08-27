@@ -19,7 +19,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { Redis } from 'ioredis';
 import type { AppConfig } from '../../config/index.js';
 import type { PreviewRegistry } from './preview.registry.js';
-import type { PreviewTarget } from './preview.types.js';
+import { singlePort, PORT_WEB, PORT_API, PORT_MOBILE, type PreviewTarget } from './preview.types.js';
 import { verifyPreviewToken, previewCookieName } from '../../utils/preview-token.util.js';
 import {
   extractProjectIdFromHost,
@@ -38,6 +38,13 @@ import {
 export interface WebPreviewLookup {
   getState(projectId: string): Promise<{
     status: string;
+    /**
+     * The container's address on the sandbox network. Absent on a state written
+     * before ADR-0001, and absent under the Docker Desktop escape hatch where
+     * loopback IS the reachable address — hence the `?? '127.0.0.1'` at each
+     * use rather than a hard failure.
+     */
+    containerIp?: string | null;
     port?: number | null;
     backendPort?: number | null;
     /**
@@ -175,9 +182,8 @@ export class PreviewProxyServer {
       if (state && state.status === 'running' && state.backendPort) {
         const target: PreviewTarget = {
           projectId,
-          upstreamHost: '127.0.0.1',
-          metroPort: state.backendPort,
-          webPort: state.backendPort,
+          containerIp: state.containerIp ?? '127.0.0.1',
+          ports: singlePort(PORT_API, state.backendPort),
           strategy: 'web',
           status: 'ready',
           updatedAt: Date.now(),
@@ -209,9 +215,8 @@ export class PreviewProxyServer {
       if (state && state.status === 'running' && state.mobilePort) {
         const target: PreviewTarget = {
           projectId,
-          upstreamHost: '127.0.0.1',
-          metroPort: state.mobilePort,
-          webPort: state.mobilePort,
+          containerIp: state.containerIp ?? '127.0.0.1',
+          ports: singlePort(PORT_MOBILE, state.mobilePort),
           strategy: 'web',
           status: 'ready',
           updatedAt: Date.now(),
@@ -228,9 +233,9 @@ export class PreviewProxyServer {
     // 1. A registered target wins (Lane A web / Lane B Metro).
     const registered = await this.registry.get(projectId);
     if (registered) {
-      if (!isSafeUpstreamHost(registered.upstreamHost)) {
+      if (!isSafeUpstreamHost(registered.containerIp)) {
         this.log.error(
-          { projectId, upstreamHost: registered.upstreamHost },
+          { projectId, upstreamHost: registered.containerIp },
           'preview_unsafe_upstream_host',
         );
         return { error: 'unsafe' };
@@ -255,9 +260,8 @@ export class PreviewProxyServer {
       if (state && state.status === 'running' && state.port) {
         const target: PreviewTarget = {
           projectId,
-          upstreamHost: '127.0.0.1',
-          metroPort: state.port,
-          webPort: state.port,
+          containerIp: state.containerIp ?? '127.0.0.1',
+          ports: singlePort(PORT_WEB, state.port),
           strategy: 'web',
           status: 'ready',
           updatedAt: Date.now(),
@@ -357,7 +361,7 @@ export class PreviewProxyServer {
     const healer = this.healer;
     const injectSetCookie = this.partitionedPreviewCookie(req, kind, projectId);
     proxyHttp(req, res, {
-      upstreamHost: target.upstreamHost,
+      upstreamHost: target.containerIp,
       upstreamPort,
       log: this.log,
       ...(healer ? { onUpstreamUnreachable: () => healer.kick(projectId) } : {}),
@@ -386,7 +390,7 @@ export class PreviewProxyServer {
       // actively-used preview / backend stays alive — "live while the project is awake".
       void this.webLookup?.touchActivityThrottled(projectId).catch(() => undefined);
     }
-    proxyWebSocket(req, socket, head, { upstreamHost: target.upstreamHost, upstreamPort, log: this.log });
+    proxyWebSocket(req, socket, head, { upstreamHost: target.containerIp, upstreamPort, log: this.log });
   }
 
   /** Bind the proxy port. No-op when disabled or no host suffix is configured. */

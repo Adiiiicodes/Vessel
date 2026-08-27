@@ -50,9 +50,11 @@ function makeConfig(proxyPort: number, previewTokenSecret = ''): AppConfig {
 function makeTarget(strategy: string, upstreamPort: number): PreviewTarget {
   return {
     projectId: ID,
-    upstreamHost: '127.0.0.1',
-    metroPort: upstreamPort,
-    webPort: upstreamPort,
+    containerIp: '127.0.0.1',
+    ports: [
+      { name: 'web', port: upstreamPort, visibility: 'public' },
+      { name: 'mobile', port: upstreamPort, visibility: 'public' },
+    ],
     strategy,
     status: 'ready',
     updatedAt: Date.now(),

@@ -101,9 +101,10 @@ describe('P3 — resume re-registers the preview target', () => {
     expect(set).toHaveBeenCalledTimes(1);
     const target = (set.mock.calls[0] as unknown[])[0] as PreviewTarget;
     expect(target.projectId).toBe('proj-1');
-    expect(target.upstreamHost).toBe('172.20.0.9');
-    expect(target.metroPort).toBe(33001);
-    expect(target.webPort).toBe(33001);
+    // ADR-0001: the upstream is the container's address on the sandbox network,
+    // not a host port on loopback.
+    expect(target.containerIp).toBe('172.20.0.9');
+    expect(target.ports).toEqual([{ name: 'web', port: 33001, visibility: 'public' }]);
   });
 
   it('is a no-op when there is no registry or no port — never a crash', async () => {

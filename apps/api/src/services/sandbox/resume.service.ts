@@ -29,7 +29,7 @@ import type { SandboxPipelineService } from './pipeline.service.js';
 import type { PoolEntry, ProjectContainerRow } from './sandbox.types.js';
 import { summarizeTimeline, renderTimeline, type TimelineEntry } from './resume-timeline.js';
 import { resumeTransition, type ResumeState } from './resume-fsm.js';
-import type { PreviewTarget } from '../preview/preview.types.js';
+import { singlePort, PORT_WEB, type PreviewTarget } from '../preview/preview.types.js';
 
 export interface ResumeResult {
   previewPort: number;
@@ -677,11 +677,11 @@ export class ResumeService {
       const target: PreviewTarget = {
         ...(existing ?? {}),
         projectId,
-        // The upstream is always rewritten: after a resume the dev server named here
-        // is the only one that exists, so any port the old entry carried is stale.
-        upstreamHost,
-        metroPort: provisioned.previewPort,
-        webPort: provisioned.previewPort,
+        // Always rewritten: after a resume the container has a NEW bridge IP and
+        // the dev server named here is the only one that exists, so anything the
+        // old entry carried is stale.
+        containerIp: upstreamHost,
+        ports: singlePort(PORT_WEB, provisioned.previewPort),
         strategy: existing?.strategy ?? 'web',
         status: 'ready',
         updatedAt: Date.now(),

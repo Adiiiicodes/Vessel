@@ -10,30 +10,93 @@
 
 export type PreviewStatus = 'starting' | 'ready' | 'failed';
 
+/**
+ * Whether a port may be reached from outside the sandbox network.
+ *
+ * `public` gets a preview lane — `<name>-<projectId>.live.<domain>`.
+ * `internal` is reachable by the API and by sibling processes in the same
+ * container, and by nothing else. A generated app's database UI is the case
+ * this exists for: useful to the agent, not something to put on the internet.
+ */
+export type PortVisibility = 'public' | 'internal';
+
+export interface PreviewPort {
+  /**
+   * Lane label. `web`, `api`, `mobile`, or a bare port number for anything a
+   * project opens that we have no name for. This is the `<name>` in the
+   * `<name>-<projectId>` host grammar.
+   */
+  name: string;
+  /**
+   * The port INSIDE the container. Never a host port — sandboxes publish
+   * nothing (ADR-0001), so :3000 here is unrelated to :3000 in any other
+   * container and needs no allocation.
+   */
+  port: number;
+  visibility: PortVisibility;
+}
+
+/** Well-known lane names. A project may register others. */
+export const PORT_WEB = 'web';
+export const PORT_API = 'api';
+export const PORT_MOBILE = 'mobile';
+
 export interface PreviewTarget {
   projectId: string;
   /**
-   * Host the proxy reaches the dev server on (from core-services' vantage).
-   * Loopback/private only — validated on registration to prevent SSRF.
-   * Local plain-process: '127.0.0.1'. Docker (published ports): '127.0.0.1'.
-   * Docker (bridge): the container's sandbox-network IP.
+   * The container's address on the sandbox network, e.g. `172.31.0.7`.
+   *
+   * Replaces `upstreamHost`, which was `127.0.0.1` in every deployment: the API
+   * was a host process dialing published ports. It is a container now, where
+   * that address is the API itself (ADR-0001). Still SSRF-validated on
+   * registration — private ranges only.
    */
-  upstreamHost: string;
-  /** Metro / Expo dev-server port (Lane B). Required — it's the native preview. */
-  metroPort: number;
-  /** Expo Web port (Lane A). Optional — absent when web preview is disabled. */
-  webPort?: number;
-  /** Public base advertised to clients (== EXPO_PACKAGER_PROXY_URL on DAX). */
+  containerIp: string;
+  /**
+   * Every port this workspace serves. Replaces the fixed `metroPort`/`webPort`
+   * pair, which could describe exactly two — a project with a site, an API and a
+   * database UI had nowhere to put the third.
+   */
+  ports: PreviewPort[];
+  /** Human label: 'web' | 'expo-proxy' | 'expo-local' | 'expo-tunnel'. */
+  strategy: string;
+  status: PreviewStatus;
+  /** ms epoch of last (re)registration. */
+  updatedAt: number;
+
+  // ── advertised URLs ────────────────────────────────────────────────────────
+  // Not derivable from the ports above: a tunnel or an exp:// deep link is
+  // whatever the transport decided, not `scheme://host:port`. Read by the QR
+  // route, which is why they survive the reshape.
+  /** Public base advertised to clients. */
   publicBaseUrl?: string;
   /** exp:// deep link the QR encodes (what a phone opens in Expo Go). */
   expUrl?: string;
   /** Browser URL for the web (iframe) preview. */
   webUrl?: string;
-  /** Human label: 'expo-proxy' | 'expo-local' | 'expo-tunnel'. */
-  strategy: string;
-  status: PreviewStatus;
-  /** ms epoch of last (re)registration. */
-  updatedAt: number;
+}
+
+/** Look a port up by lane name. */
+export function portNamed(target: PreviewTarget, name: string): PreviewPort | undefined {
+  return target.ports.find((p) => p.name === name);
+}
+
+/**
+ * The port a bare `<projectId>` host resolves to: the named web lane, else the
+ * first public port, else the first port at all. A workspace serving something
+ * unnamed should still be reachable rather than 503.
+ */
+export function primaryPort(target: PreviewTarget): PreviewPort | undefined {
+  return (
+    portNamed(target, PORT_WEB) ??
+    target.ports.find((p) => p.visibility === 'public') ??
+    target.ports[0]
+  );
+}
+
+/** Convenience for the common single-port case. */
+export function singlePort(name: string, port: number): PreviewPort[] {
+  return [{ name, port, visibility: 'public' }];
 }
 
 /** Body of POST /internal/dax/preview (DAX → core-services). */

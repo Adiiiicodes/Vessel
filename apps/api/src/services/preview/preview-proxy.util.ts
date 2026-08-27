@@ -6,7 +6,7 @@ import http from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import type { FastifyBaseLogger } from 'fastify';
-import type { PreviewTarget } from './preview.types.js';
+import { portNamed, primaryPort, PORT_WEB, PORT_MOBILE, type PreviewTarget } from './preview.types.js';
 
 // Base headers always safe to forward to the user's dev server. Everything else
 // is dropped UNLESS it matches an Expo prefix below (manifest negotiation).
@@ -208,18 +208,28 @@ function resolvePlatform(req: IncomingMessage): 'web' | 'native' | null {
 }
 
 /**
- * Pick the upstream port for a request. Native (Expo Go) → Metro; web →
- * Expo Web. The initial manifest/HTML request carries no `platform`, so we fall
- * back to Accept: a browser asking for text/html gets the web app (when one is
- * running), everything else gets Metro (native manifest + assets).
+ * Pick the upstream port for a request on the BARE `<projectId>` host.
+ *
+ * Native (Expo Go) wants Metro; a browser wants the web app. The first
+ * manifest/HTML request carries no `platform`, so Accept decides: `text/html`
+ * is a browser, anything else is the native manifest and assets.
+ *
+ * A request that named its lane explicitly — `api-<id>`, `mobile-<id>`,
+ * `3001-<id>` — never reaches here; the host already said which port it wants.
+ * This is only for the host that did not say.
  */
 export function chooseUpstreamPort(target: PreviewTarget, req: IncomingMessage): number {
+  const web = portNamed(target, PORT_WEB);
+  const mobile = portNamed(target, PORT_MOBILE);
+  const fallback = primaryPort(target);
+
   const platform = resolvePlatform(req);
-  if (platform === 'web' && target.webPort) return target.webPort;
-  if (platform === 'native') return target.metroPort;
+  if (platform === 'web' && web) return web.port;
+  if (platform === 'native' && mobile) return mobile.port;
+
   const accept = String(req.headers['accept'] ?? '');
-  if (target.webPort && accept.includes('text/html')) return target.webPort;
-  return target.metroPort;
+  if (web && accept.includes('text/html')) return web.port;
+  return (mobile ?? web ?? fallback)?.port ?? 3000;
 }
 
 /** Proxy an HTTP request to `http://{host}:{port}{req.url}` and pipe the reply. */
