@@ -1,0 +1,922 @@
+// The realtime socket contract.
+//
+// This is the single vocabulary the browser, the Go hub (apps/hub) and the
+// TypeScript API all speak over the workspace WebSocket. It is derived from the
+// Codex sources being merged — the v1 frontend `packages/types/message.ts` (event
+// NAMES only, no payloads) and v1 `src/sockets/*.js` (payloads, written
+// inline at each `emit` site and never typed) — and it fixes the drifts that
+// arrangement produced. docs/specs/socket-contract.md carries the old→new name
+// table and the framing rules.
+//
+// THREE THINGS CHANGED FROM THE SOURCE, DELIBERATELY:
+//
+// 1. PROJECT → WORKSPACE. Codex's unit of collaboration was a `project` scoped
+//    inside a `team`, and every room was the string `${teamId}-${projectId}`.
+//    Vessel's unit is a workspace, and membership is resolved from the JWT at
+//    handshake time, so the events carry a `workspaceId` and no `teamId`.
+//
+// 2. `exitCode`, EVERYWHERE. v1 emitted `code` on `command-result` and
+//    `code` on `container-exec-result`, while the frontend's ExecutionResult
+//    type read `run.code`; nothing named the field the same way twice and
+//    nothing type-checked the difference. Every result-bearing event here uses
+//    `exitCode: number`, and it is REQUIRED — an absent exit code renders as a
+//    success in every UI that treats it as falsy.
+//
+// 3. THE NOTEPAD PAYLOAD IS AN OBJECT. `note-update` carried a bare `content`
+//    string in each direction with no version and no workspace id, so two
+//    people typing produced last-writer-wins with no way for a client to detect
+//    that it had lost. It is now `{ workspaceId, content, version, updatedBy }`
+//    — the version is what lets a client reject an update older than the one it
+//    already applied, which is the whole reason the field exists.
+//
+// FRAMING. v1 ran Socket.io, which supplied the event name, the room
+// fan-out and per-call ack callbacks for free. The new hub is Go with
+// `coder/websocket` and speaks plain WebSocket JSON frames, so all three have to
+// be in the message itself:
+//
+//     { "v": 1, "event": "workspace:join", "payload": { … }, "ts": 1756300000000 }
+//
+// One JSON object per WebSocket text frame, `v` first so a receiver can reject a
+// version it does not implement before parsing anything else. There are no ack
+// callbacks: every Socket.io `callback(...)` in the source became a named server
+// event (`voice:participants`, `voice:mute`, `workspace:status`), because a raw
+// WebSocket has no request/response correlation and inventing one for four call
+// sites is worse than naming the four replies.
+
+/**
+ * Wire version. Bumped ONLY for a breaking change to a payload or a name.
+ * A receiver that sees a `v` it does not implement must close the connection
+ * rather than guess — see docs/specs/socket-contract.md § Versioning.
+ */
+export const CONTRACT_VERSION = 1;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Envelope
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The wire frame. Every WebSocket text frame in both directions is exactly one
+ * of these, JSON-encoded.
+ *
+ * `ts` is epoch milliseconds stamped by the SENDER and is advisory: clocks are
+ * not synchronised, so it may be used for display and ordering hints but never
+ * for conflict resolution (that is what `version`/`revision` fields in the
+ * payloads are for).
+ */
+export interface SocketMessage<T = unknown> {
+  v: number;
+  event: string;
+  payload: T;
+  ts?: number;
+}
+
+/** A `SocketMessage` narrowed to one known event name and its payload. */
+export interface WorkspaceEnvelope<E extends string, P> {
+  v: typeof CONTRACT_VERSION;
+  event: E;
+  payload: P;
+  ts?: number;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Shared value types
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Who did something. `username` is display-only; `userId` is identity. */
+export interface ActorRef {
+  userId: string;
+  username: string;
+}
+
+/**
+ * One connected participant. `connectionId` is the hub's per-socket id — the
+ * replacement for Socket.io's `socket.id`, which voice signalling addressed
+ * peers by. A user with two tabs open is two entries with one `userId`.
+ */
+export interface Presence {
+  userId: string;
+  username: string;
+  connectionId: string;
+  joinedAt: number;
+}
+
+/** 1-based line, 1-based column — Monaco's convention, which the editor uses. */
+export interface Position {
+  line: number;
+  column: number;
+}
+
+export interface Selection {
+  start: Position;
+  end: Position;
+}
+
+/**
+ * A single text replacement. `revision` on the containing event is what orders
+ * these; the codex source broadcast whole file contents on every keystroke plus
+ * an untyped `diff` field that nothing ever read.
+ */
+export interface TextEdit {
+  start: Position;
+  end: Position;
+  text: string;
+}
+
+export type FileNodeType = 'file' | 'directory';
+
+export type FileEncoding = 'utf8' | 'base64';
+
+export interface FileNode {
+  path: string;
+  name: string;
+  type: FileNodeType;
+  size?: number;
+  children?: FileNode[];
+}
+
+/** An exclusive editing lock on one path, held by one connection. */
+export interface FileLock {
+  path: string;
+  lockedBy: ActorRef;
+  connectionId: string;
+  acquiredAt: number;
+}
+
+export type FileOperation =
+  | 'tree'
+  | 'read'
+  | 'write'
+  | 'create'
+  | 'rename'
+  | 'delete'
+  | 'lock'
+  | 'unlock';
+
+/** Why a participant is no longer in the workspace. */
+export type LeaveReason = 'left' | 'disconnected' | 'switched-workspace' | 'evicted';
+
+export interface NotepadState {
+  content: string;
+  version: number;
+  updatedBy: string;
+}
+
+export interface VoiceParticipant {
+  connectionId: string;
+  userId: string;
+  username: string;
+  isMuted: boolean;
+}
+
+/**
+ * A WebRTC ICE candidate, relayed verbatim. The hub never inspects it — the
+ * fields are the browser's `RTCIceCandidateInit`.
+ */
+export interface IceCandidate {
+  candidate: string;
+  sdpMid?: string | null;
+  sdpMLineIndex?: number | null;
+  usernameFragment?: string | null;
+}
+
+/**
+ * Workspace lifecycle. `hibernated` is codex's `paused` (container kept, stopped)
+ * and `stopped` is a real teardown; they were the same event with a different
+ * string in the source, which is why the UI could not tell a resumable
+ * workspace from a cold one.
+ */
+export type WorkspaceState =
+  | 'starting'
+  | 'running'
+  | 'hibernating'
+  | 'hibernated'
+  | 'stopping'
+  | 'stopped'
+  | 'unassigned'
+  | 'error';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Client → Server event names
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const ClientEvents = {
+  // Session & presence
+  WorkspaceJoin: 'workspace:join',
+  WorkspaceLeave: 'workspace:leave',
+  PresenceList: 'presence:list',
+
+  // Collaboration
+  CursorUpdate: 'cursor:update',
+  SelectionUpdate: 'selection:update',
+  TypingUpdate: 'typing:update',
+
+  // File locking
+  FileOpen: 'file:open',
+  FileClose: 'file:close',
+  FileLock: 'file:lock',
+  FileUnlock: 'file:unlock',
+
+  // File tree & contents
+  FileTree: 'file:tree',
+  FileRead: 'file:read',
+  FileWrite: 'file:write',
+  FileChange: 'file:change',
+  FileCreate: 'file:create',
+  FileRename: 'file:rename',
+  FileDelete: 'file:delete',
+
+  // Terminal
+  TerminalCreate: 'terminal:create',
+  TerminalInput: 'terminal:input',
+  TerminalResize: 'terminal:resize',
+  TerminalKill: 'terminal:kill',
+
+  // One-shot command
+  CommandRun: 'command:run',
+
+  // Shared notes
+  NotepadUpdate: 'notepad:update',
+
+  // Voice signalling
+  VoiceJoin: 'voice:join',
+  VoiceLeave: 'voice:leave',
+  VoiceOffer: 'voice:offer',
+  VoiceAnswer: 'voice:answer',
+  VoiceIce: 'voice:ice',
+  VoiceMute: 'voice:mute',
+  VoiceParticipants: 'voice:participants',
+
+  // Workspace lifecycle
+  WorkspaceStop: 'workspace:stop',
+  WorkspaceResume: 'workspace:resume',
+  WorkspaceStatus: 'workspace:status',
+} as const;
+
+export type ClientEventName = (typeof ClientEvents)[keyof typeof ClientEvents];
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Server → Client event names
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const ServerEvents = {
+  // Session & presence
+  WorkspaceJoined: 'workspace:joined',
+  WorkspaceLeft: 'workspace:left',
+  PresenceList: 'presence:list',
+  PresenceJoined: 'presence:joined',
+  PresenceLeft: 'presence:left',
+
+  // Collaboration
+  CursorUpdate: 'cursor:update',
+  SelectionUpdate: 'selection:update',
+  TypingUpdate: 'typing:update',
+
+  // File locking
+  FileOpened: 'file:opened',
+  FileClosed: 'file:closed',
+  FileLocked: 'file:locked',
+  FileUnlocked: 'file:unlocked',
+  FileLocks: 'file:locks',
+
+  // File tree & contents
+  FileTree: 'file:tree',
+  FileContent: 'file:content',
+  FileCreated: 'file:created',
+  FileWritten: 'file:written',
+  FileRenamed: 'file:renamed',
+  FileDeleted: 'file:deleted',
+  FileChanged: 'file:changed',
+  FileError: 'file:error',
+
+  // Terminal
+  TerminalCreated: 'terminal:created',
+  TerminalOutput: 'terminal:output',
+  TerminalExit: 'terminal:exit',
+  TerminalCwd: 'terminal:cwd',
+
+  // One-shot command
+  CommandResult: 'command:result',
+
+  // Shared notes
+  NotepadUpdate: 'notepad:update',
+
+  // Voice signalling
+  VoiceJoined: 'voice:joined',
+  VoiceLeft: 'voice:left',
+  VoiceOffer: 'voice:offer',
+  VoiceAnswer: 'voice:answer',
+  VoiceIce: 'voice:ice',
+  VoiceMute: 'voice:mute',
+  VoiceParticipants: 'voice:participants',
+
+  // Workspace lifecycle
+  WorkspaceStatus: 'workspace:status',
+  WorkspaceError: 'workspace:error',
+
+  // Generic
+  Error: 'error',
+} as const;
+
+export type ServerEventName = (typeof ServerEvents)[keyof typeof ServerEvents];
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Client → Server payloads
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Join a workspace room. No credential here: the JWT is presented at the
+ * WebSocket handshake and membership is resolved from it. v1 took a
+ * `{ teamId, projectId }` pair and re-queried Mongo for membership on every
+ * event, which is the check the hub does once, at connect.
+ */
+export interface WorkspaceJoinPayload {
+  workspaceId: string;
+}
+
+/** Leave without closing the socket. Releases every lock this connection holds. */
+export interface WorkspaceLeavePayload {
+  workspaceId: string;
+}
+
+/** Ask for the current roster. Answered with `presence:list`. */
+export interface PresenceListRequestPayload {
+  workspaceId: string;
+}
+
+export interface CursorUpdateRequestPayload {
+  path: string;
+  position: Position;
+}
+
+/** `selection: null` clears this user's highlight without moving the caret. */
+export interface SelectionUpdateRequestPayload {
+  path: string;
+  selection: Selection | null;
+}
+
+export interface TypingUpdateRequestPayload {
+  path: string;
+  isTyping: boolean;
+}
+
+/** Open a file for editing. Implies a lock request; answered with
+ *  `file:opened` on success or `file:locked` when someone else holds it. */
+export interface FileOpenPayload {
+  path: string;
+}
+
+export interface FileClosePayload {
+  path: string;
+}
+
+/** Explicit lock, without opening. Codex had no such event — a lock could only
+ *  be acquired as a side effect of `open-file` or `file-edit`. */
+export interface FileLockPayload {
+  path: string;
+}
+
+export interface FileUnlockPayload {
+  path: string;
+}
+
+/** `path` omitted ⇒ the workspace root. `depth` omitted ⇒ the whole tree. */
+export interface FileTreeRequestPayload {
+  path?: string;
+  depth?: number;
+}
+
+export interface FileReadPayload {
+  path: string;
+}
+
+/** Full-content save. `encoding` omitted ⇒ `utf8`. */
+export interface FileWritePayload {
+  path: string;
+  content: string;
+  encoding?: FileEncoding;
+}
+
+/**
+ * An incremental edit to an open file. `revision` is the revision the client
+ * had when it produced these edits; the server rejects an edit whose revision
+ * is behind the file's current one with `file:error`.
+ */
+export interface FileChangePayload {
+  path: string;
+  revision: number;
+  edits: TextEdit[];
+}
+
+export interface FileCreatePayload {
+  path: string;
+  type: FileNodeType;
+  content?: string;
+}
+
+export interface FileRenamePayload {
+  from: string;
+  to: string;
+}
+
+/** `recursive` is required to delete a non-empty directory. */
+export interface FileDeletePayload {
+  path: string;
+  recursive?: boolean;
+}
+
+/**
+ * Open a pty. `terminalId` is chosen by the CLIENT so it can route output
+ * before the server has answered — v1 had one implicit terminal per
+ * socket and no id at all, which is why a second terminal tab was impossible.
+ */
+export interface TerminalCreatePayload {
+  terminalId: string;
+  cols: number;
+  rows: number;
+  cwd?: string;
+  shell?: string;
+}
+
+export interface TerminalInputPayload {
+  terminalId: string;
+  data: string;
+}
+
+/** No equivalent in v1: v1 exec'd without a tty, so a resize
+ *  had nothing to resize and every full-screen program rendered at 80x24. */
+export interface TerminalResizePayload {
+  terminalId: string;
+  cols: number;
+  rows: number;
+}
+
+/** `signal` omitted ⇒ `SIGINT` (the Ctrl+C the source's `terminal-kill` sent). */
+export interface TerminalKillPayload {
+  terminalId: string;
+  signal?: string;
+}
+
+/**
+ * Run one command to completion and report its exit code. This is the
+ * non-interactive path — `container-exec` in the source — kept separate from
+ * the pty because its result is a value, not a stream.
+ */
+export interface CommandRunPayload {
+  commandId: string;
+  command: string;
+  cwd?: string;
+  timeoutMs?: number;
+}
+
+/**
+ * Shared-notes update. THE DRIFT FIX: an object, not a bare string.
+ * `version` is the version this update is BASED ON plus one; a server that
+ * already holds a version >= this one rejects the write with `file:error`
+ * rather than silently overwriting.
+ */
+export interface NotepadUpdatePayload {
+  workspaceId: string;
+  content: string;
+  version: number;
+  updatedBy: string;
+}
+
+export interface VoiceJoinPayload {
+  workspaceId: string;
+}
+
+export interface VoiceLeavePayload {
+  workspaceId: string;
+}
+
+/** WebRTC offer for one peer. `sdp` is the raw session description. */
+export interface VoiceOfferPayload {
+  targetConnectionId: string;
+  sdp: string;
+}
+
+export interface VoiceAnswerPayload {
+  targetConnectionId: string;
+  sdp: string;
+}
+
+export interface VoiceIcePayload {
+  targetConnectionId: string;
+  candidate: IceCandidate;
+}
+
+/** Absolute, not a toggle: the source's `voice-mute-toggle` carried the new
+ *  state anyway, and a true toggle desynchronises on a dropped frame. */
+export interface VoiceMutePayload {
+  isMuted: boolean;
+}
+
+export interface VoiceParticipantsRequestPayload {
+  workspaceId: string;
+}
+
+/** `hibernate` omitted ⇒ true (pause, keep the container). Mirrors the source's
+ *  `stop-container { pause }`, whose default was also pause. */
+export interface WorkspaceStopPayload {
+  workspaceId: string;
+  hibernate?: boolean;
+}
+
+export interface WorkspaceResumePayload {
+  workspaceId: string;
+}
+
+export interface WorkspaceStatusRequestPayload {
+  workspaceId: string;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Server → Client payloads
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The join acknowledgement, and the client's whole initial state: who else is
+ * here, what is locked, and the current notepad. v1 needed four events
+ * for this (`joined-project`, `active-locks`, `container-status`, plus the
+ * notes riding on `joined-project`) and they could arrive in any order.
+ */
+export interface WorkspaceJoinedPayload {
+  workspaceId: string;
+  connectionId: string;
+  you: ActorRef;
+  presence: Presence[];
+  locks: FileLock[];
+  notepad: NotepadState;
+  state: WorkspaceState;
+}
+
+export interface WorkspaceLeftPayload {
+  workspaceId: string;
+  reason: LeaveReason;
+}
+
+export interface PresenceListPayload {
+  workspaceId: string;
+  presence: Presence[];
+}
+
+export interface PresenceJoinedPayload {
+  workspaceId: string;
+  presence: Presence;
+}
+
+export interface PresenceLeftPayload {
+  workspaceId: string;
+  userId: string;
+  connectionId: string;
+  reason: LeaveReason;
+}
+
+export interface CursorUpdateBroadcastPayload {
+  userId: string;
+  username: string;
+  connectionId: string;
+  path: string;
+  position: Position;
+}
+
+export interface SelectionUpdateBroadcastPayload {
+  userId: string;
+  username: string;
+  connectionId: string;
+  path: string;
+  selection: Selection | null;
+}
+
+export interface TypingUpdateBroadcastPayload {
+  userId: string;
+  username: string;
+  connectionId: string;
+  path: string;
+  isTyping: boolean;
+}
+
+export interface FileOpenedPayload {
+  path: string;
+  lock: FileLock;
+}
+
+export interface FileClosedPayload {
+  path: string;
+  userId: string;
+  connectionId: string;
+}
+
+/**
+ * The locked-notice: sent ONLY to the connection that asked for a file someone
+ * else holds. `message` is pre-rendered for display; `lockedBy` is what a
+ * client should key off.
+ */
+export interface FileLockedPayload {
+  path: string;
+  lockedBy: ActorRef;
+  acquiredAt: number;
+  message: string;
+}
+
+export interface FileUnlockedPayload {
+  path: string;
+  userId: string;
+  connectionId: string;
+}
+
+/** The full lock table, broadcast whenever it is rebuilt (join, reconnect). */
+export interface FileLocksPayload {
+  workspaceId: string;
+  locks: FileLock[];
+}
+
+export interface FileTreePayload {
+  root: string;
+  nodes: FileNode[];
+}
+
+export interface FileContentPayload {
+  path: string;
+  content: string;
+  encoding: FileEncoding;
+  size: number;
+  mimeType: string;
+  revision: number;
+}
+
+export interface FileCreatedPayload {
+  path: string;
+  type: FileNodeType;
+  size: number;
+  createdBy: ActorRef;
+}
+
+export interface FileWrittenPayload {
+  path: string;
+  size: number;
+  revision: number;
+  writtenBy: ActorRef;
+}
+
+export interface FileRenamedPayload {
+  from: string;
+  to: string;
+  renamedBy: ActorRef;
+}
+
+export interface FileDeletedPayload {
+  path: string;
+  type: FileNodeType;
+  deletedBy: ActorRef;
+}
+
+/**
+ * An edit made by someone else. `revision` is the file's revision AFTER these
+ * edits, so a client applies them iff `revision === local + 1` and otherwise
+ * re-reads the file.
+ */
+export interface FileChangedPayload {
+  path: string;
+  revision: number;
+  edits: TextEdit[];
+  userId: string;
+  connectionId: string;
+}
+
+/** `path` is null for operations that name no single path (e.g. `tree`). */
+export interface FileErrorPayload {
+  operation: FileOperation;
+  path: string | null;
+  code: string;
+  message: string;
+}
+
+export interface TerminalCreatedPayload {
+  terminalId: string;
+  cwd: string;
+  cols: number;
+  rows: number;
+}
+
+/**
+ * A chunk of pty output. `seq` is per-terminal and monotonic so a client can
+ * detect a gap; the source emitted raw chunks with no ordering information at
+ * all, and interleaved them from two code paths.
+ */
+export interface TerminalOutputPayload {
+  terminalId: string;
+  stream: 'stdout' | 'stderr';
+  data: string;
+  seq: number;
+}
+
+/** The pty is gone. `signal` is set instead of a meaningful exitCode when the
+ *  process was killed; `exitCode` is -1 in that case, never absent. */
+export interface TerminalExitPayload {
+  terminalId: string;
+  exitCode: number;
+  signal: string | null;
+}
+
+export interface TerminalCwdPayload {
+  terminalId: string;
+  cwd: string;
+}
+
+/**
+ * The result of `command:run`. THE DRIFT FIX: `exitCode`, required, on the one
+ * event that reports it — `command-result` said `code`, `container-exec-result`
+ * said `code`, and the frontend's ExecutionResult read `run.code`.
+ */
+export interface CommandResultPayload {
+  commandId: string;
+  command: string;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  cwd: string;
+  durationMs: number;
+}
+
+/** Same shape in both directions, so a client can echo what it applied. */
+export interface NotepadUpdateBroadcastPayload {
+  workspaceId: string;
+  content: string;
+  version: number;
+  updatedBy: string;
+}
+
+export interface VoiceJoinedPayload {
+  workspaceId: string;
+  participant: VoiceParticipant;
+}
+
+export interface VoiceLeftPayload {
+  workspaceId: string;
+  connectionId: string;
+  userId: string;
+}
+
+export interface VoiceOfferBroadcastPayload {
+  fromConnectionId: string;
+  fromUserId: string;
+  fromUsername: string;
+  sdp: string;
+}
+
+export interface VoiceAnswerBroadcastPayload {
+  fromConnectionId: string;
+  fromUserId: string;
+  fromUsername: string;
+  sdp: string;
+}
+
+export interface VoiceIceBroadcastPayload {
+  fromConnectionId: string;
+  candidate: IceCandidate;
+}
+
+export interface VoiceMuteBroadcastPayload {
+  connectionId: string;
+  userId: string;
+  isMuted: boolean;
+}
+
+/** Replaces the source's `voice-get-participants` ack callback. */
+export interface VoiceParticipantsPayload {
+  workspaceId: string;
+  participants: VoiceParticipant[];
+}
+
+export interface WorkspaceStatusPayload {
+  workspaceId: string;
+  state: WorkspaceState;
+  previewUrl: string | null;
+  updatedAt: number;
+}
+
+export interface WorkspaceErrorPayload {
+  workspaceId: string;
+  code: string;
+  message: string;
+}
+
+/**
+ * The catch-all failure. `event` names the client event that caused it when
+ * there was one. `retryable` is the field the source never had: every failure
+ * arrived as `{ message: string }` and a client could not tell "join a
+ * workspace first" from "you are not a member".
+ */
+export interface ErrorPayload {
+  code: string;
+  message: string;
+  event?: string;
+  retryable: boolean;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Name → payload maps
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type ClientPayloads = {
+  'workspace:join': WorkspaceJoinPayload;
+  'workspace:leave': WorkspaceLeavePayload;
+  'presence:list': PresenceListRequestPayload;
+  'cursor:update': CursorUpdateRequestPayload;
+  'selection:update': SelectionUpdateRequestPayload;
+  'typing:update': TypingUpdateRequestPayload;
+  'file:open': FileOpenPayload;
+  'file:close': FileClosePayload;
+  'file:lock': FileLockPayload;
+  'file:unlock': FileUnlockPayload;
+  'file:tree': FileTreeRequestPayload;
+  'file:read': FileReadPayload;
+  'file:write': FileWritePayload;
+  'file:change': FileChangePayload;
+  'file:create': FileCreatePayload;
+  'file:rename': FileRenamePayload;
+  'file:delete': FileDeletePayload;
+  'terminal:create': TerminalCreatePayload;
+  'terminal:input': TerminalInputPayload;
+  'terminal:resize': TerminalResizePayload;
+  'terminal:kill': TerminalKillPayload;
+  'command:run': CommandRunPayload;
+  'notepad:update': NotepadUpdatePayload;
+  'voice:join': VoiceJoinPayload;
+  'voice:leave': VoiceLeavePayload;
+  'voice:offer': VoiceOfferPayload;
+  'voice:answer': VoiceAnswerPayload;
+  'voice:ice': VoiceIcePayload;
+  'voice:mute': VoiceMutePayload;
+  'voice:participants': VoiceParticipantsRequestPayload;
+  'workspace:stop': WorkspaceStopPayload;
+  'workspace:resume': WorkspaceResumePayload;
+  'workspace:status': WorkspaceStatusRequestPayload;
+};
+
+export type ServerPayloads = {
+  'workspace:joined': WorkspaceJoinedPayload;
+  'workspace:left': WorkspaceLeftPayload;
+  'presence:list': PresenceListPayload;
+  'presence:joined': PresenceJoinedPayload;
+  'presence:left': PresenceLeftPayload;
+  'cursor:update': CursorUpdateBroadcastPayload;
+  'selection:update': SelectionUpdateBroadcastPayload;
+  'typing:update': TypingUpdateBroadcastPayload;
+  'file:opened': FileOpenedPayload;
+  'file:closed': FileClosedPayload;
+  'file:locked': FileLockedPayload;
+  'file:unlocked': FileUnlockedPayload;
+  'file:locks': FileLocksPayload;
+  'file:tree': FileTreePayload;
+  'file:content': FileContentPayload;
+  'file:created': FileCreatedPayload;
+  'file:written': FileWrittenPayload;
+  'file:renamed': FileRenamedPayload;
+  'file:deleted': FileDeletedPayload;
+  'file:changed': FileChangedPayload;
+  'file:error': FileErrorPayload;
+  'terminal:created': TerminalCreatedPayload;
+  'terminal:output': TerminalOutputPayload;
+  'terminal:exit': TerminalExitPayload;
+  'terminal:cwd': TerminalCwdPayload;
+  'command:result': CommandResultPayload;
+  'notepad:update': NotepadUpdateBroadcastPayload;
+  'voice:joined': VoiceJoinedPayload;
+  'voice:left': VoiceLeftPayload;
+  'voice:offer': VoiceOfferBroadcastPayload;
+  'voice:answer': VoiceAnswerBroadcastPayload;
+  'voice:ice': VoiceIceBroadcastPayload;
+  'voice:mute': VoiceMuteBroadcastPayload;
+  'voice:participants': VoiceParticipantsPayload;
+  'workspace:status': WorkspaceStatusPayload;
+  'workspace:error': WorkspaceErrorPayload;
+  error: ErrorPayload;
+};
+
+/** Fully-typed frames — the discriminated unions a handler switches on. */
+export type ClientEnvelope = {
+  [E in ClientEventName]: WorkspaceEnvelope<E, ClientPayloads[E]>;
+}[ClientEventName];
+
+export type ServerEnvelope = {
+  [E in ServerEventName]: WorkspaceEnvelope<E, ServerPayloads[E]>;
+}[ServerEventName];
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Compile-time coverage guards
+//
+// A payload map is only a contract if it covers exactly the event list. These
+// fail the build if a name is added to one and not the other — which is the
+// single most likely way this file rots, and exactly what went wrong in the
+// source (message.ts listed names the backend had stopped emitting).
+// ─────────────────────────────────────────────────────────────────────────────
+
+type Exact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
+
+const _clientPayloadsCoverEveryClientEvent: Exact<ClientEventName, keyof ClientPayloads> = true;
+const _serverPayloadsCoverEveryServerEvent: Exact<ServerEventName, keyof ServerPayloads> = true;
+
+void _clientPayloadsCoverEveryClientEvent;
+void _serverPayloadsCoverEveryServerEvent;

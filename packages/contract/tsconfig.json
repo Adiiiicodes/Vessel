@@ -1,0 +1,21 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    // CommonJS on purpose. This package is the ONE thing three runtimes agree
+    // on, and the cheapest way to be importable from all of them is a plain
+    // CJS build: `require()` works, Node's ESM loader gives named exports
+    // through cjs-module-lexer (every export here is a top-level
+    // `exports.X = …`), and a bundler reads the .d.ts either way. That also
+    // means `verbatimModuleSyntax` has to be off — under Node16 it refuses ESM
+    // syntax in a file it classifies as CommonJS.
+    "module": "CommonJS",
+    "moduleResolution": "node10",
+    "verbatimModuleSyntax": false,
+    "outDir": "./dist",
+    "rootDir": "./src",
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true
+  },
+  "include": ["src/**/*"]
+}
