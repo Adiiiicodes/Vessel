@@ -1,0 +1,688 @@
+/**
+ * Global CSS styles and variables.
+ * Includes:
+ * - Tailwind CSS directives
+ * - Selection styles
+ * - Scrollbar customization
+ * - Theme variables
+ */
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+*::selection {
+  background: rgba(0, 229, 255, 0.25);
+  color: #e6edf3;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+/* Scrollbar track */
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+/* Scrollbar handle */
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+:root {
+  --foreground-rgb: 230, 237, 243;
+  --background-start-rgb: 9, 12, 16;
+  --background-end-rgb: 9, 12, 16;
+  --toolbar-bg-primary: #0d1117;
+  --toolbar-bg-secondary: rgba(13, 17, 23, 0.85);
+  --toolbar-foreground: #e6edf3;
+  --toolbar-accent: #00e5ff;
+  --panel-text-accent: #e6edf3;
+  --panel-background: #0d1117;
+  --status-bar-text: #e6edf3;
+
+  /* CodeX Design Tokens */
+  --codex-bg: #090c10;
+  --codex-surface: #0d1117;
+  --codex-surface2: #161b22;
+  --codex-border: rgba(255, 255, 255, 0.07);
+  --codex-accent: #00e5ff;
+  --codex-accent2: #7c3aed;
+  --codex-accent3: #10b981;
+  --codex-text: #e6edf3;
+  --codex-muted: #7d8590;
+  --codex-glow: rgba(0, 229, 255, 0.15);
+
+  /* IDE-specific tokens */
+  --ide-panel-header: rgba(15, 19, 24, 0.9);
+  --ide-panel-border: rgba(255, 255, 255, 0.06);
+  --ide-glass: rgba(13, 17, 23, 0.7);
+  --ide-glass-border: rgba(255, 255, 255, 0.08);
+  --ide-handle: rgba(255, 255, 255, 0.06);
+  --ide-handle-hover: rgba(0, 229, 255, 0.3);
+  --ide-handle-active: rgba(0, 229, 255, 0.5);
+  --ide-glow-sm: 0 0 12px rgba(0, 229, 255, 0.08);
+  --ide-glow-md: 0 0 24px rgba(0, 229, 255, 0.12);
+  --ide-glow-lg: 0 0 40px rgba(0, 229, 255, 0.15);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --foreground-rgb: 255, 255, 255;
+    --background-start-rgb: 0, 0, 0;
+    --background-end-rgb: 0, 0, 0;
+  }
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+}
+
+@layer base {
+  :root {
+    /* CodeX dark palette as default */
+    --background: 214 28% 5%;
+    --foreground: 210 40% 92%;
+    --card: 214 24% 8%;
+    --card-foreground: 210 40% 92%;
+    --popover: 214 24% 8%;
+    --popover-foreground: 210 40% 92%;
+    --primary: 186 100% 50%;
+    --primary-foreground: 214 28% 5%;
+    --secondary: 215 20% 11%;
+    --secondary-foreground: 210 40% 92%;
+    --muted: 215 20% 11%;
+    --muted-foreground: 215 8% 52%;
+    --accent: 215 20% 11%;
+    --accent-foreground: 186 100% 50%;
+    --destructive: 0 62.8% 50%;
+    --destructive-foreground: 210 40% 92%;
+    --border: 215 15% 12%;
+    --input: 215 20% 11%;
+    --ring: 186 100% 50%;
+    --chart-1: 186 100% 50%;
+    --chart-2: 160 60% 45%;
+    --chart-3: 215 20% 55%;
+    --chart-4: 280 65% 60%;
+    --chart-5: 160 84% 39%;
+    --radius: 0.75rem;
+  }
+  .dark {
+    /* Same CodeX dark palette for .dark class */
+    --background: 214 28% 5%;
+    --foreground: 210 40% 92%;
+    --card: 214 24% 8%;
+    --card-foreground: 210 40% 92%;
+    --popover: 214 24% 8%;
+    --popover-foreground: 210 40% 92%;
+    --primary: 186 100% 50%;
+    --primary-foreground: 214 28% 5%;
+    --secondary: 215 20% 11%;
+    --secondary-foreground: 210 40% 92%;
+    --muted: 215 20% 11%;
+    --muted-foreground: 215 8% 52%;
+    --accent: 215 20% 11%;
+    --accent-foreground: 186 100% 50%;
+    --destructive: 0 62.8% 50%;
+    --destructive-foreground: 210 40% 92%;
+    --border: 215 15% 12%;
+    --input: 215 20% 11%;
+    --ring: 186 100% 50%;
+    --chart-1: 186 100% 50%;
+    --chart-2: 160 60% 45%;
+    --chart-3: 215 20% 55%;
+    --chart-4: 280 65% 60%;
+    --chart-5: 160 84% 39%;
+  }
+  .dark-editor {
+    --accentBase: #0d1520;
+    --accentBgSubtle: #111927;
+    --accentBg: #0d2847;
+    --accentBgHover: #003362;
+    --accentBgActive: #004074;
+    --accentLine: #104d87;
+    --accentBorder: #205d9e;
+    --accentBorderHover: #2870bd;
+    --accentSolid: #0090ff;
+    --accentSolidHover: #3b9eff;
+    --accentText: #70b8ff;
+    --accentTextContrast: #c2e6ff;
+
+    --baseBase: #0d1117;
+    --baseBgSubtle: #111922;
+    --baseBg: #161b22;
+    --baseBgHover: #1c2330;
+    --baseBgActive: #252d3a;
+    --baseLine: #2d3748;
+    --baseBorder: #3d4a5c;
+    --baseBorderHover: #4d5e74;
+    --baseSolid: #e6edf3;
+    --baseSolidHover: #ffffff;
+    --baseText: #b1bac4;
+    --baseTextContrast: #e6edf3;
+
+    --admonitionTipBg: #003848;
+    --admonitionTipBorder: #11809c;
+
+    --admonitionInfoBg: #1d3a24;
+    --admonitionInfoBorder: #3e7949;
+
+    --admonitionCautionBg: #3f2700;
+    --admonitionCautionBorder: #8f6424;
+
+    --admonitionDangerBg: #500f1c;
+    --admonitionDangerBorder: #b54548;
+
+    --admonitionNoteBg: #1c2330;
+    --admonitionNoteBorder: #3d4a5c;
+
+    color: #e6edf3;
+    --basePageBg: #0d1117;
+    background: var(--basePageBg);
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+
+  /* Ensure app fills viewport and prevents outer scroll; let panels handle their own scrollbars */
+  html,
+  body,
+  #__next,
+  body > div {
+    height: 100%;
+  }
+
+  body {
+    overflow: hidden;
+  }
+}
+
+/* ── IDE Glass & Glow Utilities ──────────────────────────────────────── */
+@layer utilities {
+  .ide-glass {
+    background: var(--ide-glass);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border-color: var(--ide-glass-border);
+  }
+
+  .ide-panel-header {
+    background: linear-gradient(
+      180deg,
+      rgba(22, 27, 34, 0.95) 0%,
+      rgba(13, 17, 23, 0.9) 100%
+    );
+    border-bottom: 1px solid var(--ide-panel-border);
+  }
+
+  .ide-glow-accent {
+    box-shadow: var(--ide-glow-sm);
+  }
+
+  .ide-border-subtle {
+    border-color: var(--ide-panel-border);
+  }
+
+  .ide-resize-handle {
+    background: var(--ide-handle);
+    transition: background 0.2s ease, box-shadow 0.2s ease;
+  }
+
+  .ide-resize-handle:hover {
+    background: var(--ide-handle-hover);
+    box-shadow: 0 0 8px rgba(0, 229, 255, 0.15);
+  }
+
+  .ide-resize-handle:active {
+    background: var(--ide-handle-active);
+  }
+}
+
+@keyframes cursorLabelFadeOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
+.mdxeditor-diff-source-wrapper > div._markdownParseError_uazmk_1211 {
+  @apply !h-fit;
+}
+
+._dialogOverlay_uazmk_871 {
+  @apply bg-black/60;
+}
+
+/* ── MDXEditor Notepad – Force bright text & icons ─────────────────── */
+
+/* Content area: force white text so notes are readable */
+.dark-editor [contenteditable="true"],
+.dark-editor [contenteditable="true"] * {
+  color: #e6edf3 !important;
+}
+
+.dark-editor [contenteditable="true"] h1,
+.dark-editor [contenteditable="true"] h2,
+.dark-editor [contenteditable="true"] h3,
+.dark-editor [contenteditable="true"] h4,
+.dark-editor [contenteditable="true"] h5,
+.dark-editor [contenteditable="true"] h6 {
+  color: #ffffff !important;
+}
+
+.dark-editor [contenteditable="true"] a {
+  color: #00e5ff !important;
+}
+
+.dark-editor [contenteditable="true"] code {
+  color: #f0abfc !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  border-radius: 4px !important;
+  padding: 1px 5px !important;
+}
+
+.dark-editor [contenteditable="true"] blockquote {
+  color: #7d8590 !important;
+  border-left-color: rgba(255, 255, 255, 0.15) !important;
+}
+
+.dark-editor [contenteditable="true"] [data-placeholder]::before {
+  color: #7d8590 !important;
+}
+
+/* Toolbar: force all buttons and icons to be bright */
+.dark-editor [role="toolbar"] {
+  background: #0d1117 !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+  opacity: 1 !important;
+  mix-blend-mode: normal !important;
+  filter: none !important;
+}
+
+.dark-editor [role="toolbar"] * {
+  color: #f8fbff !important;
+  fill: currentColor !important;
+  stroke: currentColor !important;
+  opacity: 1 !important;
+  mix-blend-mode: normal !important;
+  filter: none !important;
+}
+
+.dark-editor [role="toolbar"] button,
+.dark-editor [role="toolbar"] [role="button"] {
+  color: #b1bac4 !important;
+  cursor: pointer !important;
+  opacity: 1 !important;
+}
+
+.dark-editor [role="toolbar"] button:hover,
+.dark-editor [role="toolbar"] [role="button"]:hover {
+  color: #e6edf3 !important;
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+
+.dark-editor [role="toolbar"] button svg,
+.dark-editor [role="toolbar"] [role="button"] svg {
+  color: #b1bac4 !important;
+  opacity: 1 !important;
+}
+
+.dark-editor [role="toolbar"] svg,
+.dark-editor [role="toolbar"] svg *,
+.dark-editor [role="toolbar"] button svg,
+.dark-editor [role="toolbar"] button svg *,
+.dark-editor [role="toolbar"] [role="button"] svg,
+.dark-editor [role="toolbar"] [role="button"] svg * {
+  color: currentColor !important;
+  fill: currentColor !important;
+  stroke: currentColor !important;
+  opacity: 1 !important;
+  fill-opacity: 1 !important;
+  stroke-opacity: 1 !important;
+  filter: none !important;
+}
+
+/* Disabled toolbar controls should remain visible in dark mode */
+.dark-editor [role="toolbar"] button[disabled],
+.dark-editor [role="toolbar"] [role="button"][aria-disabled="true"],
+.dark-editor [role="toolbar"] [data-disabled],
+.dark-editor [role="toolbar"] button[disabled] *,
+.dark-editor [role="toolbar"] [role="button"][aria-disabled="true"] *,
+.dark-editor [role="toolbar"] [data-disabled] * {
+  color: #c7d2e1 !important;
+  fill: currentColor !important;
+  stroke: currentColor !important;
+  opacity: 1 !important;
+  filter: none !important;
+  mix-blend-mode: normal !important;
+}
+
+.dark-editor [role="toolbar"] button[disabled],
+.dark-editor [role="toolbar"] [role="button"][aria-disabled="true"],
+.dark-editor [role="toolbar"] button[disabled] svg,
+.dark-editor [role="toolbar"] [role="button"][aria-disabled="true"] svg {
+  color: #9fb0c6 !important;
+  opacity: 0.7 !important;
+}
+
+.dark-editor [role="toolbar"] button:hover svg,
+.dark-editor [role="toolbar"] [role="button"]:hover svg {
+  color: #e6edf3 !important;
+}
+
+.dark-editor [role="toolbar"] button[data-state="on"],
+.dark-editor [role="toolbar"] [role="button"][data-state="on"] {
+  background: rgba(0, 229, 255, 0.12) !important;
+  color: #00e5ff !important;
+}
+
+.dark-editor [role="toolbar"] button[data-state="on"] svg,
+.dark-editor [role="toolbar"] [role="button"][data-state="on"] svg {
+  color: #00e5ff !important;
+  opacity: 1 !important;
+}
+
+/* Toolbar separator */
+.dark-editor [role="toolbar"] [role="separator"] {
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+
+/* Toolbar select/dropdown */
+.dark-editor [role="toolbar"] select,
+.dark-editor [role="toolbar"] [data-radix-select-trigger],
+.dark-editor [role="toolbar"] button[aria-haspopup] {
+  color: #b1bac4 !important;
+  background: #161b22 !important;
+  border-color: rgba(255, 255, 255, 0.1) !important;
+  opacity: 1 !important;
+}
+
+/* Hash-agnostic fallback for toolbar in case class names change */
+.dark-editor [class*="toolbar"] button,
+.dark-editor [class*="toolbar"] [role="button"],
+.dark-editor [class*="toolbar"] svg {
+  color: #e6edf3 !important;
+  fill: currentColor !important;
+  stroke: currentColor !important;
+  opacity: 1 !important;
+}
+
+/* Hash-agnostic MDXEditor toolbar root + buttons/toggles/selects */
+.dark-editor [class*="toolbarRoot"],
+.dark-editor [class*="toolbar-root"] {
+  background: #0d1117 !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+}
+
+.dark-editor [class*="toolbarButton"],
+.dark-editor [class*="toolbarToggle"],
+.dark-editor [class*="toolbar-select"],
+.dark-editor [class*="toolbarButtonSelectTrigger"],
+.dark-editor [class*="selectTrigger"],
+.dark-editor [class*="selectDropdown"] {
+  color: #e6edf3 !important;
+  fill: currentColor !important;
+  stroke: currentColor !important;
+  opacity: 1 !important;
+  background: transparent !important;
+  border-color: rgba(255, 255, 255, 0.1) !important;
+}
+
+/* Nuke any dimming/opacity on toolbar SVGs and paths */
+.dark-editor [class*="toolbar"] svg,
+.dark-editor [class*="toolbar"] svg *,
+.dark-editor [class*="toolbar"] path,
+.dark-editor [class*="toolbar"] line,
+.dark-editor [class*="toolbar"] rect,
+.dark-editor [class*="toolbar"] circle,
+.dark-editor [class*="toolbar"] g {
+  color: #e6edf3 !important;
+  fill: currentColor !important;
+  stroke: currentColor !important;
+  opacity: 1 !important;
+  filter: none !important;
+}
+
+.dark-editor [class*="toolbarButton"]:hover,
+.dark-editor [class*="toolbarToggle"]:hover,
+.dark-editor [class*="toolbarButtonSelectTrigger"]:hover,
+.dark-editor [class*="selectTrigger"]:hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #e6edf3 !important;
+}
+
+.dark-editor [class*="toolbarButton"] svg,
+.dark-editor [class*="toolbarToggle"] svg,
+.dark-editor [class*="toolbarButtonSelectTrigger"] svg,
+.dark-editor [class*="selectTrigger"] svg {
+  color: #e6edf3 !important;
+  fill: currentColor !important;
+  stroke: currentColor !important;
+  opacity: 1 !important;
+}
+
+/* Popups and dialogs */
+.mdxeditor-popup-container > div {
+  background: #161b22 !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4) !important;
+}
+
+.mdxeditor-popup-container div {
+  color: #e6edf3 !important;
+  max-height: 55vh;
+  overflow-y: auto;
+  border-radius: 6px;
+}
+
+.mdxeditor-popup-container input,
+.mdxeditor-popup-container textarea {
+  background: #0d1117 !important;
+  color: #e6edf3 !important;
+  border-color: rgba(255, 255, 255, 0.1) !important;
+}
+
+._primaryButton_uazmk_506 {
+  @apply !cursor-pointer !border-0 !bg-[#00e5ff] !text-[#090c10] !transition-all hover:brightness-90;
+}
+
+._secondaryButton_uazmk_507 {
+  @apply !bg-[#161b22] !text-[#e6edf3] !cursor-pointer !border-0 !border !border-white/10 !transition-all hover:brightness-110;
+}
+
+._imageWrapper_uazmk_922 ._editImageToolbar_uazmk_935 {
+  @apply bg-transparent;
+}
+
+._toolbarButton_uazmk_237 {
+  @apply hover:!bg-white/10 !cursor-pointer !transition-all !text-[#e6edf3];
+}
+
+._toolbarButton_uazmk_237 svg {
+  @apply !text-[#b1bac4];
+}
+
+._toolbarToggleItem_uazmk_206 {
+  @apply hover:!bg-white/10 !cursor-pointer !transition-all !text-[#e6edf3];
+}
+
+._toolbarToggleItem_uazmk_206 svg {
+  @apply !text-[#b1bac4];
+}
+
+._toolbarToggleItem_uazmk_206[data-state='on'] {
+  @apply !bg-[#00e5ff]/15;
+}
+
+._toolbarToggleItem_uazmk_206[data-state='on'] svg {
+  @apply !text-[#00e5ff];
+}
+
+._editImageToolbar_uazmk_935 svg {
+  @apply size-4 text-white;
+}
+
+._editImageToolbar_uazmk_935 button {
+  @apply animate-fade-in rounded bg-black/60 p-1 transition-all hover:bg-black/50;
+}
+
+._imageWrapper_uazmk_922 ._editImageToolbar_uazmk_935 {
+  @apply hidden;
+}
+
+._imageWrapper_uazmk_922:hover ._editImageToolbar_uazmk_935 {
+  @apply !inline-flex bg-transparent;
+}
+
+._codeMirrorWrapper_uazmk_391 {
+  @apply !my-1;
+}
+
+._selectTrigger_uazmk_307 {
+  @apply !rounded-md !bg-[#161b22] !text-[#b1bac4] !border-white/10;
+}
+
+._toolbarButtonSelectTrigger_uazmk_306 {
+  @apply !rounded-md !text-[#b1bac4];
+}
+
+.mdxeditor-popup-container > div {
+  @apply !shadow-lg !bg-[#161b22] !border !border-white/10;
+}
+
+.mdxeditor-popup-container div {
+  @apply max-h-[55vh] overflow-y-auto rounded-md !text-[#e6edf3];
+}
+
+._codeMirrorWrapper_uazmk_391 {
+  @apply !p-0;
+}
+
+._codeMirrorToolbar_uazmk_408 {
+  @apply !bg-transparent;
+}
+
+._codeMirrorToolbar_uazmk_408 * {
+  @apply h-6 cursor-pointer;
+}
+
+._codeMirrorToolbar_uazmk_408 svg {
+  @apply !text-[#b1bac4] size-4;
+}
+
+._codeMirrorToolbar_uazmk_408 > button {
+  @apply hover:bg-white/10 rounded p-1 hover:transition-all;
+}
+
+._codeMirrorToolbar_uazmk_408
+  ._tooltipTrigger_uazmk_676
+  ._selectTrigger_uazmk_307 {
+  @apply bg-[#161b22] text-[#b1bac4] w-fit;
+}
+
+.cm-editor {
+  @apply !bg-[#0d1117] !pt-6;
+}
+
+.cm-content {
+  @apply text-sm !text-[#e6edf3];
+}
+
+.cm-content::selection * {
+  @apply !text-inherit;
+}
+
+.cm-gutterElement {
+  @apply !text-[#7d8590];
+}
+
+.cm-activeLineGutter {
+  @apply !bg-white/5;
+}
+
+.mdxeditor-source-editor > .cm-editor {
+  @apply bg-white;
+}
+
+.mdxeditor-source-editor .cm-gutterElement {
+  @apply text-inherit;
+}
+
+.mdxeditor-source-editor .cm-activeLineGutter {
+  @apply !bg-black/10;
+}
+
+._tableColumnEditorTrigger_uazmk_743 {
+  @apply hover:!bg-white/10 !cursor-pointer !p-0 align-middle !transition-all;
+}
+
+._tableToolsColumn_uazmk_821 {
+  @apply align-middle;
+}
+
+._tableToolsColumn_uazmk_821 > button > svg {
+  @apply !size-5;
+}
+
+._iconButton_uazmk_456 {
+  @apply !cursor-pointer;
+}
+
+._toolCell_uazmk_724 > button {
+  @apply !mx-0 !px-0;
+}
+
+._addColumnButton_uazmk_746 {
+  @apply !cursor-pointer;
+}
+
+._addRowButton_uazmk_745 {
+  @apply !cursor-pointer;
+}
+
+._actionButton_uazmk_694 {
+  @apply !cursor-pointer;
+}
+
+._tableColumnEditorPopoverContent_uazmk_601 {
+  @apply !overflow-hidden !p-0;
+}
+
+._linkDialogPopoverContent_uazmk_600 {
+  @apply !overflow-hidden !p-0;
+}
+
+._linkDialogPopoverContent_uazmk_600 > button {
+  @apply hover:!bg-white/10 !transition-all;
+}
+
+._linkDialogPreviewAnchor_uazmk_653 {
+  @apply px-2;
+}
+
+._tableColumnEditorToolbar_uazmk_789 button:not([data-state='on']) {
+  @apply hover:!bg-white/10 !transition-all;
+}
+
+._linkDialogPreviewAnchor_uazmk_653 {
+  @apply !transition-all;
+}

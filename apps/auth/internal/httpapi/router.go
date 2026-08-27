@@ -50,6 +50,10 @@ func NewRouter(h *Handler, lim *Limiter, log *slog.Logger) http.Handler {
 	r.With(lim.Middleware(PathRefresh, refreshPerMinute, rateWindow)).
 		Post(PathRefresh, handle(log, h.Refresh))
 
+	// Google and GitHub sign-in, registered in oauth.go — which owns their
+	// credentials, their rate limit and the 503 a deployment without them serves.
+	mountOAuth(r, h, lim, log)
+
 	// chi's defaults answer these with a bare text body; the envelope is what
 	// every other response from this service looks like, and a client that
 	// parses `error.code` should not have to special-case a typo in a URL.

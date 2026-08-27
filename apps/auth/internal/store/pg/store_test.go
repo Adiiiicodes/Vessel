@@ -333,3 +333,51 @@ func TestStoreSessionExpiry(t *testing.T) {
 
 func pgLower(s string) string { return lower(s) }
 func pgUpper(s string) string { return upper(s) }
+
+// The provider lookup is step one of every OAuth sign-in. It must find the row
+// by the pair, and must NOT find it by provider_id alone.
+func TestStoreFindUserByProvider(t *testing.T) {
+	ctx := context.Background()
+	email := uniqueEmail(t)
+	sub := fmt.Sprintf("provider-sub-%d", time.Now().UnixNano())
+
+	created, err := store.CreateOAuthUser(ctx, email, "Sam", "google", sub)
+	if err != nil {
+		t.Fatalf("CreateOAuthUser: %v", err)
+	}
+	if !created.EmailVerified {
+		t.Error("an OAuth account is created already verified — the provider proved the address")
+	}
+	if !created.IsOAuthOnly() {
+		t.Error("an OAuth account must have a NULL password hash")
+	}
+
+	got, err := store.FindUserByProvider(ctx, "google", sub)
+	if err != nil {
+		t.Fatalf("FindUserByProvider: %v", err)
+	}
+	if got.ID != created.ID {
+		t.Errorf("FindUserByProvider = %s, want %s", got.ID, created.ID)
+	}
+
+	// Provider ids are unique only within a provider. Matching on the id alone
+	// would sign a Google user in as whoever holds the same number on GitHub.
+	if _, err := store.FindUserByProvider(ctx, "github", sub); err != pg.ErrNotFound {
+		t.Errorf("the same id under another provider returned %v, want ErrNotFound", err)
+	}
+}
+
+// A password account has provider = 'email' and provider_id = NULL. NULL is not
+// equal to anything — including the empty string a caller might pass — so it
+// can never be reached through the provider lookup.
+func TestStoreFindUserByProviderIgnoresPasswordAccounts(t *testing.T) {
+	ctx := context.Background()
+	if _, err := store.CreateUser(ctx, uniqueEmail(t), "hash", "Sam"); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	for _, id := range []string{"", "null", "NULL"} {
+		if _, err := store.FindUserByProvider(ctx, "email", id); err != pg.ErrNotFound {
+			t.Errorf("FindUserByProvider(email, %q) = %v, want ErrNotFound", id, err)
+		}
+	}
+}

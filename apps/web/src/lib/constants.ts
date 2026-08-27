@@ -1,0 +1,88 @@
+/**
+ * Configuration constants for environment, URLs and application settings.
+ * Features:
+ * - Environment detection
+ * - API endpoint URLs
+ * - App metadata
+ */
+
+export const IS_DEV_ENV =
+  process.env.NEXT_PUBLIC_ENV === 'development' ||
+  process.env.NODE_ENV === 'development';
+
+export const BASE_CLIENT_URL =
+  process.env.NEXT_PUBLIC_CLIENT_URL || 'http://localhost:3000';
+
+/**
+ * The edge origin of the TypeScript API — auth, projects, teams, workspaces.
+ *
+ * There is no `/api` prefix any more: Caddy routes `api.vessel.localhost` to the
+ * API directly, so the paths written at each call site (`/auth/login`,
+ * `/projects`, `/teams/:id`, `/workspaces/:id/heartbeat`) are the API's own
+ * routes rather than routes-behind-a-prefix. Codex pointed this at
+ * `http://localhost:2000/api`.
+ */
+export const API_BASE_URL =
+  process.env.NEXT_PUBLIC_API_URL || 'https://api.vessel.localhost';
+
+/**
+ * The realtime hub's WebSocket endpoint.
+ *
+ * Derived from the API origin by default — the hub is reached through the same
+ * edge host, at `/ws` — because two variables that must agree are one more
+ * thing a deploy can get half right. Set NEXT_PUBLIC_WS_URL to override when the
+ * hub is somewhere else.
+ */
+function deriveWsUrl(apiUrl: string): string {
+  try {
+    const url = new URL(apiUrl);
+    url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:';
+    url.pathname = '/ws';
+    url.search = '';
+    url.hash = '';
+    return url.toString().replace(/\/$/, '');
+  } catch {
+    return 'wss://api.vessel.localhost/ws';
+  }
+}
+
+export const WS_URL = process.env.NEXT_PUBLIC_WS_URL || deriveWsUrl(API_BASE_URL);
+
+export const NAME_MAX_LENGTH = 64;
+
+export const SITE_NAME = 'CodeX - Code Collaboration Platform';
+export const SITE_DESCRIPTION =
+  'Your collaborative coding space, reimagined. Code together now on CodeX.';
+export const INVITED_DESCRIPTION =
+  'You have been invited to a project. Happy coding!';
+export const LATENCY_TEST_TITLE = 'Server Latency Test';
+export const LATENCY_TEST_DESCRIPTION =
+  'Test your latency to the CodeX server.';
+export const NAME = 'CodeX';
+export const PORTFOLIO_URL = 'https://nextechdigital.in';
+export const CONTACT_URL = 'https://nextechdigital.in/contact';
+export const REPO_URL = 'https://github.com/Adiiiicodes/codex';
+export const GITHUB_URL = 'https://github.com/Adiiiicodes';
+
+export const EDITOR_SETTINGS_KEY = 'editor-settings';
+
+export const PRE_INSTALLED_LIBS = [
+  { name: 'Tailwind CSS', version: '4.x' },
+  { name: 'Animate.css', version: '4.x' },
+  { name: 'AOS', version: '2.x' },
+  { name: 'Swiper', version: '11.x' },
+  { name: 'HTMX', version: '2.x' },
+  { name: 'Lucide Icons', version: '0.x' },
+  { name: 'Alpine.js', version: '3.x' },
+  { name: 'GSAP', version: '3.x' },
+  { name: 'Popper', version: '2.x' },
+  { name: 'Tippy.js', version: '6.x' },
+  { name: 'React', version: '18.x' },
+  { name: 'React DOM', version: '18.x' },
+  { name: 'PropTypes', version: '15.x' },
+  { name: 'Recharts', version: '2.x' },
+  { name: 'Chart.js', version: '4.x' },
+  { name: 'Lodash', version: '4.x' },
+  { name: 'Day.js', version: '1.x' },
+  { name: 'Sortable.js', version: '1.x' },
+];

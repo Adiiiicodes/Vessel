@@ -1,0 +1,214 @@
+/**
+ * Monaco editor service functions for editor lifecycle and configuration.
+ * Features:
+ * - Theme management
+ * - Editor initialization
+ * - Event handling
+ * - Socket integration for real-time collaboration
+ */
+
+import type { Dispatch, RefObject, SetStateAction } from 'react';
+
+import type { Monaco } from '@monaco-editor/react';
+import type * as monaco from 'monaco-editor';
+import themeList from 'monaco-themes/themes/themelist.json';
+import type { Socket } from '@/lib/socket';
+import { toast } from 'sonner';
+
+import { ClientEvents } from '@vessel/contract';
+
+import { EDITOR_SETTINGS_KEY } from '@/lib/constants';
+import type { StatusBarCursorPosition } from '@/components/status-bar';
+
+/**
+ * Handle the Monaco editor before mounting.
+ * @param monaco Monaco instance.
+ */
+export const handleBeforeMount = (monaco: Monaco): void => {
+  Object.entries(themeList).forEach(([key, value]) => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const themeData = require(`monaco-themes/themes/${value}.json`);
+    monaco.editor.defineTheme(key, themeData);
+  });
+};
+
+/**
+ * Handle the Monaco editor after mounting.
+ * @param editor Monaco editor instance
+ * @param monaco Monaco instance
+ * @param disposablesRef Disposables reference for cleanup
+ * @param setCursorPosition Cursor position setter
+ * @param defaultCode Default code to set
+ * @param socket Socket instance for real-time sync
+ * @param currentFileRef Reference to current file path
+ * @param revisionRef Reference to the open file's last known revision
+ * @param onExplainRequest Callback fired when user chooses "Explain Selection (AI)"
+ */
+export const handleOnMount = (
+  editor: monaco.editor.IStandaloneCodeEditor,
+  monaco: Monaco,
+  disposablesRef: RefObject<monaco.IDisposable[]>,
+  setCursorPosition: Dispatch<SetStateAction<StatusBarCursorPosition>>,
+  defaultCode?: string,
+  socket?: Socket | null,
+  currentFileRef?: RefObject<string | null>,
+  revisionRef?: RefObject<number>,
+  onExplainRequest?: (selection: string) => void,
+): void => {
+  if (defaultCode) {
+    editor.setValue(defaultCode);
+  }
+  editor.focus();
+
+  editor.updateOptions({
+    cursorSmoothCaretAnimation: 'on',
+    fontFamily: "GeistMono, Consolas, 'Courier New', monospace",
+  });
+
+  const savedSettings = localStorage.getItem(EDITOR_SETTINGS_KEY);
+
+  if (savedSettings) {
+    try {
+      const parsed = JSON.parse(savedSettings) as Record<string, unknown>;
+      editor.updateOptions(parsed);
+    } catch (error) {
+      console.error('Failed to load saved settings:', error);
+    }
+  }
+
+  editor.getModel()?.setEOL(monaco.editor.EndOfLineSequence.LF);
+
+  // Disable unwanted validations
+  monaco.languages.typescript.typescriptDefaults.setDiagnosticsOptions({
+    diagnosticCodesToIgnore: [
+      2792, // Ignore "Cannot find module" error
+    ],
+  });
+
+  // Cursor position tracking and socket emission
+  const cursorSelectionDisposable = editor.onDidChangeCursorSelection((e) => {
+    setCursorPosition({
+      line: e.selection.positionLineNumber,
+      column: e.selection.positionColumn,
+      selected: editor.getModel()?.getValueLengthInRange(e.selection) || 0,
+    });
+
+    // Emit cursor position to the hub. Two frames, not one: the contract split
+    // codex's `cursor-position` into `cursor:update` and `selection:update`,
+    // and a null selection is how a stale remote highlight gets cleared.
+    if (socket?.connected && currentFileRef?.current) {
+      const path = currentFileRef.current;
+
+      socket.emit(ClientEvents.CursorUpdate, {
+        path,
+        position: {
+          line: e.selection.positionLineNumber,
+          column: e.selection.positionColumn,
+        },
+      });
+
+      socket.emit(ClientEvents.SelectionUpdate, {
+        path,
+        selection: e.selection.isEmpty()
+          ? null
+          : {
+              start: {
+                line: e.selection.startLineNumber,
+                column: e.selection.startColumn,
+              },
+              end: {
+                line: e.selection.endLineNumber,
+                column: e.selection.endColumn,
+              },
+            },
+      });
+    }
+  });
+
+  const scrollDisposable = editor.onDidScrollChange(() => {
+    // Scroll sync could be implemented here if needed
+  });
+
+  // Add Ctrl+S keybinding for save
+  const saveAction = editor.addAction({
+    id: 'save-file',
+    label: 'Save File',
+    keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
+    run: () => {
+      if (!socket?.connected || !currentFileRef?.current) {
+        toast.warning('Cannot save: not connected or no file open');
+        return;
+      }
+      const content = editor.getValue();
+      socket.emit(ClientEvents.FileWrite, {
+        path: currentFileRef.current,
+        content,
+      });
+      toast.success('File saved');
+    },
+  });
+
+  // AI "Explain Selection" context menu action
+  if (onExplainRequest) {
+    const explainAction = editor.addAction({
+      id: 'ai-explain-selection',
+      label: 'Explain Selection (AI)',
+      contextMenuGroupId: 'ai',
+      contextMenuOrder: 1,
+      precondition: 'editorHasSelection',
+      run: (ed) => {
+        const sel = ed.getSelection();
+        if (!sel) return;
+        const selectedText = ed.getModel()?.getValueInRange(sel);
+        if (selectedText) onExplainRequest(selectedText);
+      },
+    });
+    disposablesRef.current.push(explainAction);
+  }
+
+  disposablesRef.current.push(cursorSelectionDisposable);
+  disposablesRef.current.push(scrollDisposable);
+  disposablesRef.current.push(saveAction);
+};
+
+/**
+ * Handle changes in the editor.
+ * @param value Current value in the editor.
+ * @param ev Editor change event.
+ * @param skipUpdateRef Skip update reference.
+ * @param socket Socket instance for real-time sync.
+ * @param currentFileRef Reference to current file path.
+ * @param revisionRef Reference to the open file's last known revision.
+ */
+export const handleOnChange = (
+  value: string | undefined,
+  ev: monaco.editor.IModelContentChangedEvent,
+  skipUpdateRef: RefObject<boolean>,
+  socket?: Socket | null,
+  currentFileRef?: RefObject<string | null>,
+  revisionRef?: RefObject<number>,
+): void => {
+  if (skipUpdateRef.current) return;
+
+  // Emit the edits themselves, ordered by the revision they were made against.
+  // codex sent the whole file plus an untyped `diff` field nothing ever read;
+  // `file:change` sends only the ranges, and the server rejects a frame whose
+  // revision is already behind.
+  if (socket?.connected && currentFileRef?.current && value !== undefined) {
+    socket.emit(ClientEvents.FileChange, {
+      path: currentFileRef.current,
+      revision: revisionRef?.current ?? 0,
+      edits: ev.changes.map((change) => ({
+        start: {
+          line: change.range.startLineNumber,
+          column: change.range.startColumn,
+        },
+        end: {
+          line: change.range.endLineNumber,
+          column: change.range.endColumn,
+        },
+        text: change.text,
+      })),
+    });
+  }
+};

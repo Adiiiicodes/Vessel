@@ -75,6 +75,26 @@ func (s *Store) FindUserByID(ctx context.Context, id string) (*User, error) {
 	return scanUser(s.db.QueryRow(ctx, `SELECT `+userCols+` FROM users WHERE id = $1`, id))
 }
 
+// FindUserByProvider looks a user up by the identity a third party vouched for.
+//
+// `WHERE provider = $1 AND provider_id = $2`, exactly as
+// `AuthRepository.findUserByProviderId` does. It is the FIRST of the three
+// lookups an OAuth sign-in makes, and the only one whose key cannot change
+// under the user: a provider id is permanent, an email address is not.
+//
+// BOTH columns are in the predicate, not just provider_id. Provider ids are
+// unique only WITHIN a provider — they are Google's numbering and GitHub's,
+// which know nothing of each other — so a `sub` that happened to collide with a
+// GitHub account id would otherwise sign one person in as another.
+//
+// A password account matches nothing here: its provider_id is NULL, and NULL is
+// not equal to anything, including the empty string.
+func (s *Store) FindUserByProvider(ctx context.Context, provider, providerID string) (*User, error) {
+	return scanUser(s.db.QueryRow(ctx,
+		`SELECT `+userCols+` FROM users WHERE provider = $1 AND provider_id = $2`,
+		provider, providerID))
+}
+
 // CreateUser inserts a password account.
 //
 // The email is stored LOWERCASED (`LOWER($2)`), so the case-insensitive lookup
