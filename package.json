@@ -11,7 +11,8 @@
     "build": "pnpm -r --if-present build",
     "migrate": "tsx scripts/migrate.ts",
     "check:env": "tsx scripts/check-env.ts",
-    "contract:sync": "tsx scripts/check-contract-sync.ts"
+    "contract:sync": "tsx scripts/check-contract-sync.ts",
+    "check:contract": "tsx scripts/check-contract-sync.ts"
   },
   "devDependencies": {
     "tsx": "4.19.2",
