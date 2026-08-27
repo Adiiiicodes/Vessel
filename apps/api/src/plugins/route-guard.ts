@@ -54,6 +54,9 @@ const PUBLIC_ROUTES: ReadonlySet<string> = new Set([
   // outside production, so this entry is unreachable there. Listing it here
   // rather than weakening the guard keeps "what is public" in one place.
   '/dev/workspaces',
+  '/dev/workspaces/:id/stop',
+  '/dev/workspaces/:id/resume',
+  '/dev/workspaces/:id',
 
   // OAuth provider redirects — identity is carried by a single-use `state`
   // token, not a Bearer (the browser redirect can't attach an Authorization

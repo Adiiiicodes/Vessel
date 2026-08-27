@@ -11438,12 +11438,30 @@ export class SandboxPipelineService {
     // nothing was ever persisted to the volume) is equally unbootable here, so
     // we turn it into an explicit error too — a resume must never report success
     // with a blank preview.
-    const { fileCount } = await this.timedStep(projectId, 'hydrate_volume', true, () =>
-      this.volumes.hydrateWorkspace(containerId, projectId),
+    // NO RESTORE ON RESUME (ADR-0002) — ONLY THE CHECK THAT MADE IT SAFE.
+    //
+    // `/app` IS the workspace volume, bound at container creation, so the code
+    // is already there the moment the container starts. Restoring it copied the
+    // volume ON TOP OF ITSELF: tar it out through a helper, chown the copy to
+    // 1100, stream it back into the directory it came from. **17.4 s** of a 30 s
+    // wake budget, measured on the T046 resume, to arrive at the bytes that were
+    // already in place.
+    //
+    // Its two side effects are also obsolete. The ownership remap existed
+    // because the volume stored /app as root and the sandbox could not chown
+    // (T042: one owner, and CAP_CHOWN is granted). The exec-bit restore existed
+    // because tar dropped the modes on the way through — there is no tar now.
+    //
+    // The one thing worth keeping is the guard it carried: a volume with nothing
+    // in it is unbootable, and a resume must never report success over a blank
+    // preview. That was never the copy's doing — it was the entry count taken
+    // afterwards, which is a single `ls -A | wc -l`.
+    const fileCount = await this.timedStep(projectId, 'verify_workspace', true, () =>
+      this.volumes.countAppEntries(containerId),
     );
     if (fileCount === 0) {
       throw new Error(
-        `resume: project ${projectId} volume restored an empty /app — ` +
+        `resume: project ${projectId} has an empty /app — ` +
           `no persisted code to preview (was anything ever successfully generated?)`,
       );
     }
@@ -13930,8 +13948,24 @@ export class SandboxPipelineService {
     const generationId = randomUUID();
 
     const t0 = Date.now();
-    const { containerId, previewPort } = await this.warmPool.claimContainer(projectId);
+    const entry = await this.warmPool.claimContainer(projectId);
+    const { containerId, previewPort } = entry;
     const claimMs = Date.now() - t0;
+
+    // WRITE THE project_containers ROW, via the same call the resume path uses.
+    //
+    // Skipping this is survivable for a preview — the proxy falls back to the
+    // Redis ContainerState — and invisible until something asks the DATABASE
+    // about this workspace. Then everything does: stop, resume, delete and both
+    // reapers all start from `SELECT * FROM project_containers`, and a workspace
+    // with no row is one they cannot see. It read as "stop is a no-op" (T046).
+    await this.container.provisionContainer({
+      projectId,
+      userId,
+      generationId,
+      entry,
+      bridgeIp: entry.host,
+    });
 
     await this.container.setState(projectId, {
       projectId,
@@ -13959,6 +13993,16 @@ export class SandboxPipelineService {
     const bootMs = Date.now() - t2;
 
     const containerIp = await this.reachableHost(containerId);
+    // 'provisioning' → 'running' through the status funnel, which writes the
+    // typed columns and rolls the Redis cache forward together. Without it the
+    // row stays 'provisioning', where the inactivity reaper (running-only) never
+    // looks and the stale-provisioning reaper eventually collects it.
+    await this.container.transitionStatus({ projectId }, 'running', {
+      touchLastActiveAt: true,
+      containerId,
+      previewPort,
+      startedAt: Date.now(),
+    });
     await this.container.setState(projectId, { containerIp, port: previewPort, status: 'running' });
 
     this.log.info(

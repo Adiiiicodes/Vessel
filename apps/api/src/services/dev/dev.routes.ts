@@ -105,4 +105,62 @@ export async function devRoutes(fastify: FastifyInstance): Promise<void> {
       }
     },
   );
+
+  // ── Sleep and wake (T046) ────────────────────────────────────────────────
+  //
+  // The three states a workspace can be in, each reachable on its own so the
+  // transitions can be measured rather than argued about. Stop leaves the
+  // container `exited`; resume starts THAT container back up; delete is the only
+  // thing that removes it.
+
+  fastify.post(
+    '/workspaces/:id/stop',
+    async (request: FastifyRequest<{ Params: { id: string } }>, reply) => {
+      const startedAt = Date.now();
+      await fastify.containerService.stopProjectContainer(request.params.id);
+      return reply.send({ workspaceId: request.params.id, stoppedInMs: Date.now() - startedAt });
+    },
+  );
+
+  fastify.post(
+    '/workspaces/:id/resume',
+    async (request: FastifyRequest<{ Params: { id: string } }>, reply) => {
+      const projectId = request.params.id;
+      const startedAt = Date.now();
+      try {
+        const r = await fastify.resumeService.resume(projectId);
+        const suffix = fastify.config.preview.hostSuffix;
+        const secret = fastify.config.docker.previewTokenSecret;
+        const base = suffix ? `https://${r.previewPort}-${projectId}${suffix}/` : null;
+        const token = secret
+          ? signPreviewToken(projectId, DEV_USER_ID, Date.now() + 60 * 60 * 1000, secret)
+          : null;
+        return reply.send({
+          workspaceId: projectId,
+          previewPort: r.previewPort,
+          alreadyRunning: r.alreadyRunning,
+          previewUrlWithToken: base && token ? `${base}?preview_token=${token}` : base,
+          // The number this task exists to produce.
+          wakeMs: Date.now() - startedAt,
+        });
+      } catch (err) {
+        request.log.error({ err, projectId }, 'dev_workspace_resume_failed');
+        return reply.code(500).send({
+          error: 'resume_failed',
+          workspaceId: projectId,
+          wakeMs: Date.now() - startedAt,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+  );
+
+  fastify.delete(
+    '/workspaces/:id',
+    async (request: FastifyRequest<{ Params: { id: string } }>, reply) => {
+      // The ONLY path that removes the container.
+      await fastify.containerService.deleteProjectContainer(request.params.id);
+      return reply.send({ workspaceId: request.params.id, deleted: true });
+    },
+  );
 }

@@ -1024,19 +1024,20 @@ export class ContainerService {
     // Kept as long as it was needed, and no longer: it could turn a healthy stop
     // into a failure over a copy that is now a no-op.
 
-    // Stop THEN remove: the project's code is persisted in its volume
-    // (vsl-ws-<id>), so the container itself is disposable. Resume claims a
-    // FRESH warm container and BINDS that volume at /app (ADR-0002) — no
-    // rehydration step — so a leftover stopped container would only leak disk
-    // and a docker name. Force-remove right after the graceful stop.
-    try {
-      await container.remove({ force: true });
-    } catch (err) {
-      const msg = String(err);
-      if (!/no such container|already in progress|removal of container/i.test(msg)) {
-        this.log?.warn({ err, projectId, containerId: row.container_id }, 'inactivity_remove_docker_error');
-      }
-    }
+    // STOP, DO NOT REMOVE (T046). The container is kept in its `exited` state so
+    // resume can `docker start` it instead of rebuilding a workspace from a warm
+    // container.
+    //
+    // The previous reasoning was sound as far as it went: /app is the volume, so
+    // the container is disposable and a fresh one plus the same bind restores
+    // the same files. What it missed is everything OUTSIDE /app. A resumed
+    // workspace has to re-run the dev server's first compile, and on the T045
+    // measurement that first compile was 122-169 s — while claim + stage +
+    // deps + db together were under 4 s. Disposing of the container to save a
+    // docker name traded a name for two minutes of the user's time.
+    //
+    // Removal is now the DELETE path's job alone (deleteProjectContainer), which
+    // is the one place a workspace is genuinely finished with.
 
     // A clean stop, unconditionally: nothing can have been lost.
     await this.transitionStatus({ containerId: row.container_id }, 'stopped', {
@@ -1044,21 +1045,18 @@ export class ContainerService {
       touchLastStoppedAt: true,
     });
 
-    // Drop the warm_containers row for this now-removed container so the pool
-    // never hands out (or counts) a docker container that no longer exists —
-    // the refill loop rebuilds the deficit with a live one.
+    // The warm_containers row is still dropped. The container is kept, but it
+    // belongs to THIS workspace now — the claim rebound it to the project volume
+    // — so the pool must never count or hand it out again.
     await this.db
       .query(`DELETE FROM warm_containers WHERE container_id = $1`, [row.container_id] as unknown[])
       .catch((err: unknown) =>
         this.log?.warn({ err, containerId: row.container_id }, 'inactivity_warm_row_delete_failed'),
       );
 
-    // Release Redis port allocations — frees the ports for other warm/resumed
-    // containers.
-
     this.log?.info(
       { projectId, containerId: row.container_id },
-      'container_stopped_and_removed_for_inactivity',
+      'container_stopped_for_inactivity',
     );
   }
 
@@ -1696,6 +1694,67 @@ export class ContainerService {
 
 
     this.log?.info({ projectId, containerId: row.container_id }, 'project_container_stopped');
+  }
+
+  /**
+   * Start a workspace's OWN container back up, if it is still there (T046).
+   *
+   * Returns a PoolEntry so the resume path can treat a restart and a fresh warm
+   * claim identically from here on — same provisionContainer, same boot, same
+   * status funnel. Returns null when there is nothing to restart, which is the
+   * signal to fall back to claiming a warm container:
+   *
+   *   - no row, or no container id on it
+   *   - the container is gone (404) — removed by hand, pruned, or by a delete
+   *   - the container is somehow already running (the caller's own
+   *     'already_running' check owns that case; restarting would be wrong)
+   *
+   * A failure to START, on the other hand, is NOT swallowed into a null. Falling
+   * back would silently hand the user a fresh container while their old one sits
+   * there in an unknown state, holding the workspace volume it was bound to.
+   */
+  async restartProjectContainer(projectId: string): Promise<PoolEntry | null> {
+    const row = await this.fetchContainerRow(projectId);
+    if (!row?.container_id) return null;
+
+    let container;
+    let info;
+    try {
+      container = await resolveSandboxContainer(this.docker, row.container_id);
+      info = await container.inspect();
+    } catch (err) {
+      if ((err as { statusCode?: number })?.statusCode === 404) {
+        this.log?.info(
+          { projectId, containerId: row.container_id },
+          'restart_container_gone_falling_back_to_warm',
+        );
+        return null;
+      }
+      throw err;
+    }
+
+    if (info.State?.Running === true) return null;
+
+    const started = Date.now();
+    await container.start();
+    const bridgeIp = await this.readBridgeIp(
+      row.container_id,
+      this.config.docker.sandboxNetworkName,
+    );
+    if (!bridgeIp) {
+      throw new Error(`restarted container ${row.container_id} has no bridge IP`);
+    }
+    this.log?.info(
+      { projectId, containerId: row.container_id, bridgeIp, durationMs: Date.now() - started },
+      'project_container_restarted',
+    );
+    return {
+      containerId: row.container_id,
+      previewPort: CONTAINER_PREVIEW_PORT,
+      backendPort: BACKEND_INTERNAL_PORT,
+      imageId: info.Image ?? this.config.docker.warmPoolImage,
+      host: bridgeIp,
+    };
   }
 
   // ── Delete project container ──────────────────────────────────────────────

@@ -146,11 +146,12 @@ function makePipeline(opts: {
         : 'LAYOUT_PROBE_DONE\n';
   vi.spyOn(view, 'makeExec').mockReturnValue(async () => probeReply);
 
+  // T046: resume no longer RESTORES the volume (/app is the volume), it counts
+  // what is already there. A non-zero count is a bootable workspace.
   vi.spyOn(
-    (svc as unknown as { volumes: { hydrateWorkspace: () => Promise<{ fileCount: number }> } })
-      .volumes,
-    'hydrateWorkspace',
-  ).mockResolvedValue({ fileCount: 42 });
+    (svc as unknown as { volumes: { countAppEntries: () => Promise<number> } }).volumes,
+    'countAppEntries',
+  ).mockResolvedValue(42);
 
   return { svc, boot, recordRunning, updateOnTermination };
 }
@@ -298,17 +299,18 @@ describe('hydrateAndBootPreview — a resume that DOES boot is unchanged', () =>
     expect(updateOnTermination).not.toHaveBeenCalled();
   });
 
-  // Unchanged pre-existing contract, re-pinned here: an EMPTY restore throws
-  // before any boot, so it must never reach the new terminal write.
-  it('still throws on an empty volume restore without writing a termination', async () => {
+  // Unchanged pre-existing contract, re-pinned here: an EMPTY workspace throws
+  // before any boot, so it must never reach the new terminal write. T046 changed
+  // how emptiness is DETECTED (a count, not a restore) and nothing about what it
+  // means — a resume must not report success over a blank preview.
+  it('still throws on an empty workspace without writing a termination', async () => {
     const { svc, updateOnTermination } = makePipeline({ layout: 'single', webBoot: 'url' });
     vi.spyOn(
-      (svc as unknown as { volumes: { hydrateWorkspace: () => Promise<{ fileCount: number }> } })
-        .volumes,
-      'hydrateWorkspace',
-    ).mockResolvedValue({ fileCount: 0 });
+      (svc as unknown as { volumes: { countAppEntries: () => Promise<number> } }).volumes,
+      'countAppEntries',
+    ).mockResolvedValue(0);
 
-    await expect(resume(svc)).rejects.toThrow(/restored an empty \/app/);
+    await expect(resume(svc)).rejects.toThrow(/empty \/app/);
     expect(updateOnTermination).not.toHaveBeenCalled();
   });
 });

@@ -82,6 +82,8 @@ function makeDeps(opts: {
   rowFromBridge?: string | null;
   healthSequence?: Array<{ status: 'ok' | 'degraded' } | Error>;
   warmEntry?: PoolEntry | null;
+  /** T046: what restartProjectContainer returns. Undefined ⇒ null ⇒ warm claim. */
+  restartEntry?: PoolEntry | null;
   recoverable?: { recoverable: true } | { recoverable: false; reason: string };
   previewHostPort?: number | null;
   /** P2 — does the daemon still have the container the row names? Default yes. */
@@ -141,7 +143,15 @@ function makeDeps(opts: {
   // Resolves TRUE: the method now reports whether the dead reference was
   // actually cleared, and the acquire path refuses to re-enter on false.
   const clearDeadContainerRef = vi.fn().mockResolvedValue(true);
+  // T046: resume now tries to START THIS WORKSPACE'S OWN container before
+  // claiming a warm one. Default null — "nothing to restart" — so every test
+  // written against the warm-claim path keeps exercising exactly that path.
+  // `opts.restartEntry` opts a test into the restart branch.
+  const restartProjectContainer = vi
+    .fn()
+    .mockResolvedValue(opts.restartEntry === undefined ? null : opts.restartEntry);
   const containerService = {
+    restartProjectContainer,
     provisionContainer: provision,
     getProjectContainerBridgeIp,
     checkContainerRecoverable,
@@ -176,7 +186,7 @@ function makeDeps(opts: {
       shortHealthTimeoutMs: 50,
       healthTimeoutMs: 500,
     },
-    spies: { health, snapshotRestore, defaultHydrate, provision, claimContainer, release, getProjectContainerBridgeIp, checkContainerRecoverable, inspectPreviewHostPort, setState, transitionStatus, getContainerEndpoints, isProjectContainerAlive, clearDeadContainerRef, registrySet, registryGet },
+    spies: { health, snapshotRestore, defaultHydrate, provision, claimContainer, release, restartProjectContainer, getProjectContainerBridgeIp, checkContainerRecoverable, inspectPreviewHostPort, setState, transitionStatus, getContainerEndpoints, isProjectContainerAlive, clearDeadContainerRef, registrySet, registryGet },
   };
 }
 
@@ -194,6 +204,59 @@ afterEach(() => {
 });
 
 // ── Tests ──────────────────────────────────────────────────────────────────
+
+// ── T046 — sleep and wake, not destroy and rebuild ───────────────────────────
+//
+// The idle path used to STOP and then REMOVE the container, so every resume
+// rebuilt the workspace from a fresh warm container. The files were safe — /app
+// is the volume — but everything outside it was not, and the dev server's first
+// compile was measured at 122-169 s against a sub-4 s claim/stage/deps/db. The
+// container is now kept, and resume starts THAT one.
+//
+// Both branches matter, so both are pinned: the warm claim is still the correct
+// answer when there is nothing to restart, and it must not be reachable when
+// there is.
+describe('ResumeService.resume — prefers the workspace own container', () => {
+  const scriptFor = () =>
+    makeScriptedDb(
+      [
+        rows([]),                                  // BEGIN
+        rows([{ acquired: true }]),                // try_advisory_xact_lock
+        rows([makeRow()]),                         // SELECT row FOR UPDATE
+        rows([]),                                  // UPDATE to 'resuming'
+        rows([]),                                  // COMMIT
+      ],
+      [rows([])],                                  // UPDATE to 'running'
+    );
+
+  it('starts the stopped container and never claims a warm one', async () => {
+    const restartEntry = makePoolEntry();
+    const scripted = scriptFor();
+    const { deps, spies } = makeDeps({ db: scripted.db, restartEntry });
+    const result = await new ResumeService(deps).resume('p-1');
+
+    expect(spies.restartProjectContainer).toHaveBeenCalledWith('p-1');
+    // The whole point: no warm container is consumed for a wake.
+    expect(spies.claimContainer).not.toHaveBeenCalled();
+    // Everything downstream is unchanged — same provision, same boot.
+    expect(spies.provision).toHaveBeenCalledOnce();
+    expect(spies.defaultHydrate).toHaveBeenCalledOnce();
+    expect(result.alreadyRunning).toBe(false);
+  });
+
+  it('falls back to a warm claim when the container is gone', async () => {
+    // `restartProjectContainer` returns null for a container the daemon no
+    // longer has — removed by hand, pruned, or destroyed by a delete. That is a
+    // rebuild, and it must still work.
+    const scripted = scriptFor();
+    const { deps, spies } = makeDeps({ db: scripted.db, restartEntry: null });
+    await new ResumeService(deps).resume('p-1');
+
+    expect(spies.restartProjectContainer).toHaveBeenCalledOnce();
+    expect(spies.claimContainer).toHaveBeenCalledOnce();
+    expect(spies.defaultHydrate).toHaveBeenCalledOnce();
+  });
+});
 
 describe('ResumeService.resume — happy path', () => {
   it('stopped → resuming → running with workspace boot + status flip', async () => {
@@ -219,11 +282,17 @@ describe('ResumeService.resume — happy path', () => {
     expect(spies.defaultHydrate).toHaveBeenCalledOnce();
     expect(spies.release).not.toHaveBeenCalled();
     // P3 — the relaunched container's preview target is published for the proxy,
-    // at the freshly provisioned host port.
+    // at the container's own address.
+    //
+    // T046: this asserted `127.0.0.1` and that was the bug. `previewPort` is the
+    // CONTAINER-INTERNAL 3000 since ADR-0001, and the API listens on 3000 too —
+    // so a resumed workspace published a target pointing at core-services' own
+    // port, and a registered target WINS over the synthesized one. Every preview
+    // after a resume was answered by the API's 404 handler.
     expect(spies.registrySet).toHaveBeenCalledWith(
       expect.objectContaining({
         projectId: 'p-1',
-        containerIp: '127.0.0.1',
+        containerIp: '172.20.0.5',
         ports: [{ name: 'web', port: 8101, visibility: 'private' }],
       }),
     );
@@ -315,9 +384,10 @@ describe('ResumeService.resume — already-running fast path', () => {
     expect(spies.registrySet).toHaveBeenCalledWith(
       expect.objectContaining({
         projectId: 'p-1',
-        // The published host port on loopback — what the proxy dials, NOT the
-        // bridge IP (nothing listens on bridgeIp:<hostPort>).
-        containerIp: '127.0.0.1',
+        // The container's own address, resolved through getContainerEndpoints —
+        // which answers 127.0.0.1 only under the Docker Desktop escape hatch,
+        // where ports genuinely are published.
+        containerIp: '172.20.0.5',
         ports: [{ name: 'web', port: 8100, visibility: 'private' }],
         strategy: 'web',
         status: 'ready',
@@ -355,7 +425,7 @@ describe('ResumeService.resume — already-running fast path', () => {
         strategy: 'expo-proxy',
         expUrl: 'exp://p-1.example',
         ports: [{ name: 'web', port: 8100, visibility: 'private' }],
-        containerIp: '127.0.0.1',
+        containerIp: '172.20.0.5',
       }),
     );
   });

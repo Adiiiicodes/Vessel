@@ -106,11 +106,12 @@ function makePipeline(opts: {
         : 'LAYOUT_PROBE_DONE\n';
   vi.spyOn(view, 'makeExec').mockReturnValue(async () => probeReply);
 
+  // T046: resume counts what is already in /app instead of restoring it (the
+  // volume IS /app). `fileCount: 0` is still how a test says "empty workspace".
   vi.spyOn(
-    (svc as unknown as { volumes: { hydrateWorkspace: () => Promise<{ fileCount: number }> } })
-      .volumes,
-    'hydrateWorkspace',
-  ).mockResolvedValue({ fileCount: opts.fileCount ?? 42 });
+    (svc as unknown as { volumes: { countAppEntries: () => Promise<number> } }).volumes,
+    'countAppEntries',
+  ).mockResolvedValue(opts.fileCount ?? 42);
 
   return { svc, boot, setState, inspectMobileHostPort, recordRunning, getEngine };
 }
@@ -235,9 +236,9 @@ describe('hydrateAndBootPreview — SINGLE layout is unchanged', () => {
 
   // Unchanged pre-existing contract: an empty restore is unbootable, and a
   // resume must never report success over a blank /app.
-  it('still throws on an empty volume restore before any boot', async () => {
+  it('still throws on an empty workspace before any boot', async () => {
     const { svc, boot } = makePipeline({ layout: 'dual', fileCount: 0 });
-    await expect(resume(svc)).rejects.toThrow(/restored an empty \/app/);
+    await expect(resume(svc)).rejects.toThrow(/empty \/app/);
     expect(boot).not.toHaveBeenCalled();
   });
 });

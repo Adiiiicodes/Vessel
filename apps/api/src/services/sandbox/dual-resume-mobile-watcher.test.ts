@@ -98,9 +98,9 @@ function makePipeline(opts: {
     opts.layout === 'dual' ? 'HAS_WEBSITE\nHAS_MOBILE_APP\nLAYOUT_PROBE_DONE\n' : 'LAYOUT_PROBE_DONE\n';
   vi.spyOn(view, 'makeExec').mockReturnValue(async () => probeReply);
   vi.spyOn(
-    (svc as unknown as { volumes: { hydrateWorkspace: () => Promise<{ fileCount: number }> } }).volumes,
-    'hydrateWorkspace',
-  ).mockResolvedValue({ fileCount: 42 });
+    (svc as unknown as { volumes: { countAppEntries: () => Promise<number> } }).volumes,
+    'countAppEntries',
+  ).mockResolvedValue(42);
 
   return { svc, view, setState, getState, inspectMobileHostPort, recordRunning };
 }

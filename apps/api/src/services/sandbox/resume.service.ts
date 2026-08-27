@@ -78,19 +78,23 @@ const HEALTH_POLL_INITIAL_MS = 250;
 const HEALTH_POLL_MAX_MS = 2_000;
 
 /**
- * Host the preview proxy dials a resumed dev server on.
+ * Where the proxy should dial to reach this workspace's dev server.
  *
- * The dev server listens on the container's FIXED :3000, which the launcher always
- * serves on its own `:3000` inside the sandbox network (ADR-0001), and
- * core-services runs `network_mode: host` in prod — so the published port is the
- * reachable endpoint in every environment. It is also exactly what the proxy
- * synthesizes for the web lane (`upstreamHost: '127.0.0.1'`, `port: state.port`).
+ * THIS WAS `127.0.0.1`, AND THAT IS NOW THE API ITSELF. The old reasoning was
+ * correct for the world it was written in: `previewPort` was a HOST port, so
+ * `bridgeIp:previewPort` had nothing listening on it. ADR-0001 inverted that —
+ * sandboxes publish nothing, `previewPort` is the CONTAINER-INTERNAL 3000, and
+ * the API also listens on 3000. So a resumed workspace registered a target
+ * pointing at the API's own port, a registered target WINS over the synthesized
+ * one, and every preview after a resume was served by core-services' 404
+ * handler over a dev server that was perfectly healthy.
  *
- * NOT the container's bridge IP: `previewPort` is a HOST port, so `bridgeIp:previewPort`
- * has nothing listening on it — and a registered target WINS over the synthesized one,
- * so publishing that pair would replace a working preview with a dead upstream.
+ * `getContainerEndpoints` is the one place that knows the difference: the
+ * container's bridge IP normally, and genuinely 127.0.0.1 under the Docker
+ * Desktop escape hatch where ports really are published. Falling back to
+ * 127.0.0.1 keeps the old behaviour when it cannot answer.
  */
-const PREVIEW_UPSTREAM_HOST = '127.0.0.1';
+const PREVIEW_UPSTREAM_FALLBACK_HOST = '127.0.0.1';
 
 export class ResumeService {
   private readonly healthTimeoutMs: number;
@@ -136,9 +140,25 @@ export class ResumeService {
     const userId = decision.row.user_id ?? '';
     let claimed: PoolEntry | null = null;
     try {
-      claimed = await this.step(projectId, 'claim_warm_container', () =>
-        this.deps.warmPool.claimContainer(projectId),
+      // RESTART THIS WORKSPACE'S OWN CONTAINER FIRST (T046).
+      //
+      // Since T046 the idle path stops a container instead of removing it, so
+      // the usual case here is that it is still present and merely exited.
+      // Starting it back up keeps everything outside /app — most importantly the
+      // dev server's compiled output — which is the difference between a wake
+      // and a rebuild.
+      //
+      // Falling back to a warm claim is still correct and still exercised: a
+      // container removed by hand, pruned, or destroyed by a delete returns null
+      // here, and the workspace rebuilds from its volume exactly as before.
+      claimed = await this.step(projectId, 'restart_container', () =>
+        this.deps.containerService.restartProjectContainer(projectId),
       );
+      if (!claimed) {
+        claimed = await this.step(projectId, 'claim_warm_container', () =>
+          this.deps.warmPool.claimContainer(projectId),
+        );
+      }
 
       // Provision binds the project + spawns the engine inside the container.
       const entry = claimed;
@@ -231,7 +251,7 @@ export class ResumeService {
       // the dev server is already up, so a Redis hiccup must not fail the resume.
       // (`transitionStatus` above already rolled the container-state cache forward,
       // so this path only needs the registry half of the routing.)
-      await this.registerPreviewTarget(projectId, PREVIEW_UPSTREAM_HOST, provisioned);
+      await this.registerPreviewTarget(projectId, bridgeIp, provisioned);
 
       this.deps.log?.info(
         {
@@ -648,7 +668,19 @@ export class ResumeService {
     } catch (err) {
       this.deps.log?.warn({ err, projectId }, 'resume_preview_state_refresh_failed');
     }
-    await this.registerPreviewTarget(projectId, PREVIEW_UPSTREAM_HOST, { previewPort });
+    await this.registerPreviewTarget(projectId, await this.previewUpstreamHost(containerId), {
+      previewPort,
+    });
+  }
+
+  /** The reachable address for this container, per the ADR-0001 note above. */
+  private async previewUpstreamHost(containerId: string): Promise<string> {
+    try {
+      const ep = await this.deps.containerService.getContainerEndpoints(containerId);
+      return ep?.host ?? PREVIEW_UPSTREAM_FALLBACK_HOST;
+    } catch {
+      return PREVIEW_UPSTREAM_FALLBACK_HOST;
+    }
   }
 
   /**

@@ -408,6 +408,18 @@ export class VolumeService {
    * number of top-level entries the volume tar carried, so the caller can tell
    * "empty volume" apart from "restored real code".
    */
+  /**
+   * Restore a workspace volume's contents INTO a container's /app.
+   *
+   * > [!warning] NOT ON THE RESUME PATH SINCE T046, and it must not go back.
+   * > `/app` is the volume (ADR-0002), so calling this on a normally-bound
+   * > container copies the volume onto itself — measured at 17.4 s for a
+   * > workspace whose files were already in place. Resume asks
+   * > `countAppEntries` instead.
+   *
+   * Kept as the restore primitive for a container whose /app is NOT the
+   * workspace volume — a backup restore, or a rebuild onto a fresh volume.
+   */
   async hydrateWorkspace(
     containerId: string,
     projectId: string,
@@ -519,11 +531,14 @@ export class VolumeService {
 
   /**
    * Count the top-level entries under /app inside the container (excluding `.`
-   * and `..`). Used post-hydrate to tell an empty-volume restore apart from a
-   * real one. Best-effort: a probe failure returns 0 (treated as empty), which
+   * and `..`). Best-effort: a probe failure returns 0 (treated as empty), which
    * is the safe/conservative reading for resume.
+   *
+   * Public since T046: it used to be hydrate's own way of telling an empty
+   * restore from a real one, and it is now what the resume path asks INSTEAD of
+   * restoring. See the note on hydrateWorkspace.
    */
-  private async countAppEntries(containerId: string): Promise<number> {
+  async countAppEntries(containerId: string): Promise<number> {
     try {
       const exec = await (await resolveSandboxContainer(this.docker, containerId)).exec({
         Cmd: ['sh', '-c', 'ls -A /app 2>/dev/null | wc -l'],
