@@ -41,6 +41,7 @@ import { registerDbViewerRoutes } from './services/dbviewer/routes/index.js';
 import { registerStatusRoutes } from './services/status/routes/index.js';
 import { registerDevRoutes } from './services/dev/index.js';
 import { registerWorkspaceRoutes } from './services/workspace/routes/index.js';
+import { registerTeamRoutes } from './services/team/routes/index.js';
 
 // Sandbox services
 import { StorageService } from './services/sandbox/storage.service.js';
@@ -260,6 +261,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     app.log.warn('dev_routes_registered');
   }
   await app.register(registerWorkspaceRoutes);
+  await app.register(registerTeamRoutes);
   await app.register(registerSandboxRoutes);
   await app.register(registerPreviewRoutes);
   await app.register(registerBillingRoutes);

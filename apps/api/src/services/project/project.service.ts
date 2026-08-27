@@ -179,11 +179,17 @@ export class ProjectsService {
     // Slim counterpart to getDetail for the 5s workspace poll — project row +
     // container row only, no findMessages call (that's the expensive part on
     // long-lived projects: every message ships with its full stream-event log).
+    //
+    // READ gate, so `findByIdForMember` (owner OR team member), not
+    // `findByIdForUser` (owner only). T077's rule in one line: reads follow
+    // membership, mutations and lifecycle stay with the owner. The full
+    // argument, including what this deliberately does not grant, is in
+    // services/team/membership.ts.
     async getStatus(
         projectId: string,
         userId: string,
     ): Promise<ProjectStatusDto> {
-        const project = await this.repo.findByIdForUser(projectId, userId);
+        const project = await this.repo.findByIdForMember(projectId, userId);
         if (!project) {
             throw new AppError('Project not found', {
                 code: 'PROJECT_NOT_FOUND',
@@ -202,11 +208,12 @@ export class ProjectsService {
         };
     }
 
+    // READ gate — membership, not ownership (T077). See getStatus above.
     async getDetail(
         projectId: string,
         userId: string,
     ): Promise<ProjectDetailDto> {
-        const project = await this.repo.findByIdForUser(projectId, userId);
+        const project = await this.repo.findByIdForMember(projectId, userId);
         if (!project) {
             throw new AppError('Project not found', {
                 code: 'PROJECT_NOT_FOUND',
@@ -270,6 +277,9 @@ export class ProjectsService {
         }
     }
 
+    // OWNER ONLY, and it stays that way. Deleting removes the volume and the
+    // artifact; team membership is a sharing decision, not a licence to destroy
+    // somebody's work. `findByIdForUser`, deliberately — see T077.
     async deleteProject(projectId: string, userId: string): Promise<void> {
         const project = await this.repo.findByIdForUser(projectId, userId);
         if (!project) {

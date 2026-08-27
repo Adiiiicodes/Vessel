@@ -315,6 +315,7 @@ describe('ProjectsService.listForUser', () => {
 
 describe('ProjectsService.getDetail', () => {
     let repo: {
+        findByIdForMember: ReturnType<typeof vi.fn>;
         findByIdForUser: ReturnType<typeof vi.fn>;
         findMessages: ReturnType<typeof vi.fn>;
         findContainerByProject: ReturnType<typeof vi.fn>;
@@ -323,6 +324,7 @@ describe('ProjectsService.getDetail', () => {
 
     beforeEach(() => {
         repo = {
+            findByIdForMember: vi.fn(),
             findByIdForUser: vi.fn(),
             findMessages: vi.fn(),
             findContainerByProject: vi.fn(),
@@ -337,7 +339,7 @@ describe('ProjectsService.getDetail', () => {
     });
 
     it('throws PROJECT_NOT_FOUND when project does not exist or not owned', async () => {
-        repo.findByIdForUser.mockResolvedValue(null);
+        repo.findByIdForMember.mockResolvedValue(null);
 
         await expect(svc.getDetail('p1', 'u1')).rejects.toMatchObject({
             code: 'PROJECT_NOT_FOUND',
@@ -345,8 +347,31 @@ describe('ProjectsService.getDetail', () => {
         });
     });
 
+    // T077 — WHICH GATE, not just that there is one.
+    //
+    // getDetail is a READ, so it resolves through membership: the owner, or a
+    // member of the team the project is attached to. Asserting the call is the
+    // only way to pin that, because both methods return the same row shape and
+    // a revert to the owner-only gate would leave every other test in this file
+    // green while quietly making a shared workspace unreadable to the teammate
+    // it was shared with.
+    //
+    // The negative half matters as much: `findByIdForUser` is still the gate for
+    // patch, delete, resume and stop, and getDetail reaching for it would be the
+    // regression, not a redundancy.
+    it('resolves through the MEMBERSHIP gate, not the ownership one', async () => {
+        repo.findByIdForMember.mockResolvedValue(makeProjectRow({ id: 'p1' }));
+        repo.findMessages.mockResolvedValue([]);
+        repo.findContainerByProject.mockResolvedValue(null);
+
+        await svc.getDetail('p1', 'u1');
+
+        expect(repo.findByIdForMember).toHaveBeenCalledWith('p1', 'u1');
+        expect(repo.findByIdForUser).not.toHaveBeenCalled();
+    });
+
     it('returns project + messages + container with preview URL when running', async () => {
-        repo.findByIdForUser.mockResolvedValue(
+        repo.findByIdForMember.mockResolvedValue(
             makeProjectRow({
                 id: 'p1',
                 title: 'X',
@@ -394,7 +419,7 @@ describe('ProjectsService.getDetail', () => {
     });
 
     it('returns null previewUrl when container stopped', async () => {
-        repo.findByIdForUser.mockResolvedValue(makeProjectRow({ id: 'p1' }));
+        repo.findByIdForMember.mockResolvedValue(makeProjectRow({ id: 'p1' }));
         repo.findMessages.mockResolvedValue([]);
         repo.findContainerByProject.mockResolvedValue(
             makeContainerRow({ status: 'stopped', preview_port: null }),
@@ -408,7 +433,7 @@ describe('ProjectsService.getDetail', () => {
     });
 
     it('returns null container fields when no container row exists', async () => {
-        repo.findByIdForUser.mockResolvedValue(makeProjectRow({ id: 'p1' }));
+        repo.findByIdForMember.mockResolvedValue(makeProjectRow({ id: 'p1' }));
         repo.findMessages.mockResolvedValue([]);
         repo.findContainerByProject.mockResolvedValue(null);
 
@@ -424,7 +449,7 @@ describe('ProjectsService.getDetail', () => {
     });
 
     it('does not throw on a row with a null last_activity_at (falls back to created_at)', async () => {
-        repo.findByIdForUser.mockResolvedValue(
+        repo.findByIdForMember.mockResolvedValue(
             makeProjectRow({
                 id: 'p1',
                 last_activity_at: null as unknown as Date,
@@ -441,7 +466,7 @@ describe('ProjectsService.getDetail', () => {
     });
 
     it('does not 500 the whole detail when one message has a null/invalid created_at', async () => {
-        repo.findByIdForUser.mockResolvedValue(makeProjectRow({ id: 'p1' }));
+        repo.findByIdForMember.mockResolvedValue(makeProjectRow({ id: 'p1' }));
         const goodMsg: ProjectMessageRow = {
             id: 'm1',
             project_id: 'p1',
@@ -477,7 +502,7 @@ describe('ProjectsService.getDetail', () => {
         const original = process.env.PREVIEW_BASE_URL;
         process.env.PREVIEW_BASE_URL = 'https://preview.example.com/sandbox/proxy';
         try {
-            repo.findByIdForUser.mockResolvedValue(makeProjectRow({ id: 'p1' }));
+            repo.findByIdForMember.mockResolvedValue(makeProjectRow({ id: 'p1' }));
             repo.findMessages.mockResolvedValue([]);
             repo.findContainerByProject.mockResolvedValue(
                 makeContainerRow({ status: 'running', preview_port: 9000 }),
@@ -508,7 +533,7 @@ describe('ProjectsService.getDetail', () => {
 // gets a narrow veto — these three rules and nothing more.
 describe('ProjectsService.getDetail — the live container state vetoes a dead preview', () => {
     let repo: {
-        findByIdForUser: ReturnType<typeof vi.fn>;
+        findByIdForMember: ReturnType<typeof vi.fn>;
         findMessages: ReturnType<typeof vi.fn>;
         findContainerByProject: ReturnType<typeof vi.fn>;
     };
@@ -517,11 +542,11 @@ describe('ProjectsService.getDetail — the live container state vetoes a dead p
 
     beforeEach(() => {
         repo = {
-            findByIdForUser: vi.fn(),
+            findByIdForMember: vi.fn(),
             findMessages: vi.fn(),
             findContainerByProject: vi.fn(),
         };
-        repo.findByIdForUser.mockResolvedValue(makeProjectRow({ id: 'p1' }));
+        repo.findByIdForMember.mockResolvedValue(makeProjectRow({ id: 'p1' }));
         repo.findMessages.mockResolvedValue([]);
         repo.findContainerByProject.mockResolvedValue(
             makeContainerRow({ status: 'running', preview_port: 8104 }),

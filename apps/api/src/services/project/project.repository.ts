@@ -19,6 +19,7 @@ import type {
     MessageAttachment,
 } from './types/project.types.js';
 import { toIsoOrNull } from './utils/project.util.js';
+import { workspaceAccessPredicate } from '../team/membership.js';
 import {
     hasReasoningMarkup,
     stripReasoningBlocks,
@@ -337,6 +338,15 @@ export class ProjectsRepository {
 
     // ─── Projects: read ───────────────────────────────────────────────────────
 
+    /**
+     * OWNERSHIP. `projects.user_id` and nothing else.
+     *
+     * This is the gate for every operation that MUTATES a project or spends
+     * money on it — patch, delete, resume, stop — and for the Database tab.
+     * T077 added team membership as a READ rule only (see
+     * `findByIdForMember`); it deliberately did not widen this one. Team
+     * membership is reversible; a deleted workspace and its volume are not.
+     */
     async findByIdForUser(
         projectId: string,
         userId: string,
@@ -344,6 +354,31 @@ export class ProjectsRepository {
         const { rows } = await this.db.query<ProjectRow>(
             `SELECT * FROM projects WHERE id = $1 AND user_id = $2`,
             [projectId, userId],
+        );
+        return rows[0] ?? null;
+    }
+
+    /**
+     * ACCESS — the owner, OR a member of the team this project is attached to.
+     *
+     * The read counterpart of `findByIdForUser`, used by getDetail/getStatus.
+     * The predicate is imported, not rewritten, so the single-row gates, the
+     * list query below and the heartbeat cannot drift apart — the failure that
+     * would produce is a workspace a teammate can open but cannot see, or the
+     * reverse. See services/team/membership.ts for the rule and its limits.
+     *
+     * A project with `team_id IS NULL` matches on the owner branch alone, so
+     * this behaves exactly like `findByIdForUser` for every project that
+     * predates teams and every one never attached to one.
+     */
+    async findByIdForMember(
+        projectId: string,
+        userId: string,
+    ): Promise<ProjectRow | null> {
+        const { rows } = await this.db.query<ProjectRow>(
+            `SELECT p.* FROM projects p
+              WHERE p.id = $2 AND ${workspaceAccessPredicate('p', '$1')}`,
+            [userId, projectId],
         );
         return rows[0] ?? null;
     }
@@ -357,7 +392,11 @@ export class ProjectsRepository {
         containerStatuses?: string[];
     }): Promise<{ items: ProjectRowWithContainerStatus[]; nextCursor: string | null }> {
         const limit = args.limit ?? 20;
-        const conds: string[] = ['p.user_id = $1'];
+        // T077 — ACCESS, not ownership: the caller's own projects plus any
+        // reachable through a team they belong to. Same predicate the
+        // single-row gates use, so a list can never advertise a project the
+        // detail route would then 404, or hide one it would serve.
+        const conds: string[] = [workspaceAccessPredicate('p', '$1')];
         const params: unknown[] = [args.userId];
         let p = 2;
 
