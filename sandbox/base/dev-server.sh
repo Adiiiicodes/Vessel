@@ -37,12 +37,42 @@ CMDFILE="${3:?cmdfile required}"
 # exclusions in files.service.ts and the export zip keep it out of user output.
 LOCKDIR="${WORKDIR}/.dev-server.sup.lock"
 LOCKPID="${LOCKDIR}/pid"
+LOCKBOOT="${LOCKDIR}/boot"
+
+# A PID IS ONLY MEANINGFUL WITHIN ONE CONTAINER BOOT, AND THIS LOCK OUTLIVES ONE.
+#
+# The lock lives under WORKDIR, which is the workspace VOLUME — it survives the
+# container. Since T046 a workspace SLEEPS by stopping its container and wakes by
+# starting the same one, so a lock written before the sleep is still sitting there
+# on the wake, naming a pid from a namespace that no longer exists.
+#
+# `kill -0` on that pid is not a liveness check across that boundary; it is a
+# coin flip on whether the number has been reused. It was: after a wake, pid 147
+# was the agent's bun process, `kill -0 147` succeeded, and every supervisor from
+# then on logged "supervisor 147 already owns /app; exiting" and quit. The dev
+# server never started again for the life of the workspace.
+#
+# So the lock records WHICH BOOT wrote it. Field 22 of /proc/1/stat is pid 1's
+# start time, and pid 1 is created afresh by every `docker start` — a lock whose
+# boot token differs from the current one is stale by definition, whatever its
+# pid appears to be doing. An ABSENT token is treated as stale too: it means a
+# lock from an image that predates this fix, and the safe direction is to reclaim
+# (a wrongly-reclaimed lock costs a double-start the port guard catches; a
+# wrongly-honoured one costs the preview permanently).
+boot_id() {
+    _s="$(cat /proc/1/stat 2>/dev/null)" || { echo 0; return 0; }
+    # Strip through the comm field's closing paren — it can contain spaces —
+    # leaving starttime as the 20th remaining field.
+    echo "${_s##*) }" | awk '{print $20}'
+}
 
 claim_lock() {
     mkdir "$LOCKDIR" 2>/dev/null && return 0
-    # Existed. Live owner ⇒ we lose; dead owner ⇒ reclaim once and retry.
+    # Existed. Live owner FROM THIS BOOT ⇒ we lose; anything else ⇒ reclaim.
     oldpid="$(cat "$LOCKPID" 2>/dev/null || echo)"
-    if [ -n "$oldpid" ] && kill -0 "$oldpid" 2>/dev/null; then
+    oldboot="$(cat "$LOCKBOOT" 2>/dev/null || echo)"
+    if [ -n "$oldpid" ] && [ -n "$oldboot" ] && [ "$oldboot" = "$(boot_id)" ] \
+       && kill -0 "$oldpid" 2>/dev/null; then
         return 1
     fi
     rm -rf "$LOCKDIR" 2>/dev/null || true
@@ -55,6 +85,7 @@ if ! claim_lock; then
     exit 0
 fi
 echo $$ > "$LOCKPID" 2>/dev/null || true
+boot_id > "$LOCKBOOT" 2>/dev/null || true
 
 child=''
 # On a graceful stop, take the server down WITH us. A supervisor that exits and

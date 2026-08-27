@@ -11489,8 +11489,9 @@ export class SandboxPipelineService {
     // back YET", not "dead". A miss costs this project's next refine a cold
     // session, which is exactly today's behaviour — never a failed resume.
     //
-    // Started here and awaited AFTER the previews boot: it is a container process
-    // restart and they are npm/next work, so overlapping them costs nothing.
+    // Started here and NEVER awaited on the wake path — see the note where it
+    // used to be collected. It is a container process restart worth ~50 s, and
+    // the only thing that needs it is the next refine, which gates itself.
     // Called through a typeof guard, not a bare `.catch()`: a container service
     // without this method (older wiring, and every test double) would throw
     // SYNCHRONOUSLY on the call itself, before there is a promise to attach a
@@ -11566,6 +11567,15 @@ export class SandboxPipelineService {
           layout.webDir,
           true,
           backendPort,
+          false,
+          'web',
+          false,
+          undefined,
+          // A WAKE RETURNS ONCE THE DEV SERVER IS LAUNCHED, not once it serves.
+          // ADR-0003: 94 s of a 96.7 s wake was this wait, against 931 ms for
+          // everything else the platform does. The proxy covers the compile with
+          // its self-refreshing interstitial.
+          false,
         ),
       );
     } catch (err) {
@@ -11655,16 +11665,34 @@ export class SandboxPipelineService {
       }
     }
 
-    // Collect the session-DB reopen started before the boots above.
-    const opencodeReopened = await this.timedStep(projectId, 'opencode_session_reopen', true, () =>
-      opencodeRestart,
-    );
-    this.log.info(
-      { projectId, containerId, reopened: opencodeReopened },
-      opencodeReopened
-        ? 'resume_opencode_session_db_reopened'
-        : 'resume_opencode_session_db_reopen_missed_next_refine_runs_cold',
-    );
+    // The session-DB reopen is NOT collected here — it is left to finish on its
+    // own.
+    //
+    // It was awaited at this point on the reasoning above: "it is a container
+    // process restart and they are npm/next work, so overlapping them costs
+    // nothing". That was true while the preview boot took ~95 s and this hid
+    // entirely inside it — the step measured 0 ms. Once the wake stopped waiting
+    // for the dev server, the overlap vanished and this became **50.3 s of a
+    // 53.4 s wake**: the single thing standing between the user and their
+    // workspace, and it has nothing to do with either.
+    //
+    // What it buys is a WARM session for the next refine (~54% prompt-cache hit
+    // cold vs ~89% warm, ~3.8x the uncached input tokens — see the note at the
+    // reopen itself), and that consumer already has its own gate:
+    // `project.routes.ts` awaits `waitForEngineServices` before driving a refine.
+    // So nothing reads this any sooner for having been waited on here.
+    void opencodeRestart
+      .then((reopened) =>
+        this.log.info(
+          { projectId, containerId, reopened },
+          reopened
+            ? 'resume_opencode_session_db_reopened'
+            : 'resume_opencode_session_db_reopen_missed_next_refine_runs_cold',
+        ),
+      )
+      .catch((err: unknown) =>
+        this.log.warn({ err, projectId, containerId }, 'resume_opencode_session_db_reopen_failed'),
+      );
 
     // TERMINAL CHECK — the resume produced NO preview on ANY lane.
     //
@@ -12496,6 +12524,23 @@ export class SandboxPipelineService {
       dbProvisioned: boolean | null;
       seedPending: boolean;
     }) => void,
+    /**
+     * Whether to BLOCK until the dev server actually answers, or return as soon
+     * as it has been launched.
+     *
+     * True everywhere except a wake. A generation must not report a finished
+     * preview over a server that is still compiling — the user is watching that
+     * build happen, and the URL is the result.
+     *
+     * A WAKE is the opposite case, and ADR-0003 has the measurement: the whole
+     * platform side of a resume is 931 ms, and `devserver_ready` is 94 s of a
+     * 96.7 s wake. Blocking on it means "your workspace is awake" takes a minute
+     * and a half to say. The proxy already serves a self-refreshing interstitial
+     * for an unreachable upstream and kicks a heal, which is exactly the state a
+     * just-launched dev server is in — so the wake returns in about a second and
+     * the interstitial covers the compile.
+     */
+    awaitDevServer = true,
   ): Promise<string | null> {
     const internalPort = lane === 'mobile' ? MOBILE_DEV_SERVER_PORT : 3000;
     // Build the lane's public URL from its own host + host-published port.
@@ -13147,51 +13192,87 @@ export class SandboxPipelineService {
       };
     }
     const devServerHost = await this.reachableHost(containerId);
-    await this.timedStep(projectId, 'devserver_ready', resume, () =>
-      this.waitForDevServerReady(devServerHost, previewPort, readyOpts),
-    );
-    // AUTO-SEED (FIX-G part c). A verified-empty database and a verified-applied
-    // schema look identical from the outside: the generated loaders all
-    // `catch { return [] }`, so an app whose tables exist but hold no rows renders
-    // as a polished, completely empty product. The scaffold documents an
-    // `app/seed/route.ts` convention (see the web-crud-db AGENTS.md) whose whole
-    // job is to insert the app's initial dataset idempotently; hit it exactly ONCE,
-    // here, because it can only run through the app's OWN data layer — which needs
-    // the dev server up and is the only thing wired to reach Neon over the 443
-    // proxy shim. Gated on a verified schema apply and a once-only marker in the
-    // project volume, and best-effort: an unseeded app is far better than a
-    // preview that fails to boot.
-    if (dbProvision.seedPending) {
-      await this.timedStep(projectId, 'app_seed', resume, () =>
-        seedAppOnce(
-          { projectId, workDir, host: devServerHost, previewPort },
-          {
-            exec,
-            fetchSeed: async (url) => {
-              const res = await fetch(url, { signal: AbortSignal.timeout(SEED_TIMEOUT_MS) });
-              return { status: res.status, body: await res.text().catch(() => '') };
+    const waitReady = (): Promise<unknown> =>
+      this.timedStep(projectId, 'devserver_ready', resume, () =>
+        this.waitForDevServerReady(devServerHost, previewPort, readyOpts),
+      );
+
+    /**
+     * Everything that can only happen once the dev server actually answers.
+     * Extracted so the wake path can run it LATER, in the background, rather
+     * than not at all.
+     */
+    const afterReady = async (): Promise<void> => {
+      // AUTO-SEED (FIX-G part c). A verified-empty database and a verified-applied
+      // schema look identical from the outside: the generated loaders all
+      // `catch { return [] }`, so an app whose tables exist but hold no rows renders
+      // as a polished, completely empty product. The scaffold documents an
+      // `app/seed/route.ts` convention (see the web-crud-db AGENTS.md) whose whole
+      // job is to insert the app's initial dataset idempotently; hit it exactly ONCE,
+      // here, because it can only run through the app's OWN data layer — which needs
+      // the dev server up and is the only thing wired to reach Neon over the 443
+      // proxy shim. Gated on a verified schema apply and a once-only marker in the
+      // project volume, and best-effort: an unseeded app is far better than a
+      // preview that fails to boot.
+      if (dbProvision.seedPending) {
+        await this.timedStep(projectId, 'app_seed', resume, () =>
+          seedAppOnce(
+            { projectId, workDir, host: devServerHost, previewPort },
+            {
+              exec,
+              fetchSeed: async (url) => {
+                const res = await fetch(url, { signal: AbortSignal.timeout(SEED_TIMEOUT_MS) });
+                return { status: res.status, body: await res.text().catch(() => '') };
+              },
+              log: this.log,
             },
-            log: this.log,
-          },
-        ),
-      ).catch((err: unknown) => this.log.warn({ err, projectId }, 'app_seed_step_failed'));
+          ),
+        ).catch((err: unknown) => this.log.warn({ err, projectId }, 'app_seed_step_failed'));
+      }
+      // Register the live preview port in the Redis ContainerState the instant the
+      // dev server is confirmed healthy — INDEPENDENT of whether the terminal
+      // pipeline status (finalizeGeneration) ever runs. The preview proxy gates the
+      // web lane on (status==='running' && port); the warm-gen path otherwise never
+      // wrote `port`, so a reaped/aborted-but-serving preview 503'd 'not_registered'
+      // even though Postgres + the dev server were both correct. Best-effort: a
+      // Redis hiccup must not fail an otherwise-healthy preview.
+      try {
+        await this.container.setState(projectId, {
+          status: 'running',
+          containerId,
+          ...laneState(previewPort),
+        });
+      } catch (err) {
+        this.log.warn({ err, projectId, containerId, previewPort, lane }, 'preview_port_register_failed');
+      }
+    };
+
+    if (!awaitDevServer) {
+      // LAUNCH-AND-RETURN (the wake path). Register the port NOW: the proxy needs
+      // a target before it can serve anything, the interstitial included. Without
+      // this the lane answers 503 `not_registered`, which reads as broken rather
+      // than busy.
+      try {
+        await this.container.setState(projectId, {
+          status: 'running',
+          containerId,
+          ...laneState(previewPort),
+        });
+      } catch (err) {
+        this.log.warn({ err, projectId, containerId, previewPort, lane }, 'preview_port_register_failed');
+      }
+      // Watched but not waited on: the readiness timing still reaches the log, and
+      // the seed still runs once the server is genuinely up.
+      void waitReady()
+        .then(afterReady)
+        .catch((err: unknown) =>
+          this.log.warn({ err, projectId, previewPort, lane }, 'devserver_never_became_ready_after_wake'),
+        );
+      return laneUrl(previewPort);
     }
-    // Register the live preview port in the Redis ContainerState the instant the
-    // dev server is confirmed healthy — INDEPENDENT of whether the terminal
-    // pipeline status (finalizeGeneration) ever runs. The preview proxy gates the
-    // web lane on (status==='running' && port); the warm-gen path otherwise never
-    // wrote `port`, so a reaped/aborted-but-serving preview 503'd 'not_registered'
-    // even though Postgres + the dev server were both correct. Best-effort: a
-    // Redis hiccup must not fail an otherwise-healthy preview.
-    try {
-      await this.container.setState(projectId, {
-        status: 'running',
-        containerId,
-        ...laneState(previewPort),
-      });
-    } catch (err) {
-      this.log.warn({ err, projectId, containerId, previewPort, lane }, 'preview_port_register_failed');
-    }
+
+    await waitReady();
+    await afterReady();
     return laneUrl(previewPort);
   }
 

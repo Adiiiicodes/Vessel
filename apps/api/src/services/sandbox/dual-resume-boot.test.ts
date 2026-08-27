@@ -210,7 +210,14 @@ describe('hydrateAndBootPreview — SINGLE layout is unchanged', () => {
 
     expect(boot).toHaveBeenCalledTimes(1);
     expect(boot.mock.calls[0]?.[3]).toBe('/app');
-    expect(boot.mock.calls[0]?.[7]).toBeUndefined();
+    // The lane argument. It used to be left to its default because the resume
+    // path passed nothing after `backendPort`; it now passes `awaitDevServer`
+    // (the launch-and-return wake), so every positional in between is explicit.
+    // The property under test is unchanged: the single layout boots the WEB lane
+    // and never the mobile one.
+    expect(boot.mock.calls[0]?.[7]).toBe('web');
+    // ...and returns without waiting for the dev server to answer.
+    expect(boot.mock.calls[0]?.[10]).toBe(false);
     expect(inspectMobileHostPort).not.toHaveBeenCalled();
     expect(url).toBe(`https://${PROJECT}.preview.test/`);
   });

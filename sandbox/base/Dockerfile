@@ -174,7 +174,32 @@ RUN chmod 0755 /vessel-agent/bin/agent-server.sh /vessel-agent/bin/entrypoint.sh
 # dev-server.strategy.ts pinDevServerToInternalPort), and the platform's own
 # real builds set it explicitly too. Disobedience costs a throwaway directory
 # instead of the preview.
-ENV VESSEL_AGENT_PORT=8000 \
+# INSTALLING A PACKAGE, enforced the same way.
+#
+# A workspace's node_modules is a symlink FARM over the starter template's baked
+# tree in /opt/resources — root-owned, read-only image layer. That is what lets a
+# workspace boot without a multi-minute install, and it is also unwritable:
+# `npm install lodash` fails EACCES on its first rename inside a linked package.
+#
+# For a platform whose users add dependencies by asking for them, that is not a
+# corner case. The shims below put the fix on PATH: an install-like command
+# materializes the farm into a real tree first (~4.3 s, ~497 MB, once per
+# workspace), everything else — `npm run dev` above all — is untouched.
+#
+# On PATH rather than documented, for the same reason NEXT_DIST_DIR is an ENV: an
+# agent that decides on its own to run `npm install` gets the working behaviour
+# instead of an error, and no route to an install has to be anticipated.
+COPY sandbox/base/vessel-defarm.sh /usr/local/bin/vessel-defarm
+COPY sandbox/base/pkg-shim.sh      /opt/vessel-bin/npm
+RUN chmod 0755 /usr/local/bin/vessel-defarm /opt/vessel-bin/npm \
+ && sed -i 's/\r$//' /usr/local/bin/vessel-defarm /opt/vessel-bin/npm \
+ && for t in pnpm yarn bun npx; do ln -sf /opt/vessel-bin/npm "/opt/vessel-bin/$t"; done \
+ && chmod 0755 /opt/vessel-bin \
+ && /opt/vessel-bin/npm --version >/dev/null \
+ && echo "shim resolves the real npm"
+
+ENV PATH=/opt/vessel-bin:$PATH \
+    VESSEL_AGENT_PORT=8000 \
     VESSEL_AGENT_WORKDIR=/app \
     NEXT_DIST_DIR=.next-verify
 EXPOSE 3000 5000 8000
