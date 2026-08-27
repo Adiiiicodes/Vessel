@@ -100,6 +100,23 @@ jobs:
 
       - run: go build ./...
 
+      # The token package proves interop by shelling out to node with the API's
+      # OWN jsonwebtoken (NODE_PATH=apps/api/node_modules) — the verifier that
+      # runs in production, not a re-implementation. Without an install those
+      # four tests SKIP with a reason, and a green job would then be silent on
+      # the one property M2 exists to guarantee. So the Go job installs the
+      # workspace too. Root-relative because `working-directory` applies to
+      # this job's other steps and not to this one.
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+        working-directory: .
+
       # SKIP_DOCKER_TESTS is deliberately NOT set. ubuntu-latest has a working
       # Docker socket, so the testcontainers suites run here against real
       # Postgres 16 and Redis 7, exactly as they do on a developer's machine.
