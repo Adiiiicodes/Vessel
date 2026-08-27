@@ -550,7 +550,7 @@ export interface RepairPromptContext {
   template?: string | undefined;
   /**
    * The product brief (what this app IS) — `spec.expandedBrief` /
-   * `.astra/brief.md` at the call site. Truncated to
+   * `.vessel/brief.md` at the call site. Truncated to
    * {@link MAX_REPAIR_BRIEF_CHARS}; this is a recap, not a copy of the full brief.
    */
   brief?: string | undefined;

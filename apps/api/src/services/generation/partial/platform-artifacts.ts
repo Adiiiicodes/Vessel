@@ -6,8 +6,8 @@
 // `microdolphin/mobile-app-movie-details-project-282f8990-2` delivered 46 files,
 // of which TEN were ours, not the user's:
 //
-//   mobile-app/.astra/questions.json   mobile-app/.astra-template
-//   mobile-app/.astra-motion           mobile-app/.dev-server.cmd
+//   mobile-app/.vessel/questions.json   mobile-app/.vessel-template
+//   mobile-app/.vessel-motion           mobile-app/.dev-server.cmd
 //   mobile-app/.dev-server.sup.lock/pid  mobile-app/.npmrc
 //   mobile-app/AGENTS.md
 //   frontend/.dev-server.cmd           frontend/.dev-server.sup.lock/pid
@@ -61,31 +61,31 @@ export const PLATFORM_ARTIFACT_RULES: readonly PlatformArtifactRule[] = [
     {
         // `mobile-expo:v1` — which template dir was copied in. Read back by the
         // page-wiring gate; meaningless in the user's repo. Ships as part of the
-        // template SOURCE (`sandbox-base/resources/templates/*/.astra-template`).
-        id: 'astra-template-marker',
-        pattern: /(^|\/)\.astra-template$/,
+        // template SOURCE (`sandbox-base/resources/templates/*/.vessel-template`).
+        id: 'vessel-template-marker',
+        pattern: /(^|\/)\.vessel-template$/,
     },
     {
         // The motion level (`standard|animated|3d`) written beside the code so it
         // survives into refine/resume turns. Platform state, not app config.
-        id: 'astra-motion-marker',
-        pattern: /(^|\/)\.astra-motion$/,
+        id: 'vessel-motion-marker',
+        pattern: /(^|\/)\.vessel-motion$/,
     },
     {
         // The restructure's original-path → container-path mapping. Delivery
         // itself READS this to rebuild the user's paths — shipping it would hand
         // the user our bookkeeping. (Also covered at the repo root by
         // change-set.ts's EXCLUDE_EXACT; this makes it depth-agnostic.)
-        id: 'astra-layout-marker',
-        pattern: /(^|\/)\.astra-layout\.json$/,
+        id: 'vessel-layout-marker',
+        pattern: /(^|\/)\.vessel-layout\.json$/,
     },
     // ── Platform ↔ model IPC directory ───────────────────────────────────────
     {
-        // `.astra/questions.json` (mid-build-questions.ts MID_BUILD_QUESTIONS_FILE)
-        // and `.astra/brief.md` (pipeline.service.ts writeInterpretedBrief). The
+        // `.vessel/questions.json` (mid-build-questions.ts MID_BUILD_QUESTIONS_FILE)
+        // and `.vessel/brief.md` (pipeline.service.ts writeInterpretedBrief). The
         // channel the model uses to talk to the platform mid-run.
-        id: 'astra-ipc-dir',
-        pattern: /(^|\/)\.astra\//,
+        id: 'vessel-ipc-dir',
+        pattern: /(^|\/)\.vessel\//,
     },
     // ── Dev-server supervisor (pipeline.service.ts launchSupervisedDevServer + ─
     //    sandbox-base/dev-server.sh) ──────────────────────────────────────────

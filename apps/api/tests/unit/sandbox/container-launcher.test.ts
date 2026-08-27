@@ -40,7 +40,7 @@ function makeConfig(overrides?: Partial<AppConfig['docker']>): AppConfig {
       url: 'https://openrouter.ai/api/v1/chat/completions',
       timeoutMs: 20000,
     },
-    astra: {
+    agent: {
       model: 'deepseek/deepseek-chat',
       smallModel: 'deepseek/deepseek-chat',
       plannerModel: '',

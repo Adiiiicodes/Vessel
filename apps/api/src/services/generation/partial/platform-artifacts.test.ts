@@ -16,9 +16,9 @@ import {
 
 /** The ten platform files that actually reached the user's PR. */
 const LEAKED = [
-    'mobile-app/.astra/questions.json',
-    'mobile-app/.astra-template',
-    'mobile-app/.astra-motion',
+    'mobile-app/.vessel/questions.json',
+    'mobile-app/.vessel-template',
+    'mobile-app/.vessel-motion',
     'mobile-app/.dev-server.cmd',
     'mobile-app/.dev-server.sup.lock/pid',
     'mobile-app/.npmrc',
@@ -64,8 +64,8 @@ describe('isPlatformArtifact', () => {
         for (const p of ['AGENTS.md', 'server/AGENTS.md', 'a/b/c/AGENTS.md']) {
             expect(isPlatformArtifact(p)).toBe(true);
         }
-        expect(isPlatformArtifact('.astra-motion')).toBe(true);
-        expect(isPlatformArtifact('website/packages/api/.astra-motion')).toBe(true);
+        expect(isPlatformArtifact('.vessel-motion')).toBe(true);
+        expect(isPlatformArtifact('website/packages/api/.vessel-motion')).toBe(true);
     });
 
     it('matches a path SEGMENT, never a substring of a filename', () => {
@@ -75,8 +75,9 @@ describe('isPlatformArtifact', () => {
         expect(isPlatformArtifact('src/my.dev-server.ts')).toBe(false);
         expect(isPlatformArtifact('docs/AGENTS.md.md')).toBe(false);
         expect(isPlatformArtifact('src/agents/AGENTS.mdx')).toBe(false);
-        expect(isPlatformArtifact('src/astra/index.ts')).toBe(false);
-        expect(isPlatformArtifact('lib/.astra-motion.ts')).toBe(false);
+        // A user directory that merely CONTAINS the marker word is not an artifact.
+        expect(isPlatformArtifact('src/vessel/index.ts')).toBe(false);
+        expect(isPlatformArtifact('lib/.vessel-motion.ts')).toBe(false);
     });
 
     it('keeps the build/tool configs a generated app genuinely needs', () => {

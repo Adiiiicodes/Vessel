@@ -46,28 +46,28 @@ function finishReasonFromPart(part: Record<string, unknown>): string | null {
 }
 
 /** Model ref used for pricing when the spec doesn't override it. */
-const DEFAULT_MODEL = process.env['ASTRA_MODEL'] ?? 'openrouter/deepseek/deepseek-v4-pro';
+const DEFAULT_MODEL = process.env['VESSEL_AGENT_MODEL'] ?? 'openrouter/deepseek/deepseek-v4-pro';
 
 /**
  * Model the `plan` agent runs, mirroring what `buildOpencodeConfig` writes into
  * the harness config as `agent.plan.model`. Absent ⇒ the plan agent runs the
  * build model, so the fallback has to be DEFAULT_MODEL, not a literal.
  */
-const PLANNER_MODEL = process.env['ASTRA_PLANNER_MODEL'] ?? DEFAULT_MODEL;
+const PLANNER_MODEL = process.env['VESSEL_AGENT_PLANNER_MODEL'] ?? DEFAULT_MODEL;
 
 /**
  * Which model a turn ACTUALLY runs, from the agent it is addressed to.
  *
  * Every call in a turn used to be labelled AND priced as DEFAULT_MODEL, whatever
  * agent answered it. On 2026-08-03 `.env.production` had
- * ASTRA_PLANNER_MODEL=openrouter/anthropic/claude-sonnet-4 while ASTRA_MODEL was
+ * VESSEL_AGENT_PLANNER_MODEL=openrouter/anthropic/claude-sonnet-4 while VESSEL_AGENT_MODEL was
  * DeepSeek: OpenRouter billed those plan turns as Sonnet, and `llm_call_events`
  * recorded every one of them as deepseek-v4-pro. Seven days of ledger contained
  * ZERO Sonnet rows despite astra_plan stages running throughout, so the
  * discrepancy was invisible in-product and only showed up as an OpenRouter
  * balance the ledger could not explain. The cost figure was wrong in the same
  * direction — a Sonnet turn priced at DeepSeek rates under-reports spend, which
- * also makes the ASTRA_MAX_SPEND_USD cap meaningless for plan turns.
+ * also makes the VESSEL_AGENT_MAX_SPEND_USD cap meaningless for plan turns.
  *
  * > [!note] This stamps the CONFIGURED model, not the one the provider says it
  * > served. It is therefore right whenever the config is right, and it cannot
@@ -85,7 +85,7 @@ function turnModelFor(agent: string | undefined): string {
   // ROUTED, then attributed. `routeEngineModelRef` is an identity on the
   // OpenRouter path, so nothing about that route changes here.
   //
-  // On the DeepInfra path it is what stops the meter lying. ASTRA_MODEL keeps
+  // On the DeepInfra path it is what stops the meter lying. VESSEL_AGENT_MODEL keeps
   // its `openrouter/deepseek/deepseek-v4-pro` spelling in .env.production (the
   // engine config translates it), so WITHOUT this mapping the watchdog would
   // look that ref up in the price table, find OpenRouter's $0.435/M input, and
@@ -109,16 +109,16 @@ function turnModelFor(agent: string | undefined): string {
  * third of the one the rest of the system believed in. If you change one, change
  * both.
  */
-const DEFAULT_MAX_SPEND_USD = Number(process.env['ASTRA_MAX_SPEND_USD'] ?? '2.50');
+const DEFAULT_MAX_SPEND_USD = Number(process.env['VESSEL_AGENT_MAX_SPEND_USD'] ?? '2.50');
 
-/** Fallback wind-down fraction; mirrors `ASTRA_SPEND_WINDDOWN_RATIO` in env.ts. */
-const DEFAULT_SPEND_WINDDOWN_RATIO = Number(process.env['ASTRA_SPEND_WINDDOWN_RATIO'] ?? '0.8');
-const DEFAULT_NO_PROGRESS_MS = Number(process.env['ASTRA_NO_PROGRESS_TIMEOUT_MS'] ?? '180000');
-const DEFAULT_MAX_WALLCLOCK_MS = Number(process.env['ASTRA_MAX_WALLCLOCK_MS'] ?? '1800000');
-const DEFAULT_TOOL_EXECUTION_MS = Number(process.env['ASTRA_TOOL_EXECUTION_TIMEOUT_MS'] ?? '900000');
+/** Fallback wind-down fraction; mirrors `VESSEL_AGENT_SPEND_WINDDOWN_RATIO` in env.ts. */
+const DEFAULT_SPEND_WINDDOWN_RATIO = Number(process.env['VESSEL_AGENT_SPEND_WINDDOWN_RATIO'] ?? '0.8');
+const DEFAULT_NO_PROGRESS_MS = Number(process.env['VESSEL_AGENT_NO_PROGRESS_TIMEOUT_MS'] ?? '180000');
+const DEFAULT_MAX_WALLCLOCK_MS = Number(process.env['VESSEL_AGENT_MAX_WALLCLOCK_MS'] ?? '1800000');
+const DEFAULT_TOOL_EXECUTION_MS = Number(process.env['VESSEL_AGENT_TOOL_EXECUTION_TIMEOUT_MS'] ?? '900000');
 /** How long an UNANSWERED permission ask may wedge a turn — see spend-watchdog. */
 const DEFAULT_PERMISSION_ASK_TIMEOUT_MS = Number(
-  process.env['ASTRA_PERMISSION_ASK_TIMEOUT_MS'] ?? String(DEFAULT_PERMISSION_ASK_MS),
+  process.env['VESSEL_AGENT_PERMISSION_ASK_TIMEOUT_MS'] ?? String(DEFAULT_PERMISSION_ASK_MS),
 );
 
 /** opencode tool-part statuses that mean "the harness is executing this now". */
@@ -173,7 +173,7 @@ const TRAILING_FLUSH_MS = 750;
  * continuations are bounded by the budget as well as by this count.
  */
 const MAX_TRUNCATION_CONTINUATIONS = Number(
-  process.env['ASTRA_MAX_TRUNCATION_CONTINUATIONS'] ?? '2',
+  process.env['VESSEL_AGENT_MAX_TRUNCATION_CONTINUATIONS'] ?? '2',
 );
 
 /**
@@ -340,7 +340,7 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
   const reachable = await client.ping(spec.abortSignal);
   if (!reachable) {
     result.connectFailed = true;
-    log?.warn?.({ host: spec.host, port: spec.port }, 'astra: opencode unreachable (connectFailed)');
+    log?.warn?.({ host: spec.host, port: spec.port }, 'agent: opencode unreachable (connectFailed)');
     return result;
   }
 
@@ -358,12 +358,12 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
     if (spec.resumeSessionId && (await client.sessionExists(spec.resumeSessionId, spec.abortSignal))) {
       sessionId = spec.resumeSessionId;
       result.resumedSession = true;
-      log?.info?.({ sessionId }, 'astra: resuming live opencode session');
+      log?.info?.({ sessionId }, 'agent: resuming live opencode session');
     } else {
       if (spec.resumeSessionId) {
         log?.info?.(
           { requested: spec.resumeSessionId },
-          'astra: requested session is not live in this opencode process — opening a fresh one',
+          'agent: requested session is not live in this opencode process — opening a fresh one',
         );
         // The caller's prompt assumes a warm session. Substituting a blank one
         // would run an instruction not to explore against no context at all, so
@@ -378,7 +378,7 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
       sessionId = session.id;
     }
   } catch (err) {
-    log?.error?.({ err }, 'astra: session create failed');
+    log?.error?.({ err }, 'agent: session create failed');
     result.connectFailed = true;
     return result;
   }
@@ -418,7 +418,7 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
       // stops starting new work once this turn returns.
       log?.warn?.(
         { spentUsd: detail.spentUsd, maxSpendUsd: detail.maxSpendUsd },
-        'astra: spend wind-down — finish what exists, start nothing new',
+        'agent: spend wind-down — finish what exists, start nothing new',
       );
       result.spendWinddown = true;
     },
@@ -441,7 +441,7 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
         );
         spec.onChunk?.('[engine] a permission request went unanswered — ending the turn\n');
       }
-      log?.warn?.({ reason, spentUsd: detail.spentUsd }, 'astra: spend-watchdog breach → abort');
+      log?.warn?.({ reason, spentUsd: detail.spentUsd }, 'agent: spend-watchdog breach → abort');
       if (reason === 'spend_cap') result.spendCapped = true;
       else result.timedOut = true;
       // Cooperative abort first; the pipeline SIGKILLs on a grace timer.
@@ -450,7 +450,7 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
     },
   });
   if (watchdog.isModelPricingUnknown) {
-    log?.warn?.({ model: turnModel }, 'astra: unknown model pricing — spend metered fail-closed (overestimated)');
+    log?.warn?.({ model: turnModel }, 'agent: unknown model pricing — spend metered fail-closed (overestimated)');
   }
 
   // 4. Event handler: map → forward, meter tokens, watch for the terminal.
@@ -583,7 +583,7 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
       const line = flattenForLog(ev);
       if (line) spec.onChunk?.(line);
     } catch (err) {
-      log?.warn?.({ err }, 'astra: event relay error (non-fatal)');
+      log?.warn?.({ err }, 'agent: event relay error (non-fatal)');
     }
   };
 
@@ -592,7 +592,7 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
   const ssePromise = client
     .subscribeEvents(handleEvent, sseAbort.signal, sessionId, log)
     .catch((err: unknown) => {
-      if (!sseAbort.signal.aborted) log?.warn?.({ err }, 'astra: SSE subscription error');
+      if (!sseAbort.signal.aborted) log?.warn?.({ err }, 'agent: SSE subscription error');
     });
 
   // 6. Send the blocking prompt — and CONTINUE it while the model is being cut
@@ -632,7 +632,7 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
     } catch (err) {
       if (runAbort.signal.aborted) promptAborted = true;
       else {
-        log?.error?.({ err }, 'astra: prompt failed');
+        log?.error?.({ err }, 'agent: prompt failed');
       }
       break;
     }
@@ -780,7 +780,7 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
     outcome = 'completed';
     if (!result.sawTerminal) {
       result.sawTerminal = true;
-      log?.debug?.('astra: 200 returned without an observed idle event (still terminal)');
+      log?.debug?.('agent: 200 returned without an observed idle event (still terminal)');
     }
   } else if (promptAborted) {
     outcome = 'cancelled';
@@ -803,7 +803,7 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
       permissionDenials: result.permissionDenials.length,
       permissionAsksUnanswered: pendingAsks.size,
     },
-    'astra: run finished',
+    'agent: run finished',
   );
   return result;
 }

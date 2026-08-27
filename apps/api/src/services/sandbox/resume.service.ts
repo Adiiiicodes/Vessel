@@ -580,7 +580,7 @@ export class ResumeService {
         // resume used to time out ("Anton did not become healthy") and fail.
         const ep = await this.deps.containerService.getContainerEndpoints(containerId).catch(() => null);
         const host = ep?.host ?? bridgeIp;
-        const port = ep?.ports.astra;
+        const port = ep?.ports.agent;
         if (port) {
           const res = await fetch(`http://${host}:${port}/config`, { signal: AbortSignal.timeout(3000) });
           if (res.ok) return;
@@ -607,7 +607,7 @@ export class ResumeService {
     try {
       const ep = await this.deps.containerService.getContainerEndpoints(containerId).catch(() => null);
       const host = ep?.host ?? bridgeIp;
-      const port = ep?.ports.astra;
+      const port = ep?.ports.agent;
       if (!port) return false;
       const res = await fetch(`http://${host}:${port}/config`, {
         signal: AbortSignal.timeout(this.shortHealthTimeoutMs),

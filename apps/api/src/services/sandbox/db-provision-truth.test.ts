@@ -243,7 +243,7 @@ describe('provisionAppDatabase — the heal path for already-broken projects', (
     const h = harness({ envWriteLands: true });
     await provision(h)(h.userExec, 'p1', '/app', true, h.rootExec);
     const guard = h.userCmds.find((c) => c.includes('echo SKIP')) as string;
-    expect(guard).toContain('.astra-schema-applied');
+    expect(guard).toContain('.vessel-schema-applied');
     expect(guard).toContain(`grep -qs '^DATABASE_URL=' .env.local`);
   });
 });

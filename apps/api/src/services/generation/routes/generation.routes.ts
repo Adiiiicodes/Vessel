@@ -1349,7 +1349,7 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
         // domain actually says, in the terms practitioners actually use.
         //
         // Same discipline as the expander and for the same reason: it grounds,
-        // it never scope-creeps. Off by default (ASTRA_RESEARCH_ENABLED), free
+        // it never scope-creeps. Off by default (VESSEL_AGENT_RESEARCH_ENABLED), free
         // when the brief is already specific, and fail-open everywhere — a
         // research pass must never be the reason a build does not start.
         try {
@@ -1357,10 +1357,10 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
             request.body.prompt,
             {
               apiKey: fastify.config.openrouter.apiKey,
-              model: fastify.config.astra.researchModel,
+              model: fastify.config.agent.researchModel,
               timeoutMs: fastify.config.openrouter.questionsTimeoutMs,
               appUrl: fastify.config.github.frontendUrl,
-              enabled: fastify.config.astra.researchEnabled,
+              enabled: fastify.config.agent.researchEnabled,
               onUsage: (u) => sideCalls.record('domain_research', u),
             },
             request.log,

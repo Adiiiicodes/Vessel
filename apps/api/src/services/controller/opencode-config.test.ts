@@ -100,7 +100,7 @@ describe('buildOpencodeConfig (sealed harness config)', () => {
   });
 
   it('keeps the plan agent on the build model when the planner default is the build model', () => {
-    // The shipped ASTRA_PLANNER_MODEL default is now the build model, so an
+    // The shipped VESSEL_AGENT_PLANNER_MODEL default is now the build model, so an
     // accidental plan invocation bills DeepSeek rates against a DeepSeek-tuned
     // spend cap — and the 131k context we register for it is actually true.
     const pure = buildOpencodeConfig({

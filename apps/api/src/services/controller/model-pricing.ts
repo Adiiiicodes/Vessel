@@ -161,7 +161,7 @@ const PUBLISHED: Record<string, PublishedPricing> = {
   // > Pricing cache reads at the input rate anyway would not be "conservative"
   // > here, it would be broken: DeepSeek-V4-Pro input is 13x its cache-read rate
   // > on DeepInfra, so a normal cache-heavy build (~92% cache reads) would meter
-  // > past ASTRA_MAX_SPEND_USD within the first turns and the watchdog would kill
+  // > past VESSEL_AGENT_MAX_SPEND_USD within the first turns and the watchdog would kill
   // > every generation. A cap that always fires is not a safety property.
   'deepinfra/deepseek-ai/DeepSeek-V4-Pro': {
     input: 0.000001305,

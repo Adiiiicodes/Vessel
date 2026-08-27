@@ -133,7 +133,7 @@ function makeDeps(opts: {
   // Astra: waitForHealthy probes opencode's /config on the resolved endpoint.
   const getContainerEndpoints = vi
     .fn()
-    .mockResolvedValue({ host: '172.20.0.5', ports: { astra: 8100 } });
+    .mockResolvedValue({ host: '172.20.0.5', ports: { agent: 8100 } });
   // P2 dead-container fast path: the running branch asks the daemon whether the
   // recorded container still exists BEFORE probing it, and forgets it when it
   // doesn't. Default alive, so the already-running path is exercised as before.

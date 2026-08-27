@@ -125,7 +125,7 @@ describe('buildPlanScript', () => {
         expect(s.indexOf('mv /app/server /app/backend')).toBeLessThan(s.indexOf('-exec mv -t /app/website'));
         // `.git` and the marker stay at the root — the sweep must not carry them off.
         expect(s).toContain('! -name .git');
-        expect(s).toContain('! -name .astra-layout.json');
+        expect(s).toContain('! -name .vessel-layout.json');
         for (const d of APP_LAYOUT_DIRS) expect(s).toContain(`! -name ${d}`);
     });
 

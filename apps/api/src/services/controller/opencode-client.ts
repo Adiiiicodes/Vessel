@@ -141,7 +141,7 @@ export class OpencodeClient {
    * (via subscribeEvents) to stream the thinking/tool/file events while this awaits.
    *
    * `model` is optional — opencode falls back to the config `model`
-   * (ASTRA_MODEL). We rely on the config default so the model lives in one place.
+   * (VESSEL_AGENT_MODEL). We rely on the config default so the model lives in one place.
    */
   async sendPromptBlocking(
     sessionId: string,
@@ -259,7 +259,7 @@ export class OpencodeClient {
    * descended from it. opencode runs subagents (`@explore`, task) in their own
    * sessions, and those sessions emit their own `step-finish` token counts. A
    * strict parent-id filter dropped all of them, so the Controller's spend meter
-   * under-reported by ~28% and ASTRA_MAX_SPEND_USD enforced against the
+   * under-reported by ~28% and VESSEL_AGENT_MAX_SPEND_USD enforced against the
    * undercount (a run could bill well past its cap before the watchdog noticed).
    *
    * The linkage is explicit in the stream: `session.created`/`session.updated`

@@ -186,7 +186,7 @@ const CONVERT_PUSH_TOTAL_FILE_CAP = 2000;
  * Unpack an artifact snapshot zip into a GitHub FileMap (text vs base64).
  *
  * Also reports the platform artifacts it dropped, for the caller to log — the
- * convert push is a WHOLE-TREE push, so it carries every `.astra*`,
+ * convert push is a WHOLE-TREE push, so it carries every `.agent*`,
  * `.dev-server.*` and `AGENTS.md` the pipeline provisioned unless they are
  * filtered here. Same policy object as the import/extend change-set, so the two
  * delivery paths cannot drift.

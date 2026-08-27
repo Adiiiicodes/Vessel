@@ -12,7 +12,7 @@
 // ── LAYOUT MAPPING ────────────────────────────────────────────────────────────
 // A run that goes dual RESTRUCTURES the workspace into named siblings
 // (/app/website, /app/backend, /app/mobile-app) and records what it moved in
-// /app/.astra-layout.json. Two things follow, and both used to be wrong:
+// /app/.vessel-layout.json. Two things follow, and both used to be wrong:
 //
 //   1. `.git` is no longer necessarily at /app. Every read here hardcoded
 //      `-C /app`, so after a restructure git had no repo to look at, each command

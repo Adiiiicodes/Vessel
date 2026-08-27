@@ -256,7 +256,7 @@ export interface TsOnlyProbe {
  *     from us.
  *
  * The marker test is what keeps `staged` honest, and it is exact:
- * `.astra-template` / `.astra-motion` are written by `stageStarterTemplate` and
+ * `.vessel-template` / `.vessel-motion` are written by `stageStarterTemplate` and
  * exist ONLY in a workspace we staged. Without it, a whole-tree scan of a cloned
  * repo whose `.git` had been stripped (a resumed/dehydrated container) would
  * report every one of the USER'S `.js` files as ours — the exact false positive
@@ -305,7 +305,7 @@ export function buildTsOnlyProbe(workDir: string, baseSha: string | null | undef
     // Our own staged workspace, outside any worktree: the whole directory is the
     // created set. Tested BEFORE `server/` so a staged app carrying a companion
     // backend is scanned whole rather than only under `server/`.
-    `elif [ -f .astra-template ] || [ -f .astra-motion ]; then ` +
+    `elif [ -f .vessel-template ] || [ -f .vessel-motion ]; then ` +
     `echo TSONLY_MODE=staged; ` +
     `find . \\( ${prune} \\) -prune -o -type f -print 2>/dev/null ` +
     `| ${filter}; ` +

@@ -113,7 +113,7 @@ export function positiveFloat(raw: string | undefined, fallback: number): number
 
 /**
  * Same contract as `positiveFloat` for a value that must be a ratio in (0, 1] —
- * ASTRA_SPEND_WINDDOWN_RATIO is a fraction of the spend cap, and a value at or
+ * VESSEL_AGENT_SPEND_WINDDOWN_RATIO is a fraction of the spend cap, and a value at or
  * below 0 (wind down immediately, or never) or above 1 (wind down after the
  * hard cap already fired) is not a usable graceful-wind-down point. Falls back
  * to the documented default rather than let a malformed/empty env var reach
@@ -414,7 +414,7 @@ export interface AppConfig {
     questionsTimeoutMs: number;
   };
   /** Astra (opencode harness) — drives `opencode serve` in the warm container. */
-  astra: {
+  agent: {
     model: string;
     smallModel: string;
     plannerModel: string;
@@ -784,36 +784,36 @@ export const config = {
     visionTimeoutMs: 45_000,
     questionsTimeoutMs: 10_000,
   },
-  astra: {
-    model: env.ASTRA_MODEL,
-    smallModel: env.ASTRA_SMALL_MODEL,
-    plannerModel: env.ASTRA_PLANNER_MODEL,
-    opencodePort: Number(env.ASTRA_OPENCODE_PORT) || 8000,
-    maxSpendUsd: Number(env.ASTRA_MAX_SPEND_USD) || 2.5,
-    spendWinddownRatio: ratioFraction(env.ASTRA_SPEND_WINDDOWN_RATIO, 0.8),
-    noProgressMs: Number(env.ASTRA_NO_PROGRESS_TIMEOUT_MS) || 180_000,
-    maxWallclockMs: Number(env.ASTRA_MAX_WALLCLOCK_MS) || 1_800_000,
-    motionNoProgressMs: Number(env.ASTRA_MOTION_NO_PROGRESS_TIMEOUT_MS) || 420_000,
-    motionMaxWallclockMs: Number(env.ASTRA_MOTION_MAX_WALLCLOCK_MS) || 2_700_000,
-    toolExecutionMs: Number(env.ASTRA_TOOL_EXECUTION_TIMEOUT_MS) || 900_000,
+  agent: {
+    model: env.VESSEL_AGENT_MODEL,
+    smallModel: env.VESSEL_AGENT_SMALL_MODEL,
+    plannerModel: env.VESSEL_AGENT_PLANNER_MODEL,
+    opencodePort: Number(env.VESSEL_AGENT_OPENCODE_PORT) || 8000,
+    maxSpendUsd: Number(env.VESSEL_AGENT_MAX_SPEND_USD) || 2.5,
+    spendWinddownRatio: ratioFraction(env.VESSEL_AGENT_SPEND_WINDDOWN_RATIO, 0.8),
+    noProgressMs: Number(env.VESSEL_AGENT_NO_PROGRESS_TIMEOUT_MS) || 180_000,
+    maxWallclockMs: Number(env.VESSEL_AGENT_MAX_WALLCLOCK_MS) || 1_800_000,
+    motionNoProgressMs: Number(env.VESSEL_AGENT_MOTION_NO_PROGRESS_TIMEOUT_MS) || 420_000,
+    motionMaxWallclockMs: Number(env.VESSEL_AGENT_MOTION_MAX_WALLCLOCK_MS) || 2_700_000,
+    toolExecutionMs: Number(env.VESSEL_AGENT_TOOL_EXECUTION_TIMEOUT_MS) || 900_000,
     // Not the usual `Number(x) || default`: an explicit 0 means "disable this
     // arm", and `0 || 600_000` would silently turn it back on. Only a value
     // that is not a number at all falls back.
-    noWriteProgressMs: Number.isFinite(Number(env.ASTRA_NO_WRITE_PROGRESS_TIMEOUT_MS))
-      ? Math.max(0, Number(env.ASTRA_NO_WRITE_PROGRESS_TIMEOUT_MS))
+    noWriteProgressMs: Number.isFinite(Number(env.VESSEL_AGENT_NO_WRITE_PROGRESS_TIMEOUT_MS))
+      ? Math.max(0, Number(env.VESSEL_AGENT_NO_WRITE_PROGRESS_TIMEOUT_MS))
       : 600_000,
-    safetyClassifierModel: env.ASTRA_SAFETY_CLASSIFIER_MODEL,
-    opencodeDb: env.ASTRA_OPENCODE_DB,
+    safetyClassifierModel: env.VESSEL_AGENT_SAFETY_CLASSIFIER_MODEL,
+    opencodeDb: env.VESSEL_AGENT_OPENCODE_DB,
     // Default-ON: shipping a preview we never checked is the behaviour this
     // replaces, so the opt-out has to be explicit.
-    cleanBuildGate: env.ASTRA_CLEAN_BUILD_GATE !== 'false',
-    cleanBuildMaxRepairs: Math.max(0, Number(env.ASTRA_CLEAN_BUILD_MAX_REPAIRS) || 0),
+    cleanBuildGate: env.VESSEL_AGENT_CLEAN_BUILD_GATE !== 'false',
+    cleanBuildMaxRepairs: Math.max(0, Number(env.VESSEL_AGENT_CLEAN_BUILD_MAX_REPAIRS) || 0),
     exaApiKey: env.EXA_API_KEY,
-    researchEnabled: env.ASTRA_RESEARCH_ENABLED === 'true',
-    researchModel: env.ASTRA_RESEARCH_MODEL,
-    planPhaseEnabled: env.ASTRA_PLAN_PHASE_ENABLED === 'true',
-    visualVerifyEnabled: env.ASTRA_VISUAL_VERIFY_ENABLED === 'true',
-    visualVerifyMaxRepairs: Math.max(0, Math.min(4, Number(env.ASTRA_VISUAL_VERIFY_MAX_REPAIRS) || 2)),
+    researchEnabled: env.VESSEL_AGENT_RESEARCH_ENABLED === 'true',
+    researchModel: env.VESSEL_AGENT_RESEARCH_MODEL,
+    planPhaseEnabled: env.VESSEL_AGENT_PLAN_PHASE_ENABLED === 'true',
+    visualVerifyEnabled: env.VESSEL_AGENT_VISUAL_VERIFY_ENABLED === 'true',
+    visualVerifyMaxRepairs: Math.max(0, Math.min(4, Number(env.VESSEL_AGENT_VISUAL_VERIFY_MAX_REPAIRS) || 2)),
   },
   unsplash: {
     accessKey: env.UNSPLASH_ACCESS_KEY,

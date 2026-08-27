@@ -22,7 +22,7 @@ function makeDeps(diffOut: string, othersOut: string, ignoredOut = ''): ChangeSe
     return {
         exec: (cmd: string) => {
             // No layout marker and no relocated gitdir ⇒ the plain /app workspace.
-            if (cmd.includes('.astra-layout.json') || cmd.includes('__LAYOUT_GITDIR')) {
+            if (cmd.includes('.vessel-layout.json') || cmd.includes('__LAYOUT_GITDIR')) {
                 return Promise.resolve({ stdout: '' });
             }
             // The forced lane is the only ls-files call carrying --ignored.
@@ -114,7 +114,7 @@ describe('collectChangeSet', () => {
     });
 
     // These reads run as ROOT (the delivery route wires ContainerService.execCapture,
-    // which sets no exec User) against a workspace whose /app/.git belongs to astra
+    // which sets no exec User) against a workspace whose /app/.git belongs to vessel
     // — the clone runs as the workspace owner (FIX-P3b) while /app itself stays
     // root-owned. Git rejects that mixed ownership ("detected dubious ownership in
     // repository at '/app'") unless the safe.directory exception reaches the uid
@@ -152,7 +152,7 @@ describe('collectChangeSet', () => {
 
     // ── Layout mapping ────────────────────────────────────────────────────────
     // A run that goes dual restructures /app into named siblings and records the
-    // move in /app/.astra-layout.json. Two failure modes this pins:
+    // move in /app/.vessel-layout.json. Two failure modes this pins:
     //   • `.git` is no longer at /app, so a hardcoded `-C /app` read every command
     //     into `|| true` and delivered a silently EMPTY PR;
     //   • container paths (`website/…`) are meaningless against the user's repo.
@@ -169,7 +169,7 @@ describe('collectChangeSet', () => {
             commands,
             exec: (cmd: string) => {
                 commands.push(cmd);
-                if (cmd.includes('.astra-layout.json')) {
+                if (cmd.includes('.vessel-layout.json')) {
                     return Promise.resolve({ stdout: JSON.stringify(marker) });
                 }
                 if (cmd.includes('__LAYOUT_GITDIR')) return Promise.resolve({ stdout: '' });
@@ -234,7 +234,7 @@ describe('collectChangeSet', () => {
             exec: (cmd: string) => {
                 commands.push(cmd);
                 // No marker: this container was restructured by an older build.
-                if (cmd.includes('.astra-layout.json')) return Promise.resolve({ stdout: '' });
+                if (cmd.includes('.vessel-layout.json')) return Promise.resolve({ stdout: '' });
                 if (cmd.includes('__LAYOUT_GITDIR')) {
                     return Promise.resolve({ stdout: '__LAYOUT_GITDIR=website\n' });
                 }
@@ -274,7 +274,7 @@ describe('collectChangeSet', () => {
                     'R087\tfrontend/edited.ts\twebsite/edited.ts',
                     'R100\tserver/api.ts\tbackend/api.ts',
                 ].join('\n'),
-                others: ['website/new.tsx', 'backend/src/added.ts', '.astra-layout.json'].join('\n'),
+                others: ['website/new.tsx', 'backend/src/added.ts', '.vessel-layout.json'].join('\n'),
             },
             {
                 'website/edited.ts': 'edited body',
@@ -295,7 +295,7 @@ describe('collectChangeSet', () => {
         expect(cs.files.has('frontend/keep.ts')).toBe(false);
         expect(cs.files.has('server/api.ts')).toBe(false);
         // The restructure's own bookkeeping never reaches the user's repo.
-        expect(cs.files.has('.astra-layout.json')).toBe(false);
+        expect(cs.files.has('.vessel-layout.json')).toBe(false);
         expect(cs.deletions).toEqual([]);
     });
 
@@ -341,9 +341,9 @@ describe('collectChangeSet', () => {
                 ].join('\n'),
                 // The module we generated, outside the worktree.
                 extra: [
-                    'mobile-app/.astra/questions.json',
-                    'mobile-app/.astra-template',
-                    'mobile-app/.astra-motion',
+                    'mobile-app/.vessel/questions.json',
+                    'mobile-app/.vessel-template',
+                    'mobile-app/.vessel-motion',
                     'mobile-app/.dev-server.cmd',
                     'mobile-app/.dev-server.sup.lock/pid',
                     'mobile-app/.npmrc',
@@ -360,9 +360,9 @@ describe('collectChangeSet', () => {
                 'website/.dev-server.sup.lock/pid': '42',
                 'website/vite.config.microdolphin-allowed-hosts.mjs': 'export default {}',
                 'website/src/wired.tsx': 'user code',
-                'mobile-app/.astra/questions.json': '[]',
-                'mobile-app/.astra-template': 'mobile-expo:v1',
-                'mobile-app/.astra-motion': 'standard',
+                'mobile-app/.vessel/questions.json': '[]',
+                'mobile-app/.vessel-template': 'mobile-expo:v1',
+                'mobile-app/.vessel-motion': 'standard',
                 'mobile-app/.dev-server.cmd': 'npx expo start',
                 'mobile-app/.dev-server.sup.lock/pid': '43',
                 'mobile-app/.npmrc': 'legacy-peer-deps=true',
@@ -395,7 +395,7 @@ describe('collectChangeSet', () => {
         ]);
         // Nothing of ours, on either side of the restructure.
         for (const p of [...cs.files.keys()]) {
-            expect(p).not.toMatch(/\.astra|\.dev-server|AGENTS\.md|\.npmrc|allowed-hosts/);
+            expect(p).not.toMatch(/\.vessel|\.dev-server|AGENTS\.md|\.npmrc|allowed-hosts/);
         }
         expect(cs.filesNew).toBe(6);
 
@@ -403,7 +403,7 @@ describe('collectChangeSet', () => {
         expect(dropped.length).toBe(1);
         expect(dropped[0]?.['count']).toBe(10);
         expect(dropped[0]?.['byRule']).toMatchObject({ 'dev-server-supervisor': 4, 'agents-md': 1 });
-        expect(dropped[0]?.['paths']).toContain('mobile-app/.astra-template');
+        expect(dropped[0]?.['paths']).toContain('mobile-app/.vessel-template');
     });
 
     it('logs nothing when a delivery carries no platform artifacts', async () => {

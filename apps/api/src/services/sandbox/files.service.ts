@@ -37,10 +37,10 @@ const FIND_EXCLUSIONS = [
   '*/__astra_dehydrate_snap__', '*/__astra_dehydrate_snap__/*',
   '*/.figma', '*/.figma/*',
   '*/AGENTS.md',
-  '*/.astra-template',
+  '*/.vessel-template',
   // The restructure's original-path → new-path mapping. Platform bookkeeping that
   // delivery reads to rebuild the user's own paths; never their code.
-  '*/.astra-layout.json',
+  '*/.vessel-layout.json',
   '*/.dev-server.*',
   '*/.dev.log',
   '*/tsconfig.tsbuildinfo',

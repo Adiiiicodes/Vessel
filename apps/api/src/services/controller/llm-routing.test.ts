@@ -66,7 +66,7 @@ describe('slug mapping', () => {
     expect(deepinfraModelId('deepseek/deepseek-v4-flash')).toBe('deepseek-ai/DeepSeek-V4-Flash');
   });
 
-  it('accepts the opencode-prefixed form ASTRA_MODEL actually carries', () => {
+  it('accepts the opencode-prefixed form VESSEL_AGENT_MODEL actually carries', () => {
     expect(deepinfraModelId(PRO)).toBe('deepseek-ai/DeepSeek-V4-Pro');
     expect(deepinfraModelId(FLASH)).toBe('deepseek-ai/DeepSeek-V4-Flash');
   });
@@ -76,7 +76,7 @@ describe('slug mapping', () => {
   });
 
   // A partially-migrated env — someone puts the DeepInfra id straight into
-  // ASTRA_MODEL — must not double-map into something that 404s.
+  // VESSEL_AGENT_MODEL — must not double-map into something that 404s.
   it('is idempotent on an already-mapped id, with or without the prefix', () => {
     expect(deepinfraModelId('deepseek-ai/DeepSeek-V4-Pro')).toBe('deepseek-ai/DeepSeek-V4-Pro');
     expect(deepinfraModelId('deepinfra/deepseek-ai/DeepSeek-V4-Pro')).toBe(
@@ -154,13 +154,13 @@ describe('routing when the flag is on', () => {
 
 describe('validateLlmRouting — the boot gate', () => {
   const CONFIGURED = {
-    ASTRA_MODEL: PRO,
-    ASTRA_SMALL_MODEL: FLASH,
-    ASTRA_PLANNER_MODEL: PRO,
+    VESSEL_AGENT_MODEL: PRO,
+    VESSEL_AGENT_SMALL_MODEL: FLASH,
+    VESSEL_AGENT_PLANNER_MODEL: PRO,
     OPENROUTER_MODEL: GEMINI,
     OPENROUTER_VISION_MODEL: GEMINI,
     // Unset optional model — must not be treated as a misconfiguration.
-    ASTRA_SAFETY_CLASSIFIER_MODEL: '',
+    VESSEL_AGENT_SAFETY_CLASSIFIER_MODEL: '',
   };
 
   it('passes everything through unchanged on the openrouter route', () => {
@@ -170,7 +170,7 @@ describe('validateLlmRouting — the boot gate', () => {
       OPENROUTER_API_KEY: 'sk-or-x',
     });
     expect(summary.route).toBe('openrouter');
-    expect(summary.models['ASTRA_MODEL']).toBe(PRO);
+    expect(summary.models['VESSEL_AGENT_MODEL']).toBe(PRO);
     expect(summary.sideCallBaseUrl).toBe('https://openrouter.ai/api/v1');
     expect(summary.apiKeyPresent).toBe(true);
   });
@@ -178,10 +178,10 @@ describe('validateLlmRouting — the boot gate', () => {
   it('reports the MAPPED ids on the deepinfra route — what reaches the wire, not what is configured', () => {
     const summary = validateLlmRouting(CONFIGURED, { ...ON, DEEPINFRA_API_KEY: 'di-x' });
     expect(summary.route).toBe('deepinfra');
-    expect(summary.models['ASTRA_MODEL']).toBe('deepseek-ai/DeepSeek-V4-Pro');
-    expect(summary.models['ASTRA_SMALL_MODEL']).toBe('deepseek-ai/DeepSeek-V4-Flash');
+    expect(summary.models['VESSEL_AGENT_MODEL']).toBe('deepseek-ai/DeepSeek-V4-Pro');
+    expect(summary.models['VESSEL_AGENT_SMALL_MODEL']).toBe('deepseek-ai/DeepSeek-V4-Flash');
     expect(summary.models['OPENROUTER_VISION_MODEL']).toBe(GEMINI);
-    expect(summary.models).not.toHaveProperty('ASTRA_SAFETY_CLASSIFIER_MODEL');
+    expect(summary.models).not.toHaveProperty('VESSEL_AGENT_SAFETY_CLASSIFIER_MODEL');
     expect(summary.apiKeyPresent).toBe(true);
   });
 
@@ -200,8 +200,8 @@ describe('validateLlmRouting — the boot gate', () => {
       try {
         validateLlmRouting(
           {
-            ASTRA_MODEL: PRO,
-            ASTRA_PLANNER_MODEL: 'openrouter/anthropic/claude-sonnet-4',
+            VESSEL_AGENT_MODEL: PRO,
+            VESSEL_AGENT_PLANNER_MODEL: 'openrouter/anthropic/claude-sonnet-4',
             OPENROUTER_MODEL: 'openai/gpt-4o',
           },
           ON,
@@ -212,19 +212,19 @@ describe('validateLlmRouting — the boot gate', () => {
       }
     }).toThrow(LlmRoutingError);
     // Fixing these one boot-crash at a time is a wasted deploy each.
-    expect(message).toContain('ASTRA_PLANNER_MODEL=openrouter/anthropic/claude-sonnet-4');
+    expect(message).toContain('VESSEL_AGENT_PLANNER_MODEL=openrouter/anthropic/claude-sonnet-4');
     expect(message).toContain('OPENROUTER_MODEL=openai/gpt-4o');
-    expect(message).not.toContain('ASTRA_MODEL=openrouter/deepseek/deepseek-v4-pro');
+    expect(message).not.toContain('VESSEL_AGENT_MODEL=openrouter/deepseek/deepseek-v4-pro');
   });
 
   it('does NOT throw for the same unmappable models when the route is openrouter', () => {
     expect(() =>
-      validateLlmRouting({ ASTRA_PLANNER_MODEL: 'openrouter/anthropic/claude-sonnet-4' }, OFF),
+      validateLlmRouting({ VESSEL_AGENT_PLANNER_MODEL: 'openrouter/anthropic/claude-sonnet-4' }, OFF),
     ).not.toThrow();
   });
 
   it('reports a missing key without throwing (same posture as every optional integration)', () => {
-    const summary = validateLlmRouting({ ASTRA_MODEL: PRO }, ON);
+    const summary = validateLlmRouting({ VESSEL_AGENT_MODEL: PRO }, ON);
     expect(summary.apiKeyPresent).toBe(false);
   });
 });

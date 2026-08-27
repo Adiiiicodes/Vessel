@@ -361,7 +361,7 @@ describe('buildTsOnlyProbe', () => {
   // /app/mobile-app, which has no `.git` AND no `server/`. Pointing the gate at
   // it without this branch answers TSONLY_MODE=none and finds nothing.
   it('scans a staged workspace WHOLE when it is outside any git worktree', () => {
-    expect(cmd).toContain('elif [ -f .astra-template ] || [ -f .astra-motion ]');
+    expect(cmd).toContain('elif [ -f .vessel-template ] || [ -f .vessel-motion ]');
     expect(cmd).toContain('echo TSONLY_MODE=staged');
     expect(cmd).toContain('find . \\( -name node_modules');
     // Ordered before the server/ branch: a staged app carrying a companion
@@ -377,9 +377,9 @@ describe('buildTsOnlyProbe', () => {
   // .git had been stripped (a resumed/dehydrated container) would report every
   // one of the USER'S .js files as ours.
   it('gates the whole-tree scan on OUR staged-template markers, nothing weaker', () => {
-    expect(cmd).toContain('-f .astra-template');
-    expect(cmd).toContain('-f .astra-motion');
-    expect(cmd).not.toContain('-d .astra');
+    expect(cmd).toContain('-f .vessel-template');
+    expect(cmd).toContain('-f .vessel-motion');
+    expect(cmd).not.toContain('-d .agent');
   });
 
   it("strips find's ./ prefix so a reported path is one the model can open", () => {

@@ -64,7 +64,7 @@ describe('ContainerService.execCaptureAsUser (FIX-P3b clone identity)', () => {
 
     await svc.execCaptureAsUser('cid', WORKSPACE_USER, 'git clone https://x /app');
 
-    expect(spy.spec?.User).toBe('astra');
+    expect(spy.spec?.User).toBe(WORKSPACE_USER);
     expect(spy.spec?.Cmd).toEqual(['sh', '-c', 'git clone https://x /app']);
   });
 
@@ -163,6 +163,6 @@ describe('WORKSPACE_USER', () => {
   // One uid owns /app across every provenance: the staged starter template, the
   // hydrated volume (busybox helper chowns to 1100) and now the repo clone.
   it('is the uid-1100 sandbox user the rest of the workspace already uses', () => {
-    expect(WORKSPACE_USER).toBe('astra');
+    expect(WORKSPACE_USER).toBe('vessel');
   });
 });

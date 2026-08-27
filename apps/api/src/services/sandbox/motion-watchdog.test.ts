@@ -50,7 +50,7 @@ const ASTRA = {
 function makeService(): SandboxPipelineService {
   const svc = Object.create(SandboxPipelineService.prototype) as SandboxPipelineService;
   Object.assign(svc, {
-    config: { astra: ASTRA },
+    config: { agent: ASTRA },
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   });
   return svc;
@@ -132,7 +132,7 @@ describe('astraWatchdogBudgets', () => {
 
   it('never touches spend', () => {
     // A raised time budget must not become a raised cost budget: the whole
-    // point is that ASTRA_MAX_SPEND_USD still bounds a runaway motion gen.
+    // point is that VESSEL_AGENT_MAX_SPEND_USD still bounds a runaway motion gen.
     expect(Object.keys(astraWatchdogBudgets('3d', ASTRA)).sort()).toEqual([
       'maxWallclockMs',
       'noProgressMs',

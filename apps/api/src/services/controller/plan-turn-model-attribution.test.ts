@@ -1,8 +1,8 @@
 // Regression: llm_call_events rows for PLAN-agent turns carried the build model.
 //
-// session.ts labelled and priced every call in a turn as ASTRA_MODEL, whatever
+// session.ts labelled and priced every call in a turn as VESSEL_AGENT_MODEL, whatever
 // agent answered it. On 2026-08-03 .env.production had
-// ASTRA_PLANNER_MODEL=openrouter/anthropic/claude-sonnet-4 while ASTRA_MODEL was
+// VESSEL_AGENT_PLANNER_MODEL=openrouter/anthropic/claude-sonnet-4 while VESSEL_AGENT_MODEL was
 // DeepSeek: OpenRouter billed those plan turns as Sonnet and the ledger recorded
 // every one of them as deepseek-v4-pro. Seven days of rows contained zero Sonnet
 // entries despite astra_plan stages running throughout — the discrepancy was
@@ -83,9 +83,9 @@ async function runTurn(
   spec: Partial<AstraRunSpec>,
 ): Promise<AstraRunResult> {
   vi.resetModules();
-  process.env['ASTRA_MODEL'] = env.model;
-  if (env.planner) process.env['ASTRA_PLANNER_MODEL'] = env.planner;
-  else delete process.env['ASTRA_PLANNER_MODEL'];
+  process.env['VESSEL_AGENT_MODEL'] = env.model;
+  if (env.planner) process.env['VESSEL_AGENT_PLANNER_MODEL'] = env.planner;
+  else delete process.env['VESSEL_AGENT_PLANNER_MODEL'];
   const { runAstraOverHttp } = await import('./session.js');
   return runAstraOverHttp(baseSpec(spec), { makeClient: () => fakeClient() });
 }
@@ -117,7 +117,7 @@ describe('llm_call_events model attribution follows the agent', () => {
   it('prices a plan turn at the planner rate, not the build rate', async () => {
     // The cost figure was wrong in the same direction as the label: a Sonnet
     // turn priced at DeepSeek rates under-reports spend, which also makes the
-    // ASTRA_MAX_SPEND_USD cap meaningless for plan turns. An unpriced model
+    // VESSEL_AGENT_MAX_SPEND_USD cap meaningless for plan turns. An unpriced model
     // meters fail-closed (deliberately over-estimated), so "different from the
     // DeepSeek figure" is the assertion that holds either way.
     const planned = await runTurn(
@@ -133,11 +133,11 @@ describe('llm_call_events model attribution follows the agent', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 // DEEPINFRA ROUTE — the same failure mode, one provider along.
 //
-// .env.production keeps ASTRA_MODEL spelled `openrouter/deepseek/deepseek-v4-pro`
+// .env.production keeps VESSEL_AGENT_MODEL spelled `openrouter/deepseek/deepseek-v4-pro`
 // (the engine config translates it), so if the ledger and the watchdog did NOT
 // route the ref before pricing it, a DeepInfra run would be metered at
 // OpenRouter's $0.435/M input while DeepInfra charged $1.305/M — a 3x
-// under-count on the number ASTRA_MAX_SPEND_USD enforces, and rows naming a
+// under-count on the number VESSEL_AGENT_MAX_SPEND_USD enforces, and rows naming a
 // gateway the traffic never touched. Exactly the shape of the Sonnet bug above,
 // and invisible for exactly as long.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -148,9 +148,9 @@ describe('DeepInfra route attribution', () => {
   ): Promise<AstraRunResult> {
     vi.resetModules();
     process.env['DEEPINFRA_ENABLED'] = 'true';
-    process.env['ASTRA_MODEL'] = BUILD_MODEL;
-    if (planner) process.env['ASTRA_PLANNER_MODEL'] = planner;
-    else delete process.env['ASTRA_PLANNER_MODEL'];
+    process.env['VESSEL_AGENT_MODEL'] = BUILD_MODEL;
+    if (planner) process.env['VESSEL_AGENT_PLANNER_MODEL'] = planner;
+    else delete process.env['VESSEL_AGENT_PLANNER_MODEL'];
     const { runAstraOverHttp } = await import('./session.js');
     return runAstraOverHttp(baseSpec(spec), { makeClient: () => fakeClient() });
   }

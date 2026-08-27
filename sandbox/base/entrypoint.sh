@@ -1,6 +1,6 @@
 #!/bin/sh
-# astra-entrypoint.sh — supervisor for the warm Astra container (run under tini).
-# Starts `opencode serve` (dropped to the unprivileged `astra` user) and keeps the
+# entrypoint.sh — supervisor for the warm Vessel agent container (run under tini).
+# Starts `opencode serve` (dropped to the unprivileged `vessel` user) and keeps the
 # container warm. gVisor + cap-drop + Squid egress allowlist are the isolation
 # boundary (this uid drop is defense-in-depth). If the server dies, restart it so
 # the pool slot stays live.
@@ -16,18 +16,18 @@ set -eu
 
 while true; do
   # setpriv preserves the injected OPENCODE_*/OPENROUTER_* env onto the dropped uid.
-  setpriv --reuid=astra --regid=astra --init-groups /astra/bin/server.sh &
-  ASTRA_PID=$!
-  echo "[entrypoint] astra pid=$ASTRA_PID"
+  setpriv --reuid=vessel --regid=vessel --init-groups /vessel-agent/bin/agent-server.sh &
+  VESSEL_AGENT_PID=$!
+  echo "[entrypoint] vessel pid=$VESSEL_AGENT_PID"
 
   # Block until THIS server exits. Guard the status so `set -e` doesn't abort us
   # on a non-zero exit (that is exactly when we want to restart).
-  if wait "$ASTRA_PID"; then
+  if wait "$VESSEL_AGENT_PID"; then
     code=0
   else
     code=$?
   fi
 
-  echo "[entrypoint] astra (pid=$ASTRA_PID) exited code=$code — restarting in 2s"
+  echo "[entrypoint] vessel (pid=$VESSEL_AGENT_PID) exited code=$code — restarting in 2s"
   sleep 2
 done

@@ -29,7 +29,7 @@ const ASTRA = {
 function makeService(): SandboxPipelineService {
   const svc = Object.create(SandboxPipelineService.prototype) as SandboxPipelineService;
   Object.assign(svc, {
-    config: { astra: ASTRA },
+    config: { agent: ASTRA },
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   });
   return svc;

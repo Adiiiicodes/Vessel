@@ -159,7 +159,7 @@ describe('buildDeltaInstallScript', () => {
     expect(deltaInstallOk('')).toBe(false);
   });
 
-  // T12-D — DELTA_PREFIX used to be /opt/astra-deps. /opt is root-owned (created
+  // T12-D — DELTA_PREFIX used to be /opt/vessel-agent-deps. /opt is root-owned (created
   // by the base image, never chowned to astra — see sandbox-base/Dockerfile) and
   // the sandbox runs as uid 1100 `astra` with CapDrop:ALL, so `mkdir -p` there
   // failed with EACCES on literally every resume. Because the mkdir is the first

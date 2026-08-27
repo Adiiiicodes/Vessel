@@ -137,7 +137,7 @@ export async function decideRefineSessionReuse(input: RefineReuseInput): Promise
   // create it".
   //
   // That premise is false, and it was quietly the most expensive line in this
-  // file. The session DB is at `/app/.opencode/opencode.db` (astra-server.sh),
+  // file. The session DB is at `/app/.opencode/opencode.db` (agent-server.sh),
   // which is INSIDE the project volume — so it is dehydrated and hydrated with
   // the project and travels across containers by design. And every resume claims
   // a fresh warm container, so this test was true on essentially every refine

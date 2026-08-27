@@ -59,10 +59,10 @@ export const EXPO_WEB_TRIO = ['react-native-web', 'react-dom', '@expo/metro-runt
  * Scratch prefix for the delta install. Outside /app so it never reaches the
  * volume.
  *
- * T12-D: this used to be `/opt/astra-deps`. `/opt` is root-owned (created by
+ * T12-D: this used to be `/opt/vessel-agent-deps`. `/opt` is root-owned (created by
  * the base image, never chowned for astra — see sandbox-base/Dockerfile) and
  * the sandbox runs everything as uid 1100 `astra` with CapDrop:ALL, so
- * `mkdir -p /opt/astra-deps` failed EVERY time with `Permission denied`. Because
+ * `mkdir -p /opt/vessel-agent-deps` failed EVERY time with `Permission denied`. Because
  * the mkdir is the first link in a `&&` chain (see buildDeltaInstallScript),
  * that failure took the whole install down with it — not just noise, the delta
  * fast path was 100% dead, silently forcing every resume with a missing

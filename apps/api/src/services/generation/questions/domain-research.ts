@@ -29,7 +29,7 @@
 // exists to avoid, wearing different clothes.
 //
 // COST DISCIPLINE, same posture as brief-expander.ts: a detailed prompt gets no
-// call at all, and the feature is OFF by default (ASTRA_RESEARCH_ENABLED) so a
+// call at all, and the feature is OFF by default (VESSEL_AGENT_RESEARCH_ENABLED) so a
 // deployment that never turns it on never pays for it. The thinness check is
 // shared with brief-expander.ts (`scoreBriefThinness`) rather than reimplemented
 // — the same brief is either specific or it isn't; there is no second opinion
@@ -92,7 +92,7 @@ export interface DomainResearchConfig {
    */
   onUsage?: ((usage: RecordedUsage) => void) | undefined;
   /**
-   * The feature flag (ASTRA_RESEARCH_ENABLED). Checked FIRST, before the local
+   * The feature flag (VESSEL_AGENT_RESEARCH_ENABLED). Checked FIRST, before the local
    * thinness heuristic even runs — "skip entirely when the flag is off" means
    * entirely: a flag-off caller pays nothing, not even the free local check.
    */

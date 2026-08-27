@@ -1,7 +1,7 @@
 // Deterministic Drizzle schema application — push, VERIFY, only then remember.
 //
 // THE PRODUCTION FAILURE (FIX-G). A converted app's Neon branch had ZERO tables,
-// yet `/app/.astra-schema-hash` held exactly sha256(lib/db/schema.ts) — so the
+// yet `/app/.vessel-schema-hash` held exactly sha256(lib/db/schema.ts) — so the
 // in-container `drizzle-kit push` had exited 0 without applying any DDL, and that
 // recorded hash then made every subsequent resume SKIP the push entirely. The app
 // looked healthy because the generated loaders all `catch { return [] }`: an empty
@@ -30,7 +30,7 @@
 //
 // The marker file is written ONLY after verification passes, so a failed apply
 // leaves nothing behind and the next boot retries instead of skipping. The marker
-// is also a NEW filename: every `.astra-schema-hash` in the wild was written under
+// is also a NEW filename: every `.vessel-schema-hash` in the wild was written under
 // the trust-exit-0 rule and cannot be believed, so it is deliberately abandoned
 // and already-broken apps re-push once.
 
@@ -47,16 +47,16 @@ import type { Client as PgClient } from 'pg';
 
 const { Client } = pg;
 
-/** Verified-apply marker. Deliberately NOT `.astra-schema-hash` — see the header. */
-export const SCHEMA_APPLIED_MARKER = '.astra-schema-applied';
+/** Verified-apply marker. Deliberately NOT `.vessel-schema-hash` — see the header. */
+export const SCHEMA_APPLIED_MARKER = '.vessel-schema-applied';
 /** Once-only marker for the auto-seed. */
-export const SEED_DONE_MARKER = '.astra-seed-done';
+export const SEED_DONE_MARKER = '.vessel-seed-done';
 /** The seed convention the web-crud-db scaffold documents (see its AGENTS.md). */
 export const SEED_ROUTE_FILE = 'app/seed/route.ts';
 /** Route the seed file above serves on. */
 export const SEED_ROUTE_PATH = '/seed';
 /** Scratch dir the offline DDL generation writes into (removed afterwards). */
-export const DDL_SCRATCH_DIR = '.astra-ddl';
+export const DDL_SCRATCH_DIR = '.vessel-ddl';
 /** Bound the verification query — a pathological schema must not build a huge IN. */
 export const MAX_VERIFY_TABLES = 300;
 /** Bound the DDL we are willing to ship from the container to the host. */
@@ -300,7 +300,7 @@ export interface MarkerFreshnessResult {
  * TRAIN #22 — Kilnhouse (71466fbe): `resume_db_provision_skipped_unchanged_schema`
  * trusted a marker-hash match alone, but the live branch verifiably lacked
  * `bookings.booking_date`/`booking_time` — some historical run stamped
- * `.astra-schema-applied` without a push that actually landed those columns (the
+ * `.vessel-schema-applied` without a push that actually landed those columns (the
  * FIX-G failure mode above, just for an ALTER instead of a CREATE). A hash match
  * proves schema.ts is unchanged; it does not prove the DATABASE ever caught up
  * to it.

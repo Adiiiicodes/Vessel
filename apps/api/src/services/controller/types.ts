@@ -59,7 +59,7 @@ export interface AstraCallEvent {
 export interface AstraRunSpec {
   /** Reachable host for opencode: bridge IP (prod) or 127.0.0.1 (local dev). */
   host: string;
-  /** opencode serve port (ASTRA_OPENCODE_PORT). */
+  /** opencode serve port (VESSEL_AGENT_OPENCODE_PORT). */
   port: number;
   platform: AstraPlatform;
   projectId: string;
@@ -117,33 +117,33 @@ export interface AstraRunSpec {
    * own conversation rather than being handed it again as prompt text.
    */
   agent?: string | undefined;
-  /** Per-run hard USD spend cap (ASTRA_MAX_SPEND_USD). */
+  /** Per-run hard USD spend cap (VESSEL_AGENT_MAX_SPEND_USD). */
   maxSpendUsd?: number | undefined;
   /**
    * Fraction of `maxSpendUsd` at which the run reports wind-down
-   * (ASTRA_SPEND_WINDDOWN_RATIO). Absent ⇒ the env default.
+   * (VESSEL_AGENT_SPEND_WINDDOWN_RATIO). Absent ⇒ the env default.
    */
   spendWinddownRatio?: number | undefined;
-  /** No-progress stall timeout in ms (ASTRA_NO_PROGRESS_TIMEOUT_MS). */
+  /** No-progress stall timeout in ms (VESSEL_AGENT_NO_PROGRESS_TIMEOUT_MS). */
   noProgressMs?: number | undefined;
-  /** Wall-clock ceiling in ms (ASTRA_MAX_WALLCLOCK_MS). */
+  /** Wall-clock ceiling in ms (VESSEL_AGENT_MAX_WALLCLOCK_MS). */
   maxWallclockMs?: number | undefined;
   /**
-   * Ceiling on ONE tool execution in ms (ASTRA_TOOL_EXECUTION_TIMEOUT_MS). While
+   * Ceiling on ONE tool execution in ms (VESSEL_AGENT_TOOL_EXECUTION_TIMEOUT_MS). While
    * a tool call is in flight the no-progress arm is suppressed (a long bash
    * streams no events but is not a stall) and this longer budget bounds the run.
    */
   toolExecutionMs?: number | undefined;
   /**
    * How long a turn BLOCKED on an unanswered permission ask may sit before the
-   * stall arm reaps it (ASTRA_PERMISSION_ASK_TIMEOUT_MS). The host answers asks
+   * stall arm reaps it (VESSEL_AGENT_PERMISSION_ASK_TIMEOUT_MS). The host answers asks
    * in milliseconds, so reaching this means the reply never landed. Clamped to
    * `noProgressMs` — a blocked turn can never outlive the ordinary stall budget.
    */
   permissionAskMs?: number | undefined;
   /**
    * How long THIS turn may run without writing a file
-   * (ASTRA_NO_WRITE_PROGRESS_TIMEOUT_MS). Absent/0 ⇒ the arm is off.
+   * (VESSEL_AGENT_NO_WRITE_PROGRESS_TIMEOUT_MS). Absent/0 ⇒ the arm is off.
    *
    * Deliberately per-turn rather than global: a plan or audit turn writes
    * nothing by design and would breach instantly. Only the turns whose job is

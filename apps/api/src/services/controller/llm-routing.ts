@@ -171,7 +171,7 @@ export function gatewayPrefixOf(ref: string): string | null {
  *
  * Accepts every form the config can carry: a bare slug
  * (`deepseek/deepseek-v4-pro`), an opencode ref
- * (`openrouter/deepseek/deepseek-v4-pro` — what ASTRA_MODEL holds), and an
+ * (`openrouter/deepseek/deepseek-v4-pro` — what VESSEL_AGENT_MODEL holds), and an
  * ALREADY-mapped id (`deepseek-ai/DeepSeek-V4-Pro`, with or without the
  * `deepinfra/` prefix) so the mapping is idempotent and a partially-migrated
  * env cannot double-map itself into a 404.
@@ -190,8 +190,8 @@ export function openrouterModelSlug(ref: string): string | undefined {
 }
 
 /**
- * Route an ENGINE model ref (`<gateway>/<vendor>/<model>` — the shape ASTRA_MODEL,
- * ASTRA_SMALL_MODEL and ASTRA_PLANNER_MODEL carry).
+ * Route an ENGINE model ref (`<gateway>/<vendor>/<model>` — the shape VESSEL_AGENT_MODEL,
+ * VESSEL_AGENT_SMALL_MODEL and VESSEL_AGENT_PLANNER_MODEL carry).
  *
  * OpenRouter route ⇒ returned UNCHANGED, byte for byte. That is the property the
  * whole toggle rests on and it is asserted in the tests.
@@ -217,7 +217,7 @@ export function routeEngineModelRef(ref: string, env: EnvLike = process.env): st
 /**
  * Route a SIDE-CALL model (`<vendor>/<model>` — the shape OPENROUTER_MODEL,
  * OPENROUTER_CLASSIFIER_MODEL, OPENROUTER_VISION_MODEL, OPENROUTER_QUESTIONS_MODEL
- * and ASTRA_RESEARCH_MODEL carry). No gateway prefix on either side: this string
+ * and VESSEL_AGENT_RESEARCH_MODEL carry). No gateway prefix on either side: this string
  * goes straight into the request body's `model` field.
  */
 export function routeSideCallModel(model: string, env: EnvLike = process.env): string {

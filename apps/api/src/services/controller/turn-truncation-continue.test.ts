@@ -102,9 +102,9 @@ async function runTurn(
 ): Promise<{ res: AstraRunResult; sent: Sent }> {
   vi.resetModules();
   if (opts.maxContinuations !== undefined) {
-    process.env['ASTRA_MAX_TRUNCATION_CONTINUATIONS'] = opts.maxContinuations;
+    process.env['VESSEL_AGENT_MAX_TRUNCATION_CONTINUATIONS'] = opts.maxContinuations;
   } else {
-    delete process.env['ASTRA_MAX_TRUNCATION_CONTINUATIONS'];
+    delete process.env['VESSEL_AGENT_MAX_TRUNCATION_CONTINUATIONS'];
   }
   const sent: Sent = { prompts: [] };
   const { runAstraOverHttp } = await import('./session.js');

@@ -55,7 +55,7 @@ function harness(initialSession: string | null = null): Harness {
 
   const svc = Object.create(SandboxPipelineService.prototype) as SandboxPipelineService;
   Object.assign(svc, {
-    config: { astra: ASTRA },
+    config: { agent: ASTRA },
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     llmUsage: { insertCallEvents },
     // `Object.create(prototype)` skips the constructor, so class-field

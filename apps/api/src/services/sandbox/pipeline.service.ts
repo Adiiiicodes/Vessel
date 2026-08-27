@@ -1276,7 +1276,7 @@ const FUNCTIONALITY_RULE =
 // over the SAME container and fixes any that are dead/no-op BEFORE the workspace
 // is dehydrated — so generated apps are functional by default without the user
 // re-prompting. Complements the prompt-level FUNCTIONALITY_RULE (which steers the
-// first build); this VERIFIES it. Best-effort + gated by ASTRA_FUNCTIONALITY_AUDIT
+// first build); this VERIFIES it. Best-effort + gated by VESSEL_AGENT_FUNCTIONALITY_AUDIT
 // (default on); naturally bounded by the Astra spend/no-progress/wall-clock watchdog.
 export const FUNCTIONALITY_AUDIT_PROMPT =
   'Audit EVERY interactive element (buttons, links, forms + submit + validation, ' +
@@ -1382,7 +1382,7 @@ const WARM_REFINE_RULE =
 
 const ASK_THE_USER_RULE =
   '\n\n--- If something is genuinely unclear, you may ask ---\n' +
-  '- Write `.astra/questions.json` with 1-3 multiple-choice questions and CARRY ON ' +
+  '- Write `.vessel/questions.json` with 1-3 multiple-choice questions and CARRY ON ' +
   'BUILDING your best guess. Do NOT wait for an answer and do NOT stop working — ' +
   'the answers arrive before your next turn, and you will revise then.\n' +
   '- Format: {"questions":[{"id":"q1","text":"...","multiSelect":false,' +
@@ -1863,7 +1863,7 @@ const MOTION_BASELINE_RULE =
  * WRITE EARLY. The arm that killed generation 996d1090.
  *
  * That run made 194 reads, 56 bash calls, 8 skill loads and ZERO writes across
- * 17 minutes, then the no-write watchdog (`ASTRA_NO_WRITE_PROGRESS_TIMEOUT_MS`,
+ * 17 minutes, then the no-write watchdog (`VESSEL_AGENT_NO_WRITE_PROGRESS_TIMEOUT_MS`,
  * see runOneEngineAstra) ended the build turn at exactly 600s. Nothing was
  * blocked — every one of its 152 permission checks returned `allow`. It simply
  * kept reading: AGENTS.md six times, `lib/motion/presets.ts` six times, and the
@@ -2438,7 +2438,7 @@ export function companionBackendEngine(opts: {
 }
 
 /**
- * Parse the `.astra-motion` marker stageStarterTemplate writes beside a staged
+ * Parse the `.vessel-motion` marker stageStarterTemplate writes beside a staged
  * workspace. This is the ONLY reliable source of a built app's motion level:
  * 'animated' and '3d' stage the SAME template, so package.json cannot tell them
  * apart, and a cloned user repo can declare gsap/framer-motion while having none
@@ -2738,18 +2738,18 @@ export function planScrollVideoStaging(
  * mid-gen; the extra scenes/assets also eat the wall-clock ceiling. Applies to
  * EVERY build turn (main gen, functionality audit, refine). Standard and mobile
  * turns keep today's values exactly, and the spend cap is never raised — cost is
- * still bounded by ASTRA_MAX_SPEND_USD. Exported for unit testing.
+ * still bounded by VESSEL_AGENT_MAX_SPEND_USD. Exported for unit testing.
  */
 export function astraWatchdogBudgets(
   motionLevel: MotionLevel | undefined,
-  astra: Pick<
-    AppConfig['astra'],
+  agent: Pick<
+    AppConfig['agent'],
     'noProgressMs' | 'maxWallclockMs' | 'motionNoProgressMs' | 'motionMaxWallclockMs'
   >,
 ): { noProgressMs: number; maxWallclockMs: number } {
   return motionLevel === 'animated' || motionLevel === '3d'
-    ? { noProgressMs: astra.motionNoProgressMs, maxWallclockMs: astra.motionMaxWallclockMs }
-    : { noProgressMs: astra.noProgressMs, maxWallclockMs: astra.maxWallclockMs };
+    ? { noProgressMs: agent.motionNoProgressMs, maxWallclockMs: agent.motionMaxWallclockMs }
+    : { noProgressMs: agent.noProgressMs, maxWallclockMs: agent.maxWallclockMs };
 }
 
 /**
@@ -3092,7 +3092,7 @@ export function buildAstraPrompt(
      * both lanes' prompts as the one set of product facts they may draw on.
      *
      * Both lanes already receive the same `basePrompt`, and both get the same
-     * brief written to `.astra/brief.md` — which is exactly why the divergence in
+     * brief written to `.vessel/brief.md` — which is exactly why the divergence in
      * gen c9e7ee62 is instructive: a file the model may or may not open is not
      * grounding. Nothing in the prompt named the brief, so each lane filled the
      * gaps between the brief's sentences on its own and the two halves came back
@@ -3334,14 +3334,14 @@ export function attachmentAssetTargetDir(
  * /app is mode 1777 + sticky and the sandbox has no CAP_CHOWN to reconcile a
  * mismatch after the fact.
  */
-export const WORKSPACE_USER = 'astra';
+export const WORKSPACE_USER = 'vessel';
 
 /** uid → the in-container user name a `docker exec` should run as. Unknown uids
  *  are passed through numerically, which Docker's `User` field accepts. */
 export function containerUserForUid(uid: number): string {
   if (uid === 0) return 'root';
   if (uid === 1100) return WORKSPACE_USER;
-  if (uid === 1000) return 'dax';
+  if (uid === 1000) return 'dax'; // legacy image
   return String(uid);
 }
 
@@ -3747,7 +3747,7 @@ export class SandboxPipelineService {
     dataIntent?: DataIntentMode;
     /**
      * The expanded brief (questions/brief-expander.ts), when the request was
-     * thin enough to warrant one. Written to `.astra/brief.md` in the workspace
+     * thin enough to warrant one. Written to `.vessel/brief.md` in the workspace
      * so it survives into the project volume and every later refinement can read
      * what this product IS without re-deriving it from the code. Absent ⇒ nothing
      * written.
@@ -4009,7 +4009,7 @@ export class SandboxPipelineService {
     }
     spec.onEnginesResolved?.(engines, routingReason);
 
-    // COST NOTE (not a gate). ASTRA_MAX_SPEND_USD is applied PER ENGINE inside
+    // COST NOTE (not a gate). VESSEL_AGENT_MAX_SPEND_USD is applied PER ENGINE inside
     // runAstraOverHttp, so a concurrent two-engine run can spend up to 2x the
     // single-engine ceiling. That doubling is accepted for 'both' — this line
     // exists so a bill can always be reconciled against the engine count.
@@ -4019,8 +4019,8 @@ export class SandboxPipelineService {
           projectId,
           generationId,
           engines,
-          maxSpendUsdPerEngine: this.config.astra.maxSpendUsd,
-          maxSpendUsdTotal: this.config.astra.maxSpendUsd * engines.length,
+          maxSpendUsdPerEngine: this.config.agent.maxSpendUsd,
+          maxSpendUsdTotal: this.config.agent.maxSpendUsd * engines.length,
         },
         'dual_spend_note',
       );
@@ -4344,7 +4344,7 @@ export class SandboxPipelineService {
     }
 
     // Readiness guard: block until Astra (opencode) answers on the bridge IP.
-    // Warm containers boot it via astra-entrypoint.sh so this is usually a
+    // Warm containers boot it via entrypoint.sh so this is usually a
     // no-op; it surfaces a clear error if it's down.
     if (prep.bridgeIp) {
       await this.waitForEngineServices(prep.bridgeIp, prep.enginePorts);
@@ -4746,7 +4746,7 @@ export class SandboxPipelineService {
         });
         return this.runOneEngineAstra({
           bridgeIp,
-          port: prep.enginePorts.astra,
+          port: prep.enginePorts.agent,
           containerId: prep.containerId,
           engine,
           platform,
@@ -4978,7 +4978,7 @@ export class SandboxPipelineService {
     // control BEFORE finalizeGeneration dehydrates /app — so generated apps ship
     // functional by default without the user re-prompting. The cancelled/timedOut
     // early-returns above already skipped this, so we only reach here on a clean
-    // primary run. Gated INLINE behind ASTRA_FUNCTIONALITY_AUDIT (default on).
+    // primary run. Gated INLINE behind VESSEL_AGENT_FUNCTIONALITY_AUDIT (default on).
     // BEST-EFFORT: a failed/timed-out/cancelled audit NEVER fails or rolls back the
     // generation (log + continue, exactly like the heals) and never mutates `ok`;
     // it is naturally bounded by the Astra spend/no-progress/wall-clock watchdog.
@@ -4989,9 +4989,9 @@ export class SandboxPipelineService {
     // `companionBackend` has to see it, or the gate that would catch a JavaScript
     // server skips the workspace that just acquired one.
     let lateCompanionBackend = false;
-    if (ok && !spec.partial && process.env.ASTRA_FUNCTIONALITY_AUDIT !== 'false') {
+    if (ok && !spec.partial && process.env.VESSEL_AGENT_FUNCTIONALITY_AUDIT !== 'false') {
       // MID-BUILD QUESTIONS — the one checkpoint where a question the model
-      // raised can still be acted on. It wrote `.astra/questions.json` during
+      // raised can still be acted on. It wrote `.vessel/questions.json` during
       // the build and kept going; we ask the user here and hand the answers to
       // the audit turn below, which is already a real build turn.
       //
@@ -5006,7 +5006,7 @@ export class SandboxPipelineService {
       // a model made a mistake.
       //
       // Scanned HERE, before the question gate, deliberately. Telling the model
-      // to write `.astra/questions.json` in the audit turn would be pointless:
+      // to write `.vessel/questions.json` in the audit turn would be pointless:
       // the gate that reads that file has already run by then, so the question
       // would be written and never seen. We detect it ourselves and ask
       // directly, using the same fixed question the pre-build gate uses.
@@ -5161,7 +5161,7 @@ export class SandboxPipelineService {
         try {
           await this.runOneEngineAstra({
             bridgeIp,
-            port: prep.enginePorts.astra,
+            port: prep.enginePorts.agent,
             containerId: prep.containerId,
             engine,
             platform: auditPlatform,
@@ -5316,7 +5316,7 @@ export class SandboxPipelineService {
       const gateResult = await this.enforceCleanBuild({
         containerId: prep.containerId,
         bridgeIp,
-        port: prep.enginePorts.astra,
+        port: prep.enginePorts.agent,
         projectId,
         generationId,
         userId,
@@ -5373,7 +5373,7 @@ export class SandboxPipelineService {
       await this.enforceBackendReady({
         containerId: prep.containerId,
         bridgeIp,
-        port: prep.enginePorts.astra,
+        port: prep.enginePorts.agent,
         projectId,
         generationId,
         userId,
@@ -5405,7 +5405,7 @@ export class SandboxPipelineService {
       await this.enforceTsOnlyEverywhereWeWrote({
         containerId: prep.containerId,
         bridgeIp,
-        port: prep.enginePorts.astra,
+        port: prep.enginePorts.agent,
         projectId,
         generationId,
         userId,
@@ -5431,7 +5431,7 @@ export class SandboxPipelineService {
       await this.enforceVisualVerify({
         containerId: prep.containerId,
         bridgeIp,
-        port: prep.enginePorts.astra,
+        port: prep.enginePorts.agent,
         projectId,
         generationId,
         userId,
@@ -5474,7 +5474,7 @@ export class SandboxPipelineService {
       await this.enforceBackendReady({
         containerId: prep.containerId,
         bridgeIp,
-        port: prep.enginePorts.astra,
+        port: prep.enginePorts.agent,
         projectId,
         generationId,
         userId,
@@ -5502,7 +5502,7 @@ export class SandboxPipelineService {
       await this.enforceTsOnlyEverywhereWeWrote({
         containerId: prep.containerId,
         bridgeIp,
-        port: prep.enginePorts.astra,
+        port: prep.enginePorts.agent,
         projectId,
         generationId,
         userId,
@@ -5856,7 +5856,7 @@ export class SandboxPipelineService {
      * PROD: host = bridge IP, port = the fixed in-container port. LOCAL DEV:
      * host = 127.0.0.1, port = the docker-published host port.
      */
-    enginePorts: { astra: number };
+    enginePorts: { agent: number };
     /** Host-published port for the container's :5000 backend (companion mobile API). */
     backendPort: number | null;
     neonUrl: string | null;
@@ -5925,7 +5925,7 @@ export class SandboxPipelineService {
     // ports. The hot path drives the already-running engines + IC over these.
     const endpoints = await this.container.getContainerEndpoints(containerId);
     const bridgeIp = endpoints?.host ?? null;
-    const enginePorts = endpoints?.ports ?? { astra: this.config.astra.opencodePort };
+    const enginePorts = endpoints?.ports ?? { agent: this.config.agent.opencodePort };
     this.log.info(
       { projectId, generationId, userId, containerId, previewPort, bridgeIp, enginePorts },
       'warm_container_claimed',
@@ -6026,7 +6026,7 @@ export class SandboxPipelineService {
       // diff/ls-files at delivery). The first shape of this fix ran
       // `git config --global --add safe.directory '*'` as root — but `--global`
       // is $HOME/.gitconfig and a `docker exec` with a `User` does NOT re-resolve
-      // HOME (it stays /root, exactly as astra-server.sh documents for setpriv),
+      // HOME (it stays /root, exactly as agent-server.sh documents for setpriv),
       // so the exception landed in a 0700 root home astra cannot read and the
       // scrub still died: `repo-clone: scrub remote failed (exit 128) … detected
       // dubious ownership in repository at '/app'`.
@@ -6313,7 +6313,7 @@ export class SandboxPipelineService {
    * Readiness guard for the warm container's in-container Astra (opencode)
    * service. After a claim, before driving a generation, block until
    * `GET /config` answers on the bridge IP. Warm containers boot opencode via
-   * astra-entrypoint.sh, so in practice it's already up; this is a guard with
+   * entrypoint.sh, so in practice it's already up; this is a guard with
    * a sane timeout and a clear error.
    *
    * Polls every `intervalMs` until the service is up or the deadline fires
@@ -6321,20 +6321,20 @@ export class SandboxPipelineService {
    */
   async waitForEngineServices(
     host: string,
-    ports: { astra: number },
+    ports: { agent: number },
     opts: { timeoutMs?: number; intervalMs?: number } = {},
   ): Promise<void> {
     const timeoutMs = opts.timeoutMs ?? 60_000;
     const intervalMs = opts.intervalMs ?? 500;
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-      if (await this.probeAstraHealth(host, ports.astra)) break;
+      if (await this.probeAstraHealth(host, ports.agent)) break;
       if (Date.now() >= deadline) {
-        throw new Error(`astra (opencode) not ready within ${timeoutMs}ms on ${host}:${ports.astra}`);
+        throw new Error(`astra (opencode) not ready within ${timeoutMs}ms on ${host}:${ports.agent}`);
       }
       await new Promise((res) => setTimeout(res, intervalMs));
     }
-    this.log.info({ host, port: ports.astra }, 'engine_services_ready');
+    this.log.info({ host, port: ports.agent }, 'engine_services_ready');
   }
 
   /**
@@ -6378,8 +6378,8 @@ export class SandboxPipelineService {
       prompt: renderPlanPrompt(spec.prompt),
       directory: spec.outputDir,
       agent: PLAN_AGENT,
-      maxSpendUsd: this.config.astra.maxSpendUsd,
-      spendWinddownRatio: this.config.astra.spendWinddownRatio,
+      maxSpendUsd: this.config.agent.maxSpendUsd,
+      spendWinddownRatio: this.config.agent.spendWinddownRatio,
       noProgressMs: budgets.noProgressMs,
       maxWallclockMs: budgets.maxWallclockMs,
       // The plan's own tool calls and thinking stream to the client like any
@@ -6633,7 +6633,7 @@ export class SandboxPipelineService {
 
     // No-progress + wall-clock ceilings for this turn — raised for a motion
     // (animated/3D) build, unchanged for everything else.
-    const budgets = astraWatchdogBudgets(spec.motionLevel, this.config.astra);
+    const budgets = astraWatchdogBudgets(spec.motionLevel, this.config.agent);
 
     // Session handling. `resumeSessionId` above is read for the is_refinement
     // billing tag only — whether this turn actually CONTINUES a session is
@@ -6668,7 +6668,7 @@ export class SandboxPipelineService {
     const planBridgeIp = spec.bridgeIp;
     if (
       spec.planFirst &&
-      this.config.astra.planPhaseEnabled &&
+      this.config.agent.planPhaseEnabled &&
       planBridgeIp &&
       !spec.abortSignal?.aborted
     ) {
@@ -6714,14 +6714,14 @@ export class SandboxPipelineService {
       onChunk: spec.onChunk,
       onEvent: spec.onEvent,
       abortSignal: spec.abortSignal,
-      maxSpendUsd: this.config.astra.maxSpendUsd,
-      spendWinddownRatio: this.config.astra.spendWinddownRatio,
+      maxSpendUsd: this.config.agent.maxSpendUsd,
+      spendWinddownRatio: this.config.agent.spendWinddownRatio,
       noProgressMs: budgets.noProgressMs,
       maxWallclockMs: budgets.maxWallclockMs,
       // Liveness ceiling, not a budget — deliberately outside astraWatchdogBudgets
       // (which sizes the STALL window per motion level). Every turn gets the same
       // per-tool ceiling regardless of motion.
-      toolExecutionMs: this.config.astra.toolExecutionMs,
+      toolExecutionMs: this.config.agent.toolExecutionMs,
       // RUNAWAY CAP — the arm that would have ended web run-4 at 10 minutes
       // instead of 34. Every turn this method drives (build, and each gate's
       // repair) exists to CHANGE files, so "no write in N minutes" is a
@@ -6734,7 +6734,7 @@ export class SandboxPipelineService {
       // write — see astraNoWriteBudgetMs for why only that level moves.
       noWriteProgressMs: astraNoWriteBudgetMs(
         spec.motionLevel,
-        this.config.astra.noWriteProgressMs,
+        this.config.agent.noWriteProgressMs,
       ),
       log: this.log,
     });
@@ -6990,7 +6990,7 @@ export class SandboxPipelineService {
     // stages and is unit-tested as such, while this is a fact about the
     // infrastructure that the caller, not the gate, has to act on.
   }): Promise<(CleanBuildResult & { containerLost: boolean }) | null> {
-    if (!this.config.astra.cleanBuildGate) return null;
+    if (!this.config.agent.cleanBuildGate) return null;
 
     // EVERY gate exec runs AS THE WORKSPACE OWNER (astra), never as root.
     //
@@ -7029,7 +7029,7 @@ export class SandboxPipelineService {
         }
       : undefined;
 
-    const maxRepairs = this.config.astra.cleanBuildMaxRepairs;
+    const maxRepairs = this.config.agent.cleanBuildMaxRepairs;
     let result: CleanBuildResult | null = null;
 
     // THE PLATFORM OWNS THE DEV SERVER, not the model.
@@ -7531,7 +7531,7 @@ export class SandboxPipelineService {
     }
     if (spec.abortSignal?.aborted) return;
 
-    const maxRepairs = this.config.astra.cleanBuildMaxRepairs;
+    const maxRepairs = this.config.agent.cleanBuildMaxRepairs;
     let resumeSessionId = spec.resumeSessionId;
 
     for (let attempt = 1; attempt <= maxRepairs; attempt++) {
@@ -7764,7 +7764,7 @@ export class SandboxPipelineService {
    * incapable of reading as a pass. That is the same failure the clean-build
    * gate's `routeUnreachable` had to be retrofitted for.
    *
-   * Off by default (ASTRA_VISUAL_VERIFY_ENABLED) until the Chromium image has
+   * Off by default (VESSEL_AGENT_VISUAL_VERIFY_ENABLED) until the Chromium image has
    * been built and smoke-tested on a worker.
    */
   private async enforceVisualVerify(spec: {
@@ -7787,11 +7787,11 @@ export class SandboxPipelineService {
     onEvent?: ((eventName: string, data: string) => void) | undefined;
     abortSignal?: AbortSignal | undefined;
   }): Promise<void> {
-    if (!this.config.astra.visualVerifyEnabled) return;
+    if (!this.config.agent.visualVerifyEnabled) return;
     if (!spec.previewPort) return;
 
     const exec = this.makeExec(spec.containerId);
-    const maxRepairs = this.config.astra.visualVerifyMaxRepairs;
+    const maxRepairs = this.config.agent.visualVerifyMaxRepairs;
     let resumeSessionId = spec.resumeSessionId;
 
     for (let attempt = 0; attempt <= maxRepairs; attempt++) {
@@ -8232,7 +8232,7 @@ export class SandboxPipelineService {
     let finding = await probeOnce();
     if (!finding) return;
 
-    const maxRepairs = this.config.astra.cleanBuildMaxRepairs;
+    const maxRepairs = this.config.agent.cleanBuildMaxRepairs;
     let resumeSessionId = spec.resumeSessionId;
     for (let attempt = 1; attempt <= maxRepairs; attempt++) {
       if (spec.abortSignal?.aborted) return;
@@ -8423,7 +8423,7 @@ export class SandboxPipelineService {
     containerId: string;
     /** Reachable container address for opencode; null ⇒ clean failure. */
     bridgeIp: string | null;
-    /** opencode serve port (endpoints.ports.astra). */
+    /** opencode serve port (endpoints.ports.agent). */
     port: number;
     /**
      * The LIVE preview's dev-server port. A refine turn runs a verification build
@@ -8576,9 +8576,9 @@ export class SandboxPipelineService {
         //  • A cloned/imported user repo may well declare gsap or framer-motion
         //    without having ANY of our components — pointing it at
         //    components/motion/* would send it importing modules that don't exist.
-        // Only OUR staged workspaces carry .astra-motion, so this is exact.
+        // Only OUR staged workspaces carry .vessel-motion, so this is exact.
         const raw = await this.makeExec(spec.containerId)(
-          'cat /app/.astra-motion 2>/dev/null || cat /app/website/.astra-motion 2>/dev/null || echo standard',
+          'cat /app/.vessel-motion 2>/dev/null || cat /app/website/.vessel-motion 2>/dev/null || echo standard',
         );
         motionLevel = parseMotionMarker(raw);
         // Same promotion as a fresh build: "add a rotating 3D model of the
@@ -9765,9 +9765,14 @@ export class SandboxPipelineService {
         .map((s) => s.trim())
         .filter(Boolean);
       for (const o of owner) {
-        if (o === 'astra') return 'astra';
-        if (o === 'anton' || o === 'dax') return o; // legacy pre-Astra images
-        if (o === '1100') return 'astra'; // Astra image: uid 1100 = astra (was anton)
+        if (o === WORKSPACE_USER) return WORKSPACE_USER;
+        // Legacy images, by name and by uid. The workspace user has been `anton`,
+        // then `dax`, then `astra`, now `vessel` — all uid 1100 since `astra`.
+        // A container built from an older image still reports its own name here,
+        // and `docker exec --user` needs a name that exists in ITS passwd file,
+        // so these cannot be collapsed into the current one.
+        if (o === 'astra' || o === 'anton' || o === 'dax') return o;
+        if (o === '1100') return WORKSPACE_USER;
         if (o === '1000') return 'dax';
       }
     } catch {
@@ -9782,7 +9787,7 @@ export class SandboxPipelineService {
    * Expo for mobile) instead of improvising a bare static file — which produced no
    * package.json, so dehydrate aborted ("missing sentinel") and no preview booted.
    *
-   * Runs AS astra: the hardened container's root holds no CAP_CHOWN, so files must
+   * Runs AS agent: the hardened container's root holds no CAP_CHOWN, so files must
    * be created already-owned by the engine user; a `cp` by astra does that, and
    * /app is mode 1777 so astra can write it. The 478 MB frozen node_modules is
    * SYMLINKED (not copied) to the shared read-only template — validated that
@@ -10603,7 +10608,7 @@ export class SandboxPipelineService {
   }
 
   /**
-   * Write the interpreted brief to `.astra/brief.md` in the workspace.
+   * Write the interpreted brief to `.vessel/brief.md` in the workspace.
    *
    * Under the workspace root on purpose, so the dehydrate/hydrate cycle carries
    * it for free — the same reason the opencode session DB lives there. Written
@@ -10614,11 +10619,11 @@ export class SandboxPipelineService {
   private async persistProjectBrief(containerId: string, outputDir: string, brief: string): Promise<void> {
     // A single-quoted heredoc delimiter means the shell performs NO expansion on
     // the body, so `$`, backticks and quotes in the prose are written verbatim.
-    const marker = 'ASTRA_BRIEF_EOF';
+    const marker = 'VESSEL_AGENT_BRIEF_EOF';
     const body = brief.replace(new RegExp(`^${marker}$`, 'gm'), `${marker}_`);
     await this.makeExec(containerId, 'astra')(
-      `mkdir -p ${JSON.stringify(`${outputDir}/.astra`)} && ` +
-        `cat > ${JSON.stringify(`${outputDir}/.astra/brief.md`)} <<'${marker}'\n${body}\n${marker}\n`,
+      `mkdir -p ${JSON.stringify(`${outputDir}/.agent`)} && ` +
+        `cat > ${JSON.stringify(`${outputDir}/.vessel/brief.md`)} <<'${marker}'\n${body}\n${marker}\n`,
     ).catch((err: unknown) => {
       this.log.warn({ err, outputDir }, 'project_brief_persist_failed');
     });
@@ -10687,14 +10692,14 @@ export class SandboxPipelineService {
     //  2. Ensure the node_modules SYMLINK exists in EITHER case — dehydrate
     //     excludes node_modules from the volume, so a resumed workspace restores
     //     without it and the model's `npm run build` would otherwise fail.
-    // We also write a durable `.astra-motion` marker next to the code. The
+    // We also write a durable `.vessel-motion` marker next to the code. The
     // composer's selector is a request-time input, but the motion level has to
     // survive into later turns (refine) and later runs (resume) — and it CANNOT
     // be re-derived from package.json, because 'animated' and '3d' stage the very
     // same template. On the KEPT_EXISTING_SOURCE path we read the marker back
     // instead of trusting the request, so the prompt can never describe a
     // workspace that was not actually staged.
-    const marker = `${outputDir}/.astra-motion`;
+    const marker = `${outputDir}/.vessel-motion`;
     const cmd =
       `if [ ! -f "${src}/package.json" ]; then echo STAGE_NO_TEMPLATE; exit 0; fi; ` +
       `if [ ! -f "${outputDir}/package.json" ]; then ` +
@@ -11497,7 +11502,7 @@ export class SandboxPipelineService {
     // `restartOpencode` has existed and been correct for a while but was called
     // from nowhere — it was wired once, its health poll timed out under load, and
     // it was removed rather than given a longer fuse. It is safe to call now
-    // because it is BEST-EFFORT here: astra-entrypoint.sh supervises the server
+    // because it is BEST-EFFORT here: entrypoint.sh supervises the server
     // and relaunches it unconditionally, so a poll that gives up early means "not
     // back YET", not "dead". A miss costs this project's next refine a cold
     // session, which is exactly today's behaviour — never a failed resume.
@@ -12062,7 +12067,7 @@ export class SandboxPipelineService {
    *
    * VERIFIED, NOT ASSUMED (FIX-G). The apply is no longer "run drizzle-kit push and
    * believe its exit code". Production produced an app whose Neon branch had ZERO
-   * tables while `.astra-schema-hash` recorded a successful apply, so every resume
+   * tables while `.vessel-schema-hash` recorded a successful apply, so every resume
    * skipped the push forever and the site looked fine (every loader catches and
    * returns []). The push is now followed by a HOST-SIDE check of
    * `information_schema.tables`, with an offline-DDL + host-side-apply fallback when
@@ -12139,8 +12144,8 @@ export class SandboxPipelineService {
     // makes a pure resume free, while a refine that edited the schema (different
     // hash) still re-pushes.
     //
-    // The marker is `.astra-schema-applied`, NOT the old `.astra-schema-hash`. Every
-    // existing `.astra-schema-hash` was written under the "push exited 0, therefore
+    // The marker is `.vessel-schema-applied`, NOT the old `.vessel-schema-hash`. Every
+    // existing `.vessel-schema-hash` was written under the "push exited 0, therefore
     // it applied" rule that this fix exists to kill — production has at least one
     // app whose hash matches its schema while its database has no tables at all, and
     // that file is exactly what makes the condition permanent. Switching the
@@ -12360,7 +12365,7 @@ export class SandboxPipelineService {
    *
    * Call this ONCE, right after the model's turn completes (and BEFORE the caller
    * reports the refine done), to close the window: it re-hashes the schema file(s)
-   * against the `.astra-schema-applied` marker and only re-pushes when they moved
+   * against the `.vessel-schema-applied` marker and only re-pushes when they moved
    * (see `reapplySchemaIfChanged` in schema-apply.ts for the mechanism and why an
    * old/back-compat marker also triggers exactly one re-apply). The DSN is read
    * from the workspace's own `.env.local` rather than re-provisioned from Neon —
@@ -13428,8 +13433,8 @@ export class SandboxPipelineService {
     // 10-40s round-trip even for a no-op diff; reuse the persisted DSN + stable
     // AUTH_SECRET so the backend still boots with a working DB. Mirrors the web
     // provisionAppDatabase resume guard.
-    // The marker is `.astra-schema-applied` (written only after a host-side
-    // verification proves the tables exist) — NOT the old `.astra-schema-hash`,
+    // The marker is `.vessel-schema-applied` (written only after a host-side
+    // verification proves the tables exist) — NOT the old `.vessel-schema-hash`,
     // which recorded nothing more than "push exited 0". See schema-apply.ts.
     if (resume) {
       const persisted = (
@@ -14590,7 +14595,7 @@ export class SandboxPipelineService {
       const timer = setTimeout(() => ctrl.abort(), 5000);
       try {
         const res = await fetch(
-          `http://${endpoints.host}:${endpoints.ports.astra}/session/${encodeURIComponent(sessionId)}/abort`,
+          `http://${endpoints.host}:${endpoints.ports.agent}/session/${encodeURIComponent(sessionId)}/abort`,
           { method: 'POST', signal: ctrl.signal },
         );
         if (res.ok) {

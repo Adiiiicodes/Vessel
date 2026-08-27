@@ -46,7 +46,7 @@ function makePipeline(): { view: GateView; issued: Issued[] } {
     neon: { apiKey: 'k', projectId: 'p' },
     docker: {},
     preview: {},
-    astra: { cleanBuildGate: true, cleanBuildMaxRepairs: 0 },
+    agent: { cleanBuildGate: true, cleanBuildMaxRepairs: 0 },
   } as never;
   const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } as never;
   const svc = new SandboxPipelineService({} as never, container, {} as never, config, log);
@@ -56,7 +56,7 @@ function makePipeline(): { view: GateView; issued: Issued[] } {
   vi.spyOn(view, 'makeExec').mockImplementation((_id: string, user?: string) => async (cmd: string) => {
     issued.push({ user, cmd });
     // `stat -c %U` probe → the workspace owner; everything else → a clean pass.
-    if (cmd.includes('stat -c')) return 'astra\n1100\nroot\n0';
+    if (cmd.includes('stat -c')) return 'vessel\n1100\nroot\n0';
     return OK;
   });
   return { view, issued };

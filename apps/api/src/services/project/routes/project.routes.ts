@@ -516,7 +516,7 @@ export async function projectRoutes(fastify: FastifyInstance): Promise<void> {
                 const result = await fastify.sandboxPipeline.runRefinementAstra({
                     containerId: row.container_id,
                     bridgeIp: endpoints.host,
-                    port: endpoints.ports.astra,
+                    port: endpoints.ports.agent,
                     // P1 — the refine turn runs a verification build against the LIVE
                     // preview. Hand the dev-server port down so the pipeline can probe
                     // it afterwards and restart it if the build took it down.

@@ -2,7 +2,7 @@
 // their OWN sessions, and each emits its own step-finish token counts. The SSE
 // subscription used to hard-filter on the parent session id, so every one of
 // those steps was invisible: spentUsd under-reported (~28% on measured runs) and
-// ASTRA_MAX_SPEND_USD enforced against the undercount, letting a run bill past
+// VESSEL_AGENT_MAX_SPEND_USD enforced against the undercount, letting a run bill past
 // its cap before the watchdog saw it.
 //
 // These tests pin the two halves of the fix:

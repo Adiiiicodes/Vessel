@@ -285,7 +285,7 @@ describe('containerUserForUid', () => {
   it('maps the two identities that actually own a workspace', () => {
     expect(containerUserForUid(0)).toBe('root');
     expect(containerUserForUid(1100)).toBe(WORKSPACE_USER);
-    expect(containerUserForUid(1100)).toBe('astra');
+    expect(containerUserForUid(1100)).toBe(WORKSPACE_USER);
   });
 
   it('passes an unknown uid through numerically (docker accepts it)', () => {
@@ -300,7 +300,7 @@ describe('chooseRestructureUser', () => {
     const probe =
       '__RESTRUCTURE_UID=0\n__RESTRUCTURE_UID=0\n__RESTRUCTURE_UID=0\n__RESTRUCTURE_UID=0\n' +
       '__RESTRUCTURE_OWNER_PROBE_DONE\n';
-    const r = chooseRestructureUser(probe, 'astra');
+    const r = chooseRestructureUser(probe, WORKSPACE_USER);
     expect(r.user).toBe('root');
     expect(r.uids).toEqual([0]);
     expect(r.mixed).toBe(false);
@@ -310,14 +310,14 @@ describe('chooseRestructureUser', () => {
   it('picks astra for a greenfield / hydrated uid-1100 workspace', () => {
     const probe = '__RESTRUCTURE_UID=1100\n__RESTRUCTURE_UID=1100\n__RESTRUCTURE_OWNER_PROBE_DONE\n';
     const r = chooseRestructureUser(probe, 'root');
-    expect(r.user).toBe('astra');
+    expect(r.user).toBe(WORKSPACE_USER);
     expect(r.mixed).toBe(false);
   });
 
   it('flags a mixed-ownership tree that no single identity can move', () => {
     const probe =
       '__RESTRUCTURE_UID=0\n__RESTRUCTURE_UID=1100\n__RESTRUCTURE_UID=0\n__RESTRUCTURE_OWNER_PROBE_DONE\n';
-    const r = chooseRestructureUser(probe, 'astra');
+    const r = chooseRestructureUser(probe, WORKSPACE_USER);
     expect(r.mixed).toBe(true);
     // Majority still wins — the fail-loud verification catches the leftovers.
     expect(r.user).toBe('root');
@@ -325,7 +325,7 @@ describe('chooseRestructureUser', () => {
   });
 
   it('falls back to the caller guess when the probe returned nothing', () => {
-    expect(chooseRestructureUser('', 'astra').user).toBe('astra');
+    expect(chooseRestructureUser('', WORKSPACE_USER).user).toBe(WORKSPACE_USER);
     expect(chooseRestructureUser('__RESTRUCTURE_OWNER_PROBE_DONE\n', 'root').user).toBe('root');
   });
 });

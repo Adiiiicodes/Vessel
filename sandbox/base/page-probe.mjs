@@ -30,7 +30,7 @@
 //
 // NO DEPENDENCY WAS ADDED for this. There is no `puppeteer`/`playwright` in
 // this image (checked: neither the Dockerfile nor any baked node_modules
-// installs one — see sandbox-base/Dockerfile), and the runtime sandbox has no
+// installs one — see sandbox/base/Dockerfile), and the runtime sandbox has no
 // egress to install one on demand. So this drives Chromium the same way
 // Puppeteer itself does under the hood: spawn the browser with
 // `--remote-debugging-port=0`, read the `ws://…` URL it prints on startup,

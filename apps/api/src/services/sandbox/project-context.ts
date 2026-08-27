@@ -102,10 +102,10 @@ function digestScript(workDir: string): string {
     `node -e "try{const p=require('./package.json');console.log(Object.keys(p.dependencies||{}).join('\\n'))}catch(e){}" 2>/dev/null | head -${MAX_DEPS} || true`,
     // Motion tier marker written at generation time.
     `echo "${SEP}motion"`,
-    `cat .astra-motion 2>/dev/null || true`,
+    `cat .vessel-motion 2>/dev/null || true`,
     // The durable brief (brief-expander output), if one was persisted.
     `echo "${SEP}brief"`,
-    `head -c 4000 .astra/brief.md 2>/dev/null || true`,
+    `head -c 4000 .vessel/brief.md 2>/dev/null || true`,
   ].join('\n');
 }
 

@@ -20,11 +20,11 @@ import { validateLlmRouting } from './services/controller/llm-routing.js';
 function routableModels(): Record<string, string> {
   return {
     // Lane (in-container opencode harness).
-    ASTRA_MODEL: config.astra.model,
-    ASTRA_SMALL_MODEL: config.astra.smallModel,
-    ASTRA_PLANNER_MODEL: config.astra.plannerModel,
-    ASTRA_RESEARCH_MODEL: config.astra.researchModel,
-    ASTRA_SAFETY_CLASSIFIER_MODEL: config.astra.safetyClassifierModel,
+    VESSEL_AGENT_MODEL: config.agent.model,
+    VESSEL_AGENT_SMALL_MODEL: config.agent.smallModel,
+    VESSEL_AGENT_PLANNER_MODEL: config.agent.plannerModel,
+    VESSEL_AGENT_RESEARCH_MODEL: config.agent.researchModel,
+    VESSEL_AGENT_SAFETY_CLASSIFIER_MODEL: config.agent.safetyClassifierModel,
     // Host-side side calls.
     OPENROUTER_MODEL: config.openrouter.model,
     OPENROUTER_CLASSIFIER_MODEL: config.openrouter.classifierModel,
@@ -62,9 +62,9 @@ async function main(): Promise<void> {
       side_call_base_url: routing.sideCallBaseUrl,
       engine_base_url: routing.engineBaseUrl,
       api_key_present: routing.apiKeyPresent,
-      build_model: routing.models['ASTRA_MODEL'] ?? null,
-      plan_model: routing.models['ASTRA_PLANNER_MODEL'] ?? null,
-      small_model: routing.models['ASTRA_SMALL_MODEL'] ?? null,
+      build_model: routing.models['VESSEL_AGENT_MODEL'] ?? null,
+      plan_model: routing.models['VESSEL_AGENT_PLANNER_MODEL'] ?? null,
+      small_model: routing.models['VESSEL_AGENT_SMALL_MODEL'] ?? null,
       side_call_model: routing.models['OPENROUTER_MODEL'] ?? null,
       vision_model: routing.models['OPENROUTER_VISION_MODEL'] ?? null,
       questions_model: routing.models['OPENROUTER_QUESTIONS_MODEL'] ?? null,

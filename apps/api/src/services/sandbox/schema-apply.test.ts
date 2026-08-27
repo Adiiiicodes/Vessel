@@ -1,7 +1,7 @@
 // FIX-G — the schema apply must be VERIFIED, not inferred from an exit code.
 //
 // Production evidence this suite encodes: a converted app's Neon branch had zero
-// tables while `/app/.astra-schema-hash` held sha256(lib/db/schema.ts), i.e. the
+// tables while `/app/.vessel-schema-hash` held sha256(lib/db/schema.ts), i.e. the
 // in-container `drizzle-kit push` exited 0 without applying any DDL and the
 // recorded hash then made every resume skip the push. The properties below are the
 // ones that break that loop: verify against the database, only then write the
@@ -213,10 +213,10 @@ describe('missingColumnPairs', () => {
 });
 
 describe('the resume guard + marker command pair', () => {
-  it('the guard reads the NEW marker, never the discredited .astra-schema-hash', () => {
+  it('the guard reads the NEW marker, never the discredited .vessel-schema-hash', () => {
     const g = buildAppliedGuardCmd('/app', ['lib/db/schema.ts'], "grep -qs '^DATABASE_URL=' .env.local");
     expect(g).toContain(`cat ${SCHEMA_APPLIED_MARKER}`);
-    expect(g).not.toContain('.astra-schema-hash');
+    expect(g).not.toContain('.vessel-schema-hash');
     expect(g).toContain('echo SKIP');
     expect(g).toContain('echo RUN');
   });
@@ -238,11 +238,11 @@ describe('the resume guard + marker command pair', () => {
 describe('offline DDL generation (the host-side fallback source)', () => {
   it('hides the existing migrations journal so generate emits FULL create DDL', () => {
     const s = buildGenerateDdlScript('/app', 'lib/db/migrations');
-    expect(s).toContain('mv lib/db/migrations .astra-ddl/orig');
+    expect(s).toContain('mv lib/db/migrations .vessel-ddl/orig');
     expect(s).toContain('npx --no-install drizzle-kit generate');
     // and restores it afterwards — the app's own history must be untouched.
-    expect(s).toContain('mv .astra-ddl/orig lib/db/migrations');
-    expect(s).toContain('rm -rf .astra-ddl');
+    expect(s).toContain('mv .vessel-ddl/orig lib/db/migrations');
+    expect(s).toContain('rm -rf .vessel-ddl');
   });
 
   it('fences the SQL so it can be parsed out of merged stdout+stderr', () => {

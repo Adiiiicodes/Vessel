@@ -5,7 +5,7 @@
 // the frontend renderer since the questions feature shipped. Nothing ever
 // produced one. This is the producer.
 //
-// HOW THE MODEL ASKS. It writes `/app/.astra/questions.json` with its normal
+// HOW THE MODEL ASKS. It writes `/app/.vessel/questions.json` with its normal
 // `write` tool and KEEPS BUILDING its best guess. It does not wait, and it is
 // never blocked. The reasons are architectural, not stylistic:
 //
@@ -46,7 +46,7 @@ import {
  * Where the model writes its questions, relative to the workspace root. Under a
  * dot-directory so it never lands in the user's source tree or the shipped zip.
  */
-export const MID_BUILD_QUESTIONS_FILE = '.astra/questions.json';
+export const MID_BUILD_QUESTIONS_FILE = '.vessel/questions.json';
 
 /**
  * Cap on the file we will read out of the container. A question set is a few

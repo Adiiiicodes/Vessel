@@ -24,7 +24,7 @@
 // 040a5e3 registered the exception with `git config --global --add safe.directory
 // '*'` executed as ROOT. `--global` means $HOME/.gitconfig, and a `docker exec`
 // that sets `User` does NOT re-resolve HOME — it inherits the container's env,
-// where HOME=/root (the sandbox's PID 1 runs as root; sandbox-base/astra-server.sh
+// where HOME=/root (the sandbox's PID 1 runs as root; sandbox-base/agent-server.sh
 // documents exactly the same trap for setpriv: "does NOT reset HOME (it stays
 // /root …)"). The exception therefore landed in /root/.gitconfig, mode 0700, which
 // astra cannot even read — and git ignores an unreadable config file silently.

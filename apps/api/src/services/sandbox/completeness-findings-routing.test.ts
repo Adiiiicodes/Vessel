@@ -44,7 +44,7 @@ function makePipeline(opts: { maxRepairs?: number; probeOut?: string } = {}): Ha
     neon: { apiKey: 'k', projectId: 'p' },
     docker: {},
     preview: {},
-    astra: { cleanBuildGate: true, cleanBuildMaxRepairs: opts.maxRepairs ?? 1 },
+    agent: { cleanBuildGate: true, cleanBuildMaxRepairs: opts.maxRepairs ?? 1 },
   } as never;
   const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } as never;
   const svc = new SandboxPipelineService({} as never, container, {} as never, config, log);
@@ -54,7 +54,7 @@ function makePipeline(opts: { maxRepairs?: number; probeOut?: string } = {}): Ha
   vi.spyOn(view, 'makeExec').mockImplementation(
     (_id: string, user?: string) => async (cmd: string) => {
       issued.push({ user, cmd });
-      if (cmd.includes('stat -c')) return 'astra\n1100\nroot\n0';
+      if (cmd.includes('stat -c')) return 'vessel\n1100\nroot\n0';
       if (cmd.includes('WIRING_DONE')) return opts.probeOut ?? '';
       return OK;
     },

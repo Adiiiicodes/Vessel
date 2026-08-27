@@ -79,7 +79,7 @@ describe('renderDeadFormAudit', () => {
     // and never seen.
     const out = renderDeadFormAudit({ found: true, files: ['app/contact/page.tsx'] });
     expect(out).toMatch(/USER PREFERENCES block above/i);
-    expect(out).not.toContain('.astra/questions.json');
+    expect(out).not.toContain('.vessel/questions.json');
   });
 
   it('defaults to the honest non-storing behaviour when no answer arrived', () => {

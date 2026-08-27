@@ -15,6 +15,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { SandboxPipelineService } from './pipeline.service.js';
 import { buildDehydrateExcludes } from './volume.service.js';
 import { SOURCE_DATA_STAGE_DIR } from '../conversion/prompt-builder.js';
+import { WORKSPACE_USER } from './pipeline.service.js';
 
 const CONTAINER = 'cid';
 const CTX = { projectId: 'p1', generationId: 'g1' };
@@ -84,7 +85,7 @@ describe('stageConversionSourceData', () => {
     const { view, calls } = makePipeline();
     await view.stageConversionSourceData(CONTAINER, [{ path: 'data/d.js', content: 'x' }], CTX);
     expect(calls.length).toBeGreaterThan(0);
-    for (const c of calls) expect(c.user).toBe('astra');
+    for (const c of calls) expect(c.user).toBe(WORKSPACE_USER);
   });
 
   it('resets a warm container’s stale .source and marks the fresh one read-only', async () => {

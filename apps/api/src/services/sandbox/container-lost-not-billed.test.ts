@@ -70,7 +70,7 @@ function makeHarness(liveness: Liveness, opts: { execThrows?: boolean } = {}): H
     neon: { apiKey: 'k', projectId: 'p' },
     docker: {},
     preview: {},
-    astra: { cleanBuildGate: true, cleanBuildMaxRepairs: 1 },
+    agent: { cleanBuildGate: true, cleanBuildMaxRepairs: 1 },
   } as never;
   const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
   const svc = new SandboxPipelineService({} as never, container, {} as never, config, log as never);

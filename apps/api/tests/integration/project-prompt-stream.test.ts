@@ -118,7 +118,7 @@ async function buildApp(
   app.decorate('storageService', {} as any);
   app.decorate('containerService', {
     getProjectContainerRow: vi.fn().mockResolvedValue({ container_id: 'c1', preview_port: 3000 }),
-    getContainerEndpoints: vi.fn().mockResolvedValue({ host: '10.0.0.2', ports: { astra: 8000 } }),
+    getContainerEndpoints: vi.fn().mockResolvedValue({ host: '10.0.0.2', ports: { agent: 8000 } }),
     touchActivity: vi.fn().mockResolvedValue(undefined),
     getState: vi.fn().mockResolvedValue(null),
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

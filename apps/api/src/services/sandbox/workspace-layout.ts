@@ -16,7 +16,7 @@
 // ── THE SHAPE (and why the mapping has to be persisted) ────────────────────────
 // Moving a workspace changes the path of every file in it, and delivery must open
 // a PR against the USER'S paths — `frontend/src/a.ts`, not `website/src/a.ts`. So
-// the restructure records what it did in `/app/.astra-layout.json` and delivery
+// the restructure records what it did in `/app/.vessel-layout.json` and delivery
 // applies it in REVERSE. Real directories, never symlinks: a symlinked view breaks
 // Metro/webpack watch roots, `git status`, and every `find`-based consumer.
 //
@@ -46,7 +46,7 @@ import type { Workspace } from '../generation/types/partial-gen.types.js';
 export const APP_ROOT = '/app';
 
 /** Marker recording the restructure's original-path → new-path mapping. */
-export const LAYOUT_MARKER_FILE = '.astra-layout.json';
+export const LAYOUT_MARKER_FILE = '.vessel-layout.json';
 export const LAYOUT_MARKER_PATH = `${APP_ROOT}/${LAYOUT_MARKER_FILE}`;
 
 /**

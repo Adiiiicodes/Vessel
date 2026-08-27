@@ -317,7 +317,7 @@ export function buildOpencodeConfig(
   // against a $0.75 budget and passed.
   //
   // Naming both is what makes the two settings independent: a mistake in
-  // ASTRA_PLANNER_MODEL can no longer decide what the build agent runs, and vice
+  // VESSEL_AGENT_PLANNER_MODEL can no longer decide what the build agent runs, and vice
   // versa. `agent` is now always present — an empty object was only ever omitted
   // to keep the config minimal, and there is nothing to omit once `build` is in
   // it.

@@ -408,11 +408,11 @@ export class ContainerLauncher {
     // (ANTHROPIC/OPENAI/GEMINI/GROQ/OPENCODE_API_KEY are never pushed here).
     env.push(
       `OPENCODE_CONFIG_CONTENT=${buildOpencodeConfigContent({
-        model: this.config.astra.model,
-        smallModel: this.config.astra.smallModel,
-        plannerModel: this.config.astra.plannerModel || undefined,
+        model: this.config.agent.model,
+        smallModel: this.config.agent.smallModel,
+        plannerModel: this.config.agent.plannerModel || undefined,
       })}`,
-      `OPENCODE_DB=${this.config.astra.opencodeDb}`,
+      `OPENCODE_DB=${this.config.agent.opencodeDb}`,
       'OPENCODE_DISABLE_MODELS_FETCH=1',
       'OPENCODE_DISABLE_AUTOUPDATE=1',
       'OPENCODE_DISABLE_PROJECT_CONFIG=1',
@@ -437,10 +437,10 @@ export class ContainerLauncher {
     // > container's traffic goes through Squid, so without that rule the tool is
     // > present, is offered to the model, and every call fails on connect —
     // > which is worse than not having it at all.
-    if (this.config.astra.exaApiKey) {
+    if (this.config.agent.exaApiKey) {
       env.push(
         'OPENCODE_ENABLE_EXA=true',
-        `EXA_API_KEY=${this.config.astra.exaApiKey}`,
+        `EXA_API_KEY=${this.config.agent.exaApiKey}`,
       );
     }
 

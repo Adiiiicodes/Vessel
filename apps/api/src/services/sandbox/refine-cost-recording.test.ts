@@ -170,7 +170,7 @@ function harness(): Harness {
     SandboxPipelineService.prototype,
   ) as InstanceType<typeof SandboxPipelineService>;
   Object.assign(svc, {
-    config: { astra: ASTRA },
+    config: { agent: ASTRA },
     log: { info: vi.fn(), warn, error: vi.fn() },
     llmUsage: { insertCallEvents },
     generationRefinementTag: new Map<string, boolean>(),

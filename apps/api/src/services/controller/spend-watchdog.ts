@@ -59,7 +59,7 @@ export interface SpendWatchdogOptions {
   noProgressMs: number;
   maxWallclockMs: number;
   /**
-   * Ceiling on a SINGLE tool execution (ASTRA_TOOL_EXECUTION_TIMEOUT_MS).
+   * Ceiling on a SINGLE tool execution (VESSEL_AGENT_TOOL_EXECUTION_TIMEOUT_MS).
    *
    * A tool call the harness is still executing counts as liveness: opencode
    * emits one `tool` part at `running` and then streams NOTHING until the call
@@ -75,7 +75,7 @@ export interface SpendWatchdogOptions {
   toolExecutionMs?: number | undefined;
   /**
    * How long a BLOCKED turn may sit before the stall arm reaps it
-   * (ASTRA_PERMISSION_ASK_TIMEOUT_MS).
+   * (VESSEL_AGENT_PERMISSION_ASK_TIMEOUT_MS).
    *
    * A tool call waiting on a permission reply is not executing — it is parked on
    * a Deferred that only an HTTP reply can settle. It nevertheless emits the
@@ -94,7 +94,7 @@ export interface SpendWatchdogOptions {
   permissionAskMs?: number | undefined;
   /**
    * How long a BUILDING turn may run without writing a single file
-   * (ASTRA_NO_WRITE_PROGRESS_TIMEOUT_MS). Undefined/0 disables the arm.
+   * (VESSEL_AGENT_NO_WRITE_PROGRESS_TIMEOUT_MS). Undefined/0 disables the arm.
    *
    * Every other arm here measures *activity*, and web run-4 had plenty of it:
    * 34 minutes and ~$0.90 of tool calls chasing errors that were not there,

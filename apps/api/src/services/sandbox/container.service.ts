@@ -23,6 +23,7 @@ import { DiagnosticBuffer } from './diagnostic-buffer.js';
 import { VolumeService } from './volume.service.js';
 import { clearPreviewReadiness } from './preview-readiness.js';
 import { BACKEND_INTERNAL_PORT } from './backend-health.js';
+import { WORKSPACE_USER } from './pipeline.service.js';
 
 // ── ContainerService ─────────────────────────────────────────────────────────
 
@@ -642,7 +643,7 @@ export class ContainerService {
 
   async getContainerEndpoints(containerId: string): Promise<{
     host: string;
-    ports: { astra: number };
+    ports: { agent: number };
   } | null> {
     if (!this.config.docker.publishHostPorts) {
       const bridgeIp = await this.readBridgeIp(
@@ -650,7 +651,7 @@ export class ContainerService {
         this.config.docker.sandboxNetworkName,
       ).catch(() => null);
       if (!bridgeIp) return null;
-      return { host: bridgeIp, ports: { astra: this.config.astra.opencodePort } };
+      return { host: bridgeIp, ports: { agent: this.config.agent.opencodePort } };
     }
     // Publish mode — read the container's published host port for Astra.
     const pollMs = 100;
@@ -667,9 +668,9 @@ export class ContainerService {
         const n = raw ? Number(raw) : NaN;
         return Number.isFinite(n) && n > 0 ? n : null;
       };
-      const astra = hostPort(this.config.astra.opencodePort);
-      if (astra) {
-        return { host: '127.0.0.1', ports: { astra } };
+      const agentPort = hostPort(this.config.agent.opencodePort);
+      if (agentPort) {
+        return { host: '127.0.0.1', ports: { agent: agentPort } };
       }
       if (Date.now() >= deadline) return null;
       await new Promise((resolve) => setTimeout(resolve, pollMs));
@@ -1302,7 +1303,7 @@ export class ContainerService {
     // Kill every `opencode serve` process AS astra so the supervisor relaunches it.
     await this.execAsUser(
       containerId,
-      'astra',
+      WORKSPACE_USER,
       "for p in $(ps -eo pid,args 2>/dev/null | grep 'index.ts serve' | grep -v grep | awk '{print $1}'); do kill \"$p\" 2>/dev/null; done; true",
     ).catch((err: unknown) => {
       this.log?.warn({ err, containerId }, 'restart_opencode_kill_failed');
@@ -1322,7 +1323,7 @@ export class ContainerService {
     const deadline = Date.now() + 90_000;
     while (Date.now() < deadline) {
       const ep = await this.getContainerEndpoints(containerId).catch(() => null);
-      if (ep?.ports.astra && (await this.probeAstraConfig(ep.host, ep.ports.astra))) {
+      if (ep?.ports.agent && (await this.probeAstraConfig(ep.host, ep.ports.agent))) {
         this.log?.info({ containerId }, 'restart_opencode_healthy');
         return true;
       }
@@ -1376,7 +1377,7 @@ export class ContainerService {
     await this.execCapture(containerId, sweep).catch((err: unknown) => {
       this.log?.warn({ err, containerId }, 'reset_app_dir_root_sweep_failed');
     });
-    await this.execAsUser(containerId, 'astra', sweep).catch((err: unknown) => {
+    await this.execAsUser(containerId, WORKSPACE_USER, sweep).catch((err: unknown) => {
       this.log?.warn({ err, containerId }, 'reset_app_dir_astra_sweep_failed');
     });
   }
@@ -1548,7 +1549,7 @@ export class ContainerService {
         // AUTH_SECRET), /app/.env and /app/server/.env at preview-boot time — all
         // of which were previously shipped verbatim. `.env.example` and the other
         // documentation variants are deliberately kept. See env-file.util.ts.
-        `cd /app && zip -r ${zipPath} . --exclude ".git/*" --exclude "node_modules/*" --exclude ".figma/*" --exclude ".source/*" --exclude ".next/*" --exclude ".next-verify/*" --exclude ".expo/*" --exclude ".turbo/*" --exclude ".cache/*" --exclude "*.log" --exclude ".opencode/*" --exclude "__astra_dehydrate_snap__/*" --exclude "AGENTS.md" --exclude ".astra-template" --exclude ".astra-layout.json" --exclude ".dev-server.*" --exclude "tsconfig.tsbuildinfo" ${ZIP_ENV_EXCLUDE_ARGS} 2>&1; ZRC=$?; sync; exit $ZRC`,
+        `cd /app && zip -r ${zipPath} . --exclude ".git/*" --exclude "node_modules/*" --exclude ".figma/*" --exclude ".source/*" --exclude ".next/*" --exclude ".next-verify/*" --exclude ".expo/*" --exclude ".turbo/*" --exclude ".cache/*" --exclude "*.log" --exclude ".opencode/*" --exclude "__astra_dehydrate_snap__/*" --exclude "AGENTS.md" --exclude ".vessel-template" --exclude ".vessel-layout.json" --exclude ".dev-server.*" --exclude "tsconfig.tsbuildinfo" ${ZIP_ENV_EXCLUDE_ARGS} 2>&1; ZRC=$?; sync; exit $ZRC`,
       ],
       AttachStdout: true,
       AttachStderr: true,
@@ -2792,7 +2793,7 @@ export class WarmContainerPool {
     const deadline = Date.now() + WARM_ENGINE_HEALTH_TIMEOUT_MS;
     while (Date.now() < deadline) {
       const ep = await this.containerService.getContainerEndpoints(dockerContainerId).catch(() => null);
-      if (ep && ep.ports.astra && (await this.probeEngineHealth(ep.host, ep.ports.astra))) return true;
+      if (ep && ep.ports.agent && (await this.probeEngineHealth(ep.host, ep.ports.agent))) return true;
       await new Promise((r) => setTimeout(r, WARM_ENGINE_HEALTH_POLL_MS));
     }
     return false;

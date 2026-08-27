@@ -29,7 +29,7 @@ function makeService(
     /** container.getState resolution — defaults to a claimed warm container. */
     containerState?: { containerId?: string } | null;
     /** container.getContainerEndpoints resolution — defaults to a resolved bridge IP. */
-    endpoints?: { host: string; ports: { astra: number } } | null;
+    endpoints?: { host: string; ports: { agent: number } } | null;
     /** projects.astra_session_id + the per-platform astra_sessions map. */
     session?: { astraSessionId: string | null; sessions: Record<string, string> } | null;
   } = {},
@@ -48,7 +48,7 @@ function makeService(
     opts.containerState === undefined ? { containerId: 'c1' } : opts.containerState,
   );
   const getContainerEndpoints = vi.fn().mockResolvedValue(
-    opts.endpoints === undefined ? { host: '10.0.0.5', ports: { astra: 8000 } } : opts.endpoints,
+    opts.endpoints === undefined ? { host: '10.0.0.5', ports: { agent: 8000 } } : opts.endpoints,
   );
   const container = { setState, getState, getContainerEndpoints };
   const dehydrateWorkspace = vi.fn().mockResolvedValue(undefined);
