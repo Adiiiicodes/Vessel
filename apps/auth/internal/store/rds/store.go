@@ -115,6 +115,34 @@ func (s *Store) IsJTIRevoked(ctx context.Context, jti string) (bool, error) {
 	return n > 0, err
 }
 
+// CheckRevocation answers BOTH revocation questions in ONE round trip.
+//
+// This is the authenticated hot path — it runs on every request carrying a
+// bearer token, in this service and in the TypeScript API, which does exactly
+// this MGET in `plugins/auth.ts`. Two sequential GETs would double the Redis
+// latency of every authenticated request to buy nothing.
+//
+// The epoch comes back RAW rather than interpreted, because interpreting it is
+// where the two subtleties live (milliseconds, and a strict less-than) and they
+// belong in one place: IsTokenIssuedBeforeEpoch. A missing key yields "", which
+// that function reads as NOT revoked.
+func (s *Store) CheckRevocation(ctx context.Context, jti, userID string) (revoked bool, epochMs string, err error) {
+	vals, err := s.c.MGet(ctx, RevokedJTIKey(jti), UserEpochKey(userID)).Result()
+	if err != nil {
+		return false, "", err
+	}
+	if len(vals) != 2 {
+		return false, "", fmt.Errorf("mget returned %d values, want 2", len(vals))
+	}
+	// A blocklist entry's VALUE is never read — its existence is the whole
+	// signal, and `"1"` is only there because a key needs one.
+	revoked = vals[0] != nil
+	if raw, ok := vals[1].(string); ok {
+		epochMs = raw
+	}
+	return revoked, epochMs, nil
+}
+
 // RevokeUserTokensIssuedBefore kills EVERY access token the user currently
 // holds, which the per-jti blocklist cannot express — we never store the set of
 // live jtis.

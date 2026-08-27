@@ -172,3 +172,9 @@ func validateLogin(b loginBody) *Error {
 	}
 	return v.Err()
 }
+
+// logoutBody is optional in every part: the refresh token normally arrives in
+// the cookie, and a client that sends neither still logs out.
+type logoutBody struct {
+	RefreshToken *string `json:"refreshToken"`
+}

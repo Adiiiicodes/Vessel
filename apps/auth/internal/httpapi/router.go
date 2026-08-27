@@ -32,6 +32,9 @@ const (
 	PathRegister = "/auth/register"
 	PathLogin    = "/auth/login"
 	PathRefresh  = "/auth/refresh"
+
+	PathLogout    = "/auth/logout"
+	PathLogoutAll = "/auth/logout-all"
 )
 
 // NewRouter wires the auth endpoints.
@@ -49,6 +52,18 @@ func NewRouter(h *Handler, lim *Limiter, log *slog.Logger) http.Handler {
 		Post(PathLogin, handle(log, h.Login))
 	r.With(lim.Middleware(PathRefresh, refreshPerMinute, rateWindow)).
 		Post(PathRefresh, handle(log, h.Refresh))
+
+	// The two authenticated routes. RequireBearer is this service's copy of
+	// `plugins/auth.ts`, and it is what puts the user id and the presented jti
+	// on the request context — logout cannot blocklist a token it cannot name.
+	//
+	// Neither is rate-limited, because neither is in AuthContract's table: the
+	// TypeScript API meters them with its GLOBAL `rl:{ip}` budget, which this
+	// service does not implement. Adding a per-path counter here would be a
+	// limit that exists on one service and not the other, and the request has
+	// already presented a valid access token to get this far.
+	r.With(h.RequireBearer).Post(PathLogout, handle(log, h.Logout))
+	r.With(h.RequireBearer).Post(PathLogoutAll, handle(log, h.LogoutAll))
 
 	// Google and GitHub sign-in, registered in oauth.go — which owns their
 	// credentials, their rate limit and the 503 a deployment without them serves.

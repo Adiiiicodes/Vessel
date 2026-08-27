@@ -83,8 +83,8 @@ required variable is missing — reporting all of them at once.
     AUTH_HOST           default 0.0.0.0
     NODE_ENV            default development
     JWT_ISSUER          default vessel
-    JWT_ACCESS_EXPIRY   default 1h
-    JWT_REFRESH_EXPIRY  default 168h
+    JWT_ACCESS_EXPIRY   default 1h   (accepts days: 7d, 180d)
+    JWT_REFRESH_EXPIRY  default 168h (accepts days: 7d, 180d)
     LOG_LEVEL           default info
 `)
 }

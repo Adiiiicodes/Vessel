@@ -151,9 +151,12 @@ func MustLoad() *Config {
 func assign(f reflect.Value, raw string) error {
 	switch f.Interface().(type) {
 	case time.Duration:
-		d, err := time.ParseDuration(raw)
+		// ParseDuration, not time.ParseDuration: the shared .env writes these
+		// as `7d` and `180d` for the TypeScript `ms()` parser, and Go has no
+		// day unit. See duration.go.
+		d, err := ParseDuration(raw)
 		if err != nil {
-			return errors.New("expected a duration like 15m or 168h")
+			return errors.New("expected a duration like 15m, 168h or 7d")
 		}
 		f.Set(reflect.ValueOf(d))
 		return nil
