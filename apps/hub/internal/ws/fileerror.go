@@ -3,6 +3,7 @@ package ws
 import (
 	"errors"
 
+	"vessel/apps/hub/internal/collab"
 	"vessel/apps/hub/internal/contract"
 	"vessel/apps/hub/internal/fs"
 	"vessel/apps/hub/internal/hub"
@@ -38,6 +39,13 @@ const (
 	codeLocked      = "locked"
 	codeNotRunning  = "workspace_not_running"
 	codeInternal    = "internal"
+
+	// codeVersionConflict is the notepad's refusal (T071). It is a `file:error`
+	// rather than a generic `error` because socket-contract.md §5 says so in
+	// as many words — "a server holding a version greater than or equal to the
+	// incoming one rejects the write with `file:error`" — and because the
+	// operation genuinely is a write, of a document with a version, that lost.
+	codeVersionConflict = "version_conflict"
 )
 
 // fileErrorFrame maps an internal error onto the contract's `file:error`.
@@ -76,6 +84,10 @@ func classify(err error) (code, message string) {
 		return codeIsDirectory, "that path is a directory"
 	case errors.Is(err, fs.ErrNotEmpty):
 		return codeNotEmpty, "directory is not empty; pass recursive to delete it"
+	case errors.Is(err, collab.ErrStale):
+		return codeVersionConflict, "the notepad has already moved past this version"
+	case errors.Is(err, collab.ErrTooLarge):
+		return codeTooLarge, err.Error()
 	case errors.Is(err, fs.ErrNoContainer):
 		return codeNotRunning, "the workspace has no running container"
 	default:

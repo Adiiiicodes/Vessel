@@ -127,6 +127,24 @@ type Config struct {
 	// and a stale entry sends every read to whatever took the old one.
 	ContainerCacheTTL time.Duration `env:"HUB_CONTAINER_CACHE_TTL" default:"30s"`
 
+	// --- Collaboration (T071) ---
+	// CursorThrottle is the server-side coalescing window for `cursor:update`
+	// and `selection:update`: at most one relayed frame per sender per window,
+	// carrying the LATEST position. The frontend emits on every cursor move with
+	// no throttle of its own — see internal/collab, which has the measurement.
+	CursorThrottle time.Duration `env:"HUB_CURSOR_THROTTLE" default:"50ms"`
+	// TypingTimeout is how long "X is typing" survives with nothing to refresh
+	// it. The hub owns this clock, not each browser.
+	TypingTimeout time.Duration `env:"HUB_TYPING_TIMEOUT" default:"3s"`
+	// LockTouchInterval is the minimum gap between two lock-TTL refreshes driven
+	// by cursor or typing activity. It only has to beat HUB_LOCK_TTL; the point
+	// of the floor is that a 500-frame cursor burst must not be 500 UPDATEs.
+	LockTouchInterval time.Duration `env:"HUB_LOCK_TOUCH_INTERVAL" default:"1m"`
+	// NotepadDebounce is how long after the LAST notepad update the row is
+	// written. The value is authoritative in memory the instant it is accepted;
+	// this only delays durability.
+	NotepadDebounce time.Duration `env:"HUB_NOTEPAD_DEBOUNCE" default:"2s"`
+
 	// --- Logging ---
 	LogLevel string `env:"LOG_LEVEL" default:"info"`
 }

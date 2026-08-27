@@ -116,6 +116,20 @@ type Handler struct {
 	// See fs.go. Nil answers the six file events with `not_implemented`.
 	Files FileService
 
+	// Collab coalesces cursor and selection updates, owns the typing indicator,
+	// and refreshes the sender's file lock on activity (T071). See collab.go.
+	//
+	// REQUIRED — Validate refuses a handler without one. These three events are
+	// the busiest on the socket by an order of magnitude, and a hub that relayed
+	// them one for one would evict its own clients under a dragged mouse; there
+	// is no sensible degraded mode to fall back to.
+	Collab CollabRelay
+
+	// Notes is the workspace's shared notepad (T071). Nil answers
+	// `notepad:update` with `not_implemented` and joins with an empty note,
+	// rather than failing the join.
+	Notes NotepadService
+
 	ReadLimit int64
 }
 
@@ -218,10 +232,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cleanupCancel()
+		// Which room this connection was in, read BEFORE it leaves it: after
+		// Unregister there is nobody left to ask.
+		workspaceID, wasJoined := h.Hub.WorkspaceOf(client.ID)
 		// Voice first: a peer still in the call has to be told this one is
 		// gone, and the workspace room's presence:left does not say that.
 		h.voiceLeave(cleanupCtx, client)
+		// Then the typing indicator, while this connection's peers are still in
+		// the room to receive the stop. A client keyed by (user, path) cannot
+		// derive it from presence:left.
+		h.Collab.Disconnect(cleanupCtx, actorOf(client))
 		h.Hub.Unregister(cleanupCtx, client, hub.ReasonDisconnected)
+		// The notepad LAST and only if the room is now empty: it belongs to the
+		// workspace, not to this connection, and flushing it while somebody else
+		// is still typing into it would persist a value about to change.
+		h.releaseNotepad(cleanupCtx, workspaceID, wasJoined)
 		log.Info("disconnected")
 	}()
 
@@ -356,6 +381,8 @@ func (h *Handler) route(ctx context.Context, c *hub.Client, env contract.Envelop
 	case contract.ClientFileWrite, contract.ClientFileCreate,
 		contract.ClientFileRename, contract.ClientFileDelete:
 		h.handleFileWrite(ctx, c, env, log)
+	case contract.ClientNotepadUpdate:
+		h.handleNotepad(ctx, c, env, log)
 	default:
 		// Every remaining client event needs something this milestone does not
 		// have: a filesystem, a pty, a container. Answering `not_implemented`
@@ -421,7 +448,7 @@ func (h *Handler) handleJoin(ctx context.Context, c *hub.Client, env contract.En
 		You:          hub.ActorRef{UserID: c.UserID, Username: c.Username},
 		Presence:     res.Presence,
 		Locks:        h.lockSnapshot(ctx, p.WorkspaceID, log),
-		Notepad:      hub.NotepadState{},
+		Notepad:      h.notepadSnapshot(ctx, p.WorkspaceID, log),
 		State:        state,
 	}))
 
@@ -445,11 +472,29 @@ func (h *Handler) handleLeave(ctx context.Context, c *hub.Client, env contract.E
 			"not in a workspace", env.Event, false))
 		return
 	}
+	// Everything scoped to the ROOM goes with it, exactly as on a dropped
+	// connection: a socket that stays open in no workspace must not leave a
+	// typing indicator behind it. The socket itself survives and may join
+	// somewhere else.
+	h.Collab.Disconnect(ctx, actorOf(c))
 	h.Hub.Leave(ctx, c, hub.ReasonLeft)
+	h.releaseNotepad(ctx, workspaceID, true)
 	h.Hub.SendTo(ctx, c, hub.MustFrame(contract.ServerWorkspaceLeft, hub.WorkspaceLeft{
 		WorkspaceID: workspaceID,
 		Reason:      hub.ReasonLeft,
 	}))
+}
+
+// releaseNotepad flushes and forgets a workspace's notepad once the last member
+// of the room has gone.
+func (h *Handler) releaseNotepad(ctx context.Context, workspaceID string, wasJoined bool) {
+	if !wasJoined || h.Notes == nil || workspaceID == "" {
+		return
+	}
+	if len(h.Hub.Participants(workspaceID)) > 0 {
+		return
+	}
+	h.Notes.Release(ctx, workspaceID)
 }
 
 func (h *Handler) handlePresenceList(ctx context.Context, c *hub.Client, env contract.Envelope) {
@@ -466,89 +511,6 @@ func (h *Handler) handlePresenceList(ctx context.Context, c *hub.Client, env con
 		WorkspaceID: workspaceID,
 		Presence:    h.Hub.Participants(workspaceID),
 	}))
-}
-
-// collabIn is the client's half of the three pure-relay collaboration events.
-//
-// The position/selection values travel as RawMessage: they are Monaco's
-// coordinates and the hub has no opinion about them, so re-validating their
-// shape here would create a second definition of the contract that can drift
-// from the TypeScript one. What the hub DOES enforce is the actor identity —
-// see collabOut.
-type collabIn struct {
-	Path      string          `json:"path"`
-	Position  json.RawMessage `json:"position"`
-	Selection json.RawMessage `json:"selection"`
-	IsTyping  bool            `json:"isTyping"`
-}
-
-// collabOut is the server's half: the client's fields plus WHO.
-//
-// The actor fields are taken from the authenticated connection and never from
-// the frame. That is the whole reason these three events are re-encoded instead
-// of relayed verbatim: a client that could name the actor could forge a
-// teammate's cursor, and v1 did exactly that — it trusted the `userId`
-// in the payload because the socket's own session data was not always to hand.
-type collabOut struct {
-	UserID       string          `json:"userId"`
-	Username     string          `json:"username"`
-	ConnectionID string          `json:"connectionId"`
-	Path         string          `json:"path"`
-	Position     json.RawMessage `json:"position,omitempty"`
-	Selection    json.RawMessage `json:"selection,omitempty"`
-	IsTyping     *bool           `json:"isTyping,omitempty"`
-}
-
-func (h *Handler) handleCollab(ctx context.Context, c *hub.Client, env contract.Envelope) {
-	workspaceID, joined := h.Hub.WorkspaceOf(c.ID)
-	if !joined {
-		h.Hub.SendTo(ctx, c, hub.ErrorFrame(hub.CodeNotJoined,
-			"not in a workspace", env.Event, false))
-		return
-	}
-
-	var in collabIn
-	if err := json.Unmarshal(env.Payload, &in); err != nil || in.Path == "" {
-		h.Hub.SendTo(ctx, c, hub.ErrorFrame(hub.CodeInvalidPayload,
-			"path is required", env.Event, false))
-		return
-	}
-
-	out := collabOut{
-		UserID:       c.UserID,
-		Username:     c.Username,
-		ConnectionID: c.ID,
-		Path:         in.Path,
-	}
-	switch env.Event {
-	case contract.ClientCursorUpdate:
-		if len(in.Position) == 0 {
-			h.Hub.SendTo(ctx, c, hub.ErrorFrame(hub.CodeInvalidPayload,
-				"position is required", env.Event, false))
-			return
-		}
-		out.Position = in.Position
-	case contract.ClientSelectionUpdate:
-		// `selection` is nullable by contract — a cleared selection is `null`,
-		// not an absent field — so an explicit JSON null is passed through.
-		if len(in.Selection) == 0 {
-			in.Selection = json.RawMessage("null")
-		}
-		out.Selection = in.Selection
-	case contract.ClientTypingUpdate:
-		typing := in.IsTyping
-		out.IsTyping = &typing
-	}
-
-	frame, err := hub.Frame(env.Event, out)
-	if err != nil {
-		h.Hub.SendTo(ctx, c, hub.ErrorFrame(hub.CodeInternal,
-			"could not encode broadcast", env.Event, true))
-		return
-	}
-	// MINUS THE SENDER. The client already rendered its own cursor; echoing it
-	// back makes the local caret fight the remote one.
-	h.Hub.Broadcast(ctx, workspaceID, frame, c.ID)
 }
 
 // tokenFrom pulls the access token off the upgrade request.
@@ -598,6 +560,8 @@ func (h *Handler) Validate() error {
 		return errors.New("ws: handler has no verifier")
 	case h.Dir == nil:
 		return ErrNoDirectory
+	case h.Collab == nil:
+		return errors.New("ws: handler has no collaboration relay")
 	}
 	return nil
 }

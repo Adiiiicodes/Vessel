@@ -31,6 +31,7 @@ import (
 
 	"vessel/apps/hub/internal/auth"
 	"vessel/apps/hub/internal/bus"
+	"vessel/apps/hub/internal/collab"
 	"vessel/apps/hub/internal/config"
 	"vessel/apps/hub/internal/fs"
 	"vessel/apps/hub/internal/health"
@@ -116,6 +117,13 @@ required variable is missing — reporting all of them at once.
     HUB_DOCKER_BIN           default docker — file writes shell out to it, so the
                              hub needs /var/run/docker.sock when containerised
     HUB_SANDBOX_USER         default vessel — the uid file writes are made as
+
+    HUB_CURSOR_THROTTLE      default 50ms — server-side coalescing window for
+                             cursor:update and selection:update, per sender
+    HUB_TYPING_TIMEOUT       default 3s — auto typing:update{isTyping:false}
+    HUB_LOCK_TOUCH_INTERVAL  default 1m — floor between lock TTL refreshes
+                             driven by cursor/typing activity
+    HUB_NOTEPAD_DEBOUNCE     default 2s after the last notepad:update
     TURN_URL                 TURN relay for voice; unset means public STUN only,
                              which cannot connect two peers behind symmetric NAT
     TURN_USERNAME            TURN long-term credential username
@@ -249,6 +257,30 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		"agent_port", cfg.AgentPort, "docker", cfg.DockerBin, "exec_user", cfg.SandboxUser,
 		"lock_ttl", lockManager.TTL().String(), "lock_sweep", cfg.LockSweepInterval.String())
 
+	// Collaboration: the cursor/selection coalescer and the typing indicator,
+	// wired to the LOCK MANAGER so that activity refreshes the sender's lock —
+	// the hook T068 deliberately left unconnected because it needed an edit to
+	// the shared dispatch file another agent was in at the time.
+	relay := collab.New(collab.Options{
+		Rooms:         h,
+		Locks:         lockManager,
+		Interval:      cfg.CursorThrottle,
+		TypingTimeout: cfg.TypingTimeout,
+		TouchInterval: cfg.LockTouchInterval,
+		Log:           log,
+	})
+	notes := collab.NewNotepad(collab.NotepadOptions{
+		Store:    store,
+		Rooms:    h,
+		Debounce: cfg.NotepadDebounce,
+		Log:      log,
+	})
+	log.Info("collaboration relay ready",
+		"cursor_throttle", cfg.CursorThrottle.String(),
+		"typing_timeout", cfg.TypingTimeout.String(),
+		"lock_touch_interval", cfg.LockTouchInterval.String(),
+		"notepad_debounce", cfg.NotepadDebounce.String())
+
 	// Voice signalling is built FROM the hub it runs over, not beside it: the
 	// voice room is subordinate to the workspace room, so internal/voice reads
 	// membership from the same Hub the transport joins rather than keeping a
@@ -275,6 +307,8 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		Dir:            store,
 		Locks:          lockManager,
 		Files:          files,
+		Collab:         relay,
+		Notes:          notes,
 		Log:            log,
 		OriginPatterns: cfg.OriginPatterns(),
 		Heartbeat:      beats.Beat,
@@ -345,6 +379,14 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		return err
 	case <-ctx.Done():
 		log.Info("shutting down")
+		// The notepads first, while Postgres is still reachable. Anything typed
+		// inside the debounce window is in memory and nowhere else; dropping it
+		// on a rolling restart is exactly the failure the debounce must not
+		// introduce.
+		flushCtx, flushCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		notes.Flush(flushCtx)
+		flushCancel()
+		log.Info("notepads flushed", "writes_total", notes.Writes())
 		// Close the sockets FIRST, with 1001 "going away", then shut the server
 		// down. srv.Shutdown does not touch hijacked connections, so without this
 		// every browser would see an abrupt TCP reset and reconnect on a backoff

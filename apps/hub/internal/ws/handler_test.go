@@ -13,6 +13,7 @@ import (
 	"github.com/coder/websocket"
 
 	"vessel/apps/hub/internal/auth"
+	"vessel/apps/hub/internal/collab"
 	"vessel/apps/hub/internal/contract"
 	"vessel/apps/hub/internal/hub"
 )
@@ -85,6 +86,11 @@ func newHarness(t *testing.T, dir fakeDir, valid map[string]string) *harness {
 		Hub:      h,
 		Verifier: fakeVerifier{valid: valid},
 		Dir:      dir,
+		// A REAL relay, not a stub. Its coalescing is what these tests are
+		// implicitly asserting still delivers a single cursor update promptly —
+		// a leading-edge window that delayed the first frame would show up here
+		// as every one of them timing out.
+		Collab: collab.New(collab.Options{Rooms: h}),
 		Heartbeat: func(_ context.Context, workspaceID, _ string) {
 			select {
 			case beats <- workspaceID:
