@@ -12551,13 +12551,39 @@ export class SandboxPipelineService {
         previewBaseUrl: this.config.docker.previewBaseUrl,
         previewHost: this.config.docker.previewHost,
       });
+    // THE ADDRESS THE PROXY DIALS.
+    //
+    // When nothing has registered an explicit preview target, the proxy
+    // SYNTHESIZES one from this ContainerState — and the host it dials is
+    // `containerIp`, defaulting to `127.0.0.1` when the field is absent
+    // (preview-proxy.server.ts). Inside the API container 127.0.0.1:3000 is the
+    // API ITSELF, so an absent field does not fail loudly: the proxy dials
+    // core-services, core-services has no `GET /`, and the user is shown
+    // `{"message":"Route GET:/ not found"}` over a dev server that was healthy
+    // the whole time.
+    //
+    // `provisionDevWorkspace` has always written this field — T046 added it
+    // there and its own log entry says "the one thing it does that generation
+    // does not" — so the dev route's previews worked and NO generation's ever
+    // did. Every ContainerState write in this function goes through `laneState`,
+    // so resolving the host once here and merging it in fixes all three: the
+    // skip-reboot fast path, the launch-and-return wake, and the ready-blocking
+    // generation path.
+    //
+    // Resolved per boot rather than stored anywhere longer-lived, because a
+    // container's bridge IP is only true while that container is up — the same
+    // reason the proxy's own comment says the synthesized target must always
+    // describe the container that exists right now.
+    const containerIp = await this.reachableHost(containerId);
     // The lane's slice of ContainerState. Written through setState, which MERGES —
     // so registering the mobile lane never clobbers the web lane's `port`, and the
     // proxy can resolve both hosts for the same project at the same time.
-    const laneState = (port: number): Partial<ContainerState> =>
-      lane === 'mobile'
+    const laneState = (port: number): Partial<ContainerState> => ({
+      containerIp,
+      ...(lane === 'mobile'
         ? { mobilePort: port, mobilePreviewUrl: laneUrl(port), mobileLane: 'ready' }
-        : { port };
+        : { port }),
+    });
     // P2 — DOUBLE-START GUARD. The engine boots its own dev server on the preview
     // port during codegen self-verify, and the P1 probe may already have
     // published it. If that server is ALREADY serving (<500), the whole kill +
@@ -12568,10 +12594,7 @@ export class SandboxPipelineService {
     // Best-effort: any probe error falls through to the normal full boot. (On
     // RESUME nothing is listening yet, so the probe fails fast and the full boot
     // runs as before.)
-    if (
-      !forceRestart &&
-      (await this.probePreviewPortHealthy(await this.reachableHost(containerId), previewPort))
-    ) {
+    if (!forceRestart && (await this.probePreviewPortHealthy(containerIp, previewPort))) {
       // A DB-backed app must NOT take this fast skip-reboot path on first boot:
       // the server answering may be the engine's own codegen self-verify dev
       // server, which booted WITHOUT DATABASE_URL (a scrubbed platform secret)
