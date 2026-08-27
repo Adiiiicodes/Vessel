@@ -6,7 +6,7 @@ import http from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import type { FastifyBaseLogger } from 'fastify';
-import { portNamed, primaryPort, PORT_WEB, PORT_MOBILE, type PreviewTarget } from './preview.types.js';
+import { portNamed, primaryPort, PORT_WEB, PORT_MOBILE, type PreviewPort, type PreviewTarget } from './preview.types.js';
 
 // Base headers always safe to forward to the user's dev server. Everything else
 // is dropped UNLESS it matches an Expo prefix below (manifest negotiation).
@@ -155,6 +155,81 @@ export function extractProjectIdFromHost(
   return label;
 }
 
+/** A project id: a v4-shaped UUID. */
+const PROJECT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface PreviewLabel {
+  projectId: string;
+  /**
+   * Which port the caller asked for: a declared name (`api`, `mobile`) or a bare
+   * port number as a string (`3001`). `null` on a bare `<projectId>` host, which
+   * means "whatever this workspace's default is".
+   */
+  lane: string | null;
+}
+
+/**
+ * Parse `<lane>-<projectId>` or a bare `<projectId>`.
+ *
+ * The whole label is ONE DNS label, deliberately: `api-<uuid>` has no dot in it,
+ * so a single `*.live.<domain>` wildcard certificate covers every lane of every
+ * workspace. Nesting it as `api.<uuid>.live…` would need a second-level wildcard
+ * that public CAs do not issue.
+ *
+ * Splitting is unambiguous because of the TRAILING UUID, not because of the
+ * prefix. A naive split on the first hyphen would tear a bare project id in half
+ * — `2f1a...-9c4e-...` would read as lane `2f1a...`. So the tail is required to
+ * be a UUID before the head counts as a lane; anything else is treated as a bare
+ * project id and resolves to the default port.
+ *
+ * Lane names are lowercase alphanumeric, or a port number. A UUID cannot be
+ * mistaken for either: it has eight characters before its first hyphen, so it
+ * cannot match `\d{1,5}-`, and `api`/`mobile` are not hex.
+ */
+export function parsePreviewLabel(label: string): PreviewLabel | null {
+  if (!label) return null;
+  if (PROJECT_ID_RE.test(label)) return { projectId: label, lane: null };
+
+  const m = /^([a-z][a-z0-9]{0,19}|\d{1,5})-(.+)$/i.exec(label);
+  if (m && PROJECT_ID_RE.test(m[2]!)) {
+    return { projectId: m[2]!, lane: m[1]!.toLowerCase() };
+  }
+
+  // Not a UUID and not `<lane>-<uuid>`. Hand the whole thing back as a project
+  // id: the registry will not know it and the caller answers 503, which is a
+  // better response than pretending to have parsed it.
+  return { projectId: label, lane: null };
+}
+
+/**
+ * Resolve a lane label against a target's declared ports.
+ *
+ * A numeric label is honoured only if the workspace actually declared that port.
+ * Otherwise the proxy would forward to any port inside the container on request
+ * — the agent's own control port on :8000 included — which is an SSRF primitive
+ * handed to whoever can reach the preview domain.
+ */
+export function resolveLanePort(
+  target: PreviewTarget,
+  lane: string | null,
+  req?: IncomingMessage,
+): PreviewPort | undefined {
+  // A bare `<projectId>` host named no lane, so the request's own signals decide
+  // (platform param, then Accept, then the workspace's strategy).
+  if (lane === null) {
+    if (!req) return primaryPort(target);
+    const chosen = chooseUpstreamPort(target, req);
+    return target.ports.find((p) => p.port === chosen) ?? primaryPort(target);
+  }
+  const byName = portNamed(target, lane);
+  if (byName) return byName;
+  if (/^\d{1,5}$/.test(lane)) {
+    const n = Number(lane);
+    return target.ports.find((p) => p.port === n);
+  }
+  return undefined;
+}
+
 // ── Admin lane path rewriting ───────────────────────────────────────────────
 //
 // The admin runtime is ONE Next app serving every project under `/p/<projectId>`
@@ -229,7 +304,14 @@ export function chooseUpstreamPort(target: PreviewTarget, req: IncomingMessage):
 
   const accept = String(req.headers['accept'] ?? '');
   if (web && accept.includes('text/html')) return web.port;
-  return (mobile ?? web ?? fallback)?.port ?? 3000;
+
+  // Nothing in the request said which it wanted, so the STRATEGY decides. An
+  // expo workspace's bare host is for a phone, and Metro is the right default
+  // there; a web workspace's bare host is the website. Getting this backwards
+  // sends a browser the native manifest, which renders as nothing.
+  const nativeFirst = target.strategy?.startsWith('expo') === true;
+  const preferred = nativeFirst ? (mobile ?? web) : (web ?? mobile);
+  return (preferred ?? fallback)?.port ?? 3000;
 }
 
 /** Proxy an HTTP request to `http://{host}:{port}{req.url}` and pipe the reply. */

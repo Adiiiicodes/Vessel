@@ -19,15 +19,15 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { Redis } from 'ioredis';
 import type { AppConfig } from '../../config/index.js';
 import type { PreviewRegistry } from './preview.registry.js';
-import { singlePort, PORT_WEB, PORT_API, PORT_MOBILE, type PreviewTarget } from './preview.types.js';
+import { PORT_WEB, PORT_API, PORT_MOBILE, type PreviewPort, type PreviewTarget } from './preview.types.js';
 import { verifyPreviewToken, previewCookieName } from '../../utils/preview-token.util.js';
 import {
   extractProjectIdFromHost,
   isSafeUpstreamHost,
-  chooseUpstreamPort,
   proxyHttp,
   proxyWebSocket,
-} from './preview-proxy.util.js';
+  parsePreviewLabel,
+  resolveLanePort,} from './preview-proxy.util.js';
 
 /**
  * Minimal view of ContainerService the proxy needs to synthesize a WEB preview
@@ -129,14 +129,27 @@ export function createPreviewHealer(deps: PreviewHealerDeps): PreviewHealer {
  * project-bound preview token, so they share one kind — and with it one auth gate,
  * one keep-alive path, and one partitioned-cookie rule.
  */
+/**
+ * Which gate a lane sits behind.
+ *
+ * `expo`    — the native lane a phone opens. Open, and NOT activity-touched: an
+ *             Expo Go client polls, and counting that as user activity would
+ *             keep a workspace alive forever.
+ * `backend` — an explicitly PUBLIC port. Open, because the client that needs it
+ *             (a built APK on a real device) carries none of our cookies.
+ * `web`     — everything else, preview-token gated. This is the default, and the
+ *             default is the safe one: a port is open only when the workspace
+ *             said so.
+ */
+function laneKind(target: PreviewTarget, port: PreviewPort): 'expo' | 'web' | 'backend' {
+  if (target.strategy?.startsWith('expo')) return 'expo';
+  return port.visibility === 'public' ? 'backend' : 'web';
+}
+
 type Resolved =
-  | { projectId: string; target: PreviewTarget; kind: 'expo' | 'web' | 'backend' }
+  | { projectId: string; target: PreviewTarget; port: PreviewPort; kind: 'expo' | 'web' | 'backend' }
   | { error: 'no_host' | 'not_preview' | 'not_registered' | 'unsafe' };
 
-/** Host-label prefix of the DUAL mobile (Expo web) preview lane. */
-const MOBILE_LANE_PREFIX = 'mobile-';
-/** Host-label prefix of the OPEN companion-backend lane. */
-const BACKEND_LANE_PREFIX = 'api-';
 
 export class PreviewProxyServer {
   private server: http.Server | null = null;
@@ -162,111 +175,82 @@ export class PreviewProxyServer {
   ) {}
 
   /** Resolve a request's Host → live, SSRF-safe target. Returns null + replies on failure (HTTP path). */
-  private async resolveTarget(hostHeader: string | undefined): Promise<Resolved> {
+  /**
+   * Resolve a request's Host to a live, SSRF-safe target AND the port its lane
+   * asked for.
+   *
+   * The port is returned rather than recomputed by the caller: the lane lives in
+   * the hostname, so a caller that asks `chooseUpstreamPort` again throws the
+   * hostname's answer away and sends `mobile-<id>` to the web port.
+   */
+  private async resolveTarget(
+    hostHeader: string | undefined,
+    req: IncomingMessage,
+  ): Promise<Resolved> {
     if (!hostHeader) return { error: 'no_host' };
     const label = extractProjectIdFromHost(hostHeader, this.config.preview.hostSuffix);
     if (!label) return { error: 'not_preview' };
 
 
-    // 0. OPEN BACKEND LANE — host `api-<projectId>` routes to the container's
-    // companion mobile backend (container :5000). `api-` + the UUID is still a
-    // single DNS label, so it matches the SAME wildcard cert/nginx as the preview
-    // subdomain. It is intentionally NOT token-gated: a built APK on a real phone
-    // must reach it. The backend port is read from the live container state (only
-    // a mobile app with a backend has it), so a web project's `api-<id>` host just
-    // 503s not_registered.
-    if (label.startsWith(BACKEND_LANE_PREFIX)) {
-      const projectId = label.slice(BACKEND_LANE_PREFIX.length);
-      if (!projectId || !this.webLookup) return { error: 'not_registered' };
-      const state = await this.webLookup.getState(projectId);
-      if (state && state.status === 'running' && state.backendPort) {
-        const target: PreviewTarget = {
-          projectId,
-          containerIp: state.containerIp ?? '127.0.0.1',
-          ports: singlePort(PORT_API, state.backendPort),
-          strategy: 'web',
-          status: 'ready',
-          updatedAt: Date.now(),
-        };
-        return { projectId, target, kind: 'backend' };
-      }
-      return { error: 'not_registered' };
-    }
-
-    // 0b. DUAL MOBILE LANE — host `mobile-<projectId>` routes to the SECOND dev
-    // server a dual web+mobile project runs (Expo web, booted from
-    // /app/mobile-app). Same single-DNS-label trick as `api-` above, so the same
-    // wildcard cert + nginx server_name already match it — no new cert, no new DNS.
+    // ── Lane resolution ─────────────────────────────────────────────────────
     //
-    // Why a second HOST rather than a second upstream on the bare host: the bare
-    // `<projectId>` host has exactly one upstream and the browser iframe has no way
-    // to ask for "the other one" (chooseUpstreamPort's platform signal distinguishes
-    // Expo Go from a browser, not website-from-mobile — both dual tabs are browsers
-    // asking for text/html). Two hosts give the two tabs two origins, which is also
-    // what the apps need: root-relative assets and HMR sockets resolve per-origin.
-    //
-    // GATED exactly like the bare web host (kind: 'web'): this is an in-app iframe,
-    // not something a phone must reach. The preview token is project-bound, so the
-    // one the client already holds for the web tab authorizes this one too.
-    if (label.startsWith(MOBILE_LANE_PREFIX)) {
-      const projectId = label.slice(MOBILE_LANE_PREFIX.length);
-      if (!projectId || !this.webLookup) return { error: 'not_registered' };
-      const state = await this.webLookup.getState(projectId);
-      if (state && state.status === 'running' && state.mobilePort) {
-        const target: PreviewTarget = {
-          projectId,
-          containerIp: state.containerIp ?? '127.0.0.1',
-          ports: singlePort(PORT_MOBILE, state.mobilePort),
-          strategy: 'web',
-          status: 'ready',
-          updatedAt: Date.now(),
-        };
-        return { projectId, target, kind: 'web' };
-      }
-      // A single-engine project has no mobilePort, so its `mobile-<id>` host 503s —
-      // the same shape as a web-only project's `api-<id>` host.
-      return { error: 'not_registered' };
-    }
+    // `<lane>-<projectId>` or a bare `<projectId>`, all in ONE DNS label so a
+    // single `*.live.<domain>` wildcard certificate covers every lane of every
+    // workspace. The lane is a declared port name (`api`, `mobile`) or a bare
+    // port number; a bare project id means "this workspace's default port".
+    const parsed = parsePreviewLabel(label);
+    if (!parsed) return { error: 'not_preview' };
+    const { projectId, lane } = parsed;
 
-    const projectId = label;
-
-    // 1. A registered target wins (Lane A web / Lane B Metro).
+    // 1. A registered target wins.
     const registered = await this.registry.get(projectId);
     if (registered) {
       if (!isSafeUpstreamHost(registered.containerIp)) {
         this.log.error(
-          { projectId, upstreamHost: registered.containerIp },
+          { projectId, containerIp: registered.containerIp },
           'preview_unsafe_upstream_host',
         );
         return { error: 'unsafe' };
       }
-      // The STRATEGY decides the lane, not merely the fact that a target exists.
-      // Resume republishes a web project's target (strategy 'web') so a dropped key
-      // stops 503-ing `not_registered`; treating that as the open Expo lane would
-      // skip the preview-token gate AND the activity touch below, so an actively
-      // viewed preview would be reaped as idle mid-session. Only `expo*` targets —
-      // what the DAX callback registers, for a phone that cannot carry our cookies —
-      // take the open native lane.
-      const kind = registered.strategy?.startsWith('expo') ? 'expo' : 'web';
-      return { projectId, target: registered, kind };
+      // A numeric lane resolves ONLY against a port the workspace declared.
+      // Forwarding to any requested port would hand whoever can reach the
+      // preview domain a port scanner inside the container — the agent's own
+      // control port on :8000 included.
+      const port = resolveLanePort(registered, lane, req);
+      if (!port) return { error: 'not_registered' };
+      return { projectId, target: registered, port, kind: laneKind(registered, port) };
     }
 
-    // 2. No Expo target — fall back to the WEB preview: a running Anton
-    // container publishes its dev server on a host port, reachable on loopback
-    // (the same target the legacy /sandbox/proxy route hits). Synthesized, not
-    // stored, so it always reflects the current container.
+    // 2. Nothing registered — synthesize from the live container state, so a
+    //    preview works before anything has registered. Never stored: it must
+    //    always describe the container that exists right now.
     if (this.webLookup) {
       const state = await this.webLookup.getState(projectId);
-      if (state && state.status === 'running' && state.port) {
-        const target: PreviewTarget = {
-          projectId,
-          containerIp: state.containerIp ?? '127.0.0.1',
-          ports: singlePort(PORT_WEB, state.port),
-          strategy: 'web',
-          status: 'ready',
-          updatedAt: Date.now(),
-        };
-        return { projectId, target, kind: 'web' };
+      if (state && state.status === 'running') {
+        const ports: PreviewPort[] = [];
+        // The companion backend is the one OPEN lane: a built APK on a real
+        // phone must reach it and carries no preview cookie.
+        if (state.backendPort) {
+          ports.push({ name: PORT_API, port: state.backendPort, visibility: 'public' });
+        }
+        if (state.port) {
+          ports.push({ name: PORT_WEB, port: state.port, visibility: 'private' });
+        }
+        if (state.mobilePort) {
+          ports.push({ name: PORT_MOBILE, port: state.mobilePort, visibility: 'private' });
+        }
+        if (ports.length > 0) {
+          const target: PreviewTarget = {
+            projectId,
+            containerIp: state.containerIp ?? '127.0.0.1',
+            ports,
+            strategy: 'web',
+            status: 'ready',
+            updatedAt: Date.now(),
+          };
+          const port = resolveLanePort(target, lane, req);
+          if (port) return { projectId, target, port, kind: laneKind(target, port) };
+        }
       }
     }
 
@@ -329,7 +313,7 @@ export class PreviewProxyServer {
       return;
     }
 
-    const resolved = await this.resolveTarget(req.headers.host);
+    const resolved = await this.resolveTarget(req.headers.host, req);
     if ('error' in resolved) {
       const status = resolved.error === 'not_registered' ? 503 : resolved.error === 'unsafe' ? 502 : 404;
       res.writeHead(status, { 'content-type': 'application/json' });
@@ -337,7 +321,7 @@ export class PreviewProxyServer {
       return;
     }
 
-    const { projectId, target, kind } = resolved;
+    const { projectId, target, port, kind } = resolved;
 
 
     if (kind === 'web' && !this.isWebPreviewAuthorized(req, projectId)) {
@@ -345,7 +329,7 @@ export class PreviewProxyServer {
       res.end(JSON.stringify({ error: 'Missing or invalid preview token' }));
       return;
     }
-    const upstreamPort = chooseUpstreamPort(target, req);
+    const upstreamPort = port.port;
     // Keep an actively-used Expo preview alive (best-effort TTL refresh). Web
     // targets aren't stored in Redis, so touch is a harmless no-op for them.
     void this.registry.touch(projectId).catch(() => undefined);
@@ -370,17 +354,17 @@ export class PreviewProxyServer {
   }
 
   private async onUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
-    const resolved = await this.resolveTarget(req.headers.host);
+    const resolved = await this.resolveTarget(req.headers.host, req);
     if ('error' in resolved) {
       socket.destroy();
       return;
     }
-    const { projectId, target, kind } = resolved;
+    const { projectId, target, port, kind } = resolved;
     if (kind === 'web' && !this.isWebPreviewAuthorized(req, projectId)) {
       socket.destroy();
       return;
     }
-    const upstreamPort = chooseUpstreamPort(target, req);
+    const upstreamPort = port.port;
     void this.registry.touch(projectId).catch(() => undefined);
     // Web lane: keep the container-state cache TTL warm on live WS traffic too
     // (HMR/websocket sits open for the whole session). Web only; best-effort.

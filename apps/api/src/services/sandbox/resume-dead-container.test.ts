@@ -104,7 +104,7 @@ describe('P3 — resume re-registers the preview target', () => {
     // ADR-0001: the upstream is the container's address on the sandbox network,
     // not a host port on loopback.
     expect(target.containerIp).toBe('172.20.0.9');
-    expect(target.ports).toEqual([{ name: 'web', port: 33001, visibility: 'public' }]);
+    expect(target.ports).toEqual([{ name: 'web', port: 33001, visibility: 'private' }]);
   });
 
   it('is a no-op when there is no registry or no port — never a crash', async () => {

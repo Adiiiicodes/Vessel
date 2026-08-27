@@ -11,14 +11,18 @@
 export type PreviewStatus = 'starting' | 'ready' | 'failed';
 
 /**
- * Whether a port may be reached from outside the sandbox network.
+ * Who may reach a port through the preview proxy.
  *
- * `public` gets a preview lane — `<name>-<projectId>.live.<domain>`.
- * `internal` is reachable by the API and by sibling processes in the same
- * container, and by nothing else. A generated app's database UI is the case
- * this exists for: useful to the agent, not something to put on the internet.
+ * `private` (the default) requires a preview token — the browser has one because
+ * the dashboard minted it, so an iframe works and a stranger with the URL does
+ * not.
+ *
+ * `public` is open. It exists for the case a token cannot travel: a built APK on
+ * a real phone calling its companion backend carries none of our cookies. A port
+ * is public only when the workspace declares it so; guessing wrong here puts a
+ * generated app's API on the internet.
  */
-export type PortVisibility = 'public' | 'internal';
+export type PortVisibility = 'public' | 'private';
 
 export interface PreviewPort {
   /**
@@ -87,16 +91,16 @@ export function portNamed(target: PreviewTarget, name: string): PreviewPort | un
  * unnamed should still be reachable rather than 503.
  */
 export function primaryPort(target: PreviewTarget): PreviewPort | undefined {
-  return (
-    portNamed(target, PORT_WEB) ??
-    target.ports.find((p) => p.visibility === 'public') ??
-    target.ports[0]
-  );
+  return portNamed(target, PORT_WEB) ?? target.ports[0];
 }
 
 /** Convenience for the common single-port case. */
-export function singlePort(name: string, port: number): PreviewPort[] {
-  return [{ name, port, visibility: 'public' }];
+export function singlePort(
+  name: string,
+  port: number,
+  visibility: PortVisibility = 'private',
+): PreviewPort[] {
+  return [{ name, port, visibility }];
 }
 
 /** Body of POST /internal/dax/preview (DAX → core-services). */

@@ -51,9 +51,11 @@ function makeTarget(strategy: string, upstreamPort: number): PreviewTarget {
   return {
     projectId: ID,
     containerIp: '127.0.0.1',
+    // private = preview-token gated, which is the DEFAULT and what a web
+    // preview must be. Only an explicitly public port skips the gate.
     ports: [
-      { name: 'web', port: upstreamPort, visibility: 'public' },
-      { name: 'mobile', port: upstreamPort, visibility: 'public' },
+      { name: 'web', port: upstreamPort, visibility: 'private' },
+      { name: 'mobile', port: upstreamPort, visibility: 'private' },
     ],
     strategy,
     status: 'ready',

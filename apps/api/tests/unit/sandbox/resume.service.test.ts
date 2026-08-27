@@ -224,7 +224,7 @@ describe('ResumeService.resume — happy path', () => {
       expect.objectContaining({
         projectId: 'p-1',
         containerIp: '127.0.0.1',
-        ports: [{ name: 'web', port: 8101, visibility: 'public' }],
+        ports: [{ name: 'web', port: 8101, visibility: 'private' }],
       }),
     );
   });
@@ -318,7 +318,7 @@ describe('ResumeService.resume — already-running fast path', () => {
         // The published host port on loopback — what the proxy dials, NOT the
         // bridge IP (nothing listens on bridgeIp:<hostPort>).
         containerIp: '127.0.0.1',
-        ports: [{ name: 'web', port: 8100, visibility: 'public' }],
+        ports: [{ name: 'web', port: 8100, visibility: 'private' }],
         strategy: 'web',
         status: 'ready',
       }),
@@ -338,7 +338,7 @@ describe('ResumeService.resume — already-running fast path', () => {
       existingTarget: {
         projectId: 'p-1',
         containerIp: '127.0.0.1',
-        ports: [{ name: 'mobile', port: 19100, visibility: 'public' }],
+        ports: [{ name: 'mobile', port: 19100, visibility: 'private' }],
         strategy: 'expo-proxy',
         expUrl: 'exp://p-1.example',
         status: 'ready',
@@ -354,7 +354,7 @@ describe('ResumeService.resume — already-running fast path', () => {
       expect.objectContaining({
         strategy: 'expo-proxy',
         expUrl: 'exp://p-1.example',
-        ports: [{ name: 'web', port: 8100, visibility: 'public' }],
+        ports: [{ name: 'web', port: 8100, visibility: 'private' }],
         containerIp: '127.0.0.1',
       }),
     );
@@ -404,7 +404,7 @@ describe('ResumeService.resume — already-running fast path', () => {
     // The dead container is never probed, and its ports are never republished.
     expect(spies.checkContainerRecoverable).not.toHaveBeenCalled();
     expect(spies.registrySet).not.toHaveBeenCalledWith(
-      expect.objectContaining({ ports: [{ name: 'web', port: 8100, visibility: 'public' }] }),
+      expect.objectContaining({ ports: [{ name: 'web', port: 8100, visibility: 'private' }] }),
     );
   });
 
@@ -437,10 +437,10 @@ describe('ResumeService.resume — already-running fast path', () => {
     // ...and the registry entry the proxy consults FIRST is repointed as well, so a
     // stale target can't shadow the reconciled state with the dead port.
     expect(spies.registrySet).toHaveBeenCalledWith(
-      expect.objectContaining({ ports: [{ name: 'web', port: 8200, visibility: 'public' }] }),
+      expect.objectContaining({ ports: [{ name: 'web', port: 8200, visibility: 'private' }] }),
     );
     expect(spies.registrySet).not.toHaveBeenCalledWith(
-      expect.objectContaining({ ports: [{ name: 'web', port: 8100, visibility: 'public' }] }),
+      expect.objectContaining({ ports: [{ name: 'web', port: 8100, visibility: 'private' }] }),
     );
   });
 
