@@ -70,13 +70,15 @@ export const sandboxEnvSchema = {
   // api-<id> traffic renews it, and once it lapses the normal reapers reclaim the
   // container on their usual clock. 10080 = 7 days.
   LIVE_BACKEND_TTL_MINUTES: Type.String({ default: '10080' }),
-  // Unified sandbox-base image (Anton + Dax + IC baked in). The warm pool
-  // builds from core-services-v2/sandbox-base and runs this.
-  WARM_POOL_IMAGE: Type.String({ default: 'microdolphin/sandbox-base:latest' }),
-  // Extra Linux capabilities to add on top of --cap-drop=ALL. Comma-separated.
-  // Empty by default: the launcher runs engines via `docker exec --user`, so no
-  // CAP_SETUID is needed. Set e.g. 'SETUID,SETGID' only if you switch the run
-  // scripts to an in-container privilege drop.
+  // The workspace base image the warm pool runs. Built from `sandbox/base`;
+  // it bakes the vessel-agent harness, the project templates and the skills.
+  // (It used to bake Anton + Dax + IC, all of which are gone.)
+  WARM_POOL_IMAGE: Type.String({ default: 'vessel/sandbox-base:latest' }),
+  // EXTRA Linux capabilities, on top of the four the launcher always grants
+  // (SETUID, SETGID, CHOWN, FOWNER — see container-launcher). Comma-separated,
+  // and empty by default because those four are the whole requirement: the
+  // agent drops privilege to the workspace user, which owns /app outright.
+  // Anything added here widens the sandbox, so add nothing without a reason.
   SANDBOX_CAP_ADD: Type.String({ default: '' }),
   // Dev-only: a host path to bind-mount Anton+Dax source over the baked-in code
   // for hot-reload (expects <path>/anton and <path>/dax). Empty in prod (the

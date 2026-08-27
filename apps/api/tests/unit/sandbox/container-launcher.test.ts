@@ -240,37 +240,75 @@ describe('ContainerLauncher.buildCreateOptions', () => {
     expect(opts.Env?.some((e) => e.startsWith('HTTP_PROXY='))).toBe(false);
   });
 
-  it('injects the ONE internal shared secret (not the retired per-engine trio)', () => {
+  it('injects no internal secret at all — not the trio, not the one that replaced it', () => {
+    // The arc worth keeping: THREE per-engine secrets (a drift between any of
+    // which 401'd every generation) collapsed into ONE, and T043 removed that
+    // one too. The consolidation was the right fix for the drift and the wrong
+    // answer to the real question, which is why a container running the user's
+    // code holds a platform credential at all.
     const { docker } = makeMockDocker();
     const launcher = new ContainerLauncher(docker, makeConfig());
     const opts = launcher.buildCreateOptions(SPEC);
-    expect(opts.Env).toContain('INTERNAL_SHARED_SECRET=internal-sekret');
     expect(opts.Env).toContain('OPENROUTER_API_KEY=sk-or-test');
 
-    // The container used to receive THREE separate internal secrets, one per
-    // engine service. All three services are gone, and while they existed a
-    // drift between any of them 401'd every generation. Injecting more than one
-    // is now a regression, not a redundancy.
     const injected = (opts.Env ?? []).map((e) => e.split('=')[0]);
     expect(injected).not.toContain('ANTON_INTERNAL_SECRET');
     expect(injected).not.toContain('DAX_INTERNAL_SECRET');
     expect(injected).not.toContain('IC_INTERNAL_AUTH_SECRET');
     expect(injected).not.toContain('IC_PORT');
+    expect(injected).not.toContain('INTERNAL_SHARED_SECRET');
     // POSTGRES_DSN pointed the baked classifier at a shared audit database.
     // Nothing in the container reads it now, and it is a live credential.
     expect(injected).not.toContain('POSTGRES_DSN');
   });
 
-  it('injects MinIO env with loopback endpoint rewritten to host.docker.internal', () => {
+  it('injects NO platform credential into a workspace container', () => {
+    // A workspace container runs model-authored code and whatever npm packages
+    // that code pulled in. Its environment is readable by all of it, so an
+    // injected credential is an exfiltratable one whether or not anything in the
+    // image reads it — which is how a live MinIO keypair, the internal shared
+    // secret (twice, under two names) and the Expo/ngrok account tokens sat in
+    // here long after Anton, their only consumer, was deleted.
     const { docker } = makeMockDocker();
     const launcher = new ContainerLauncher(docker, makeConfig());
-    const opts = launcher.buildCreateOptions(SPEC);
-    // Loopback endpoint is rewritten so the publish pipeline reaches the
-    // host-published MinIO from inside the sandbox network (not the container).
-    expect(opts.Env).toContain('MINIO_ENDPOINT=http://host.docker.internal:9000');
-    expect(opts.Env).toContain('MINIO_ACCESS_KEY=minioadmin');
-    expect(opts.Env).toContain('MINIO_SECRET_KEY=minioadmin');
-    expect(opts.Env).toContain('MINIO_BUCKET=generated-projects');
+    const injected = (launcher.buildCreateOptions(SPEC).Env ?? []).map(
+      (e) => e.split('=')[0],
+    );
+    for (const name of [
+      'MINIO_ENDPOINT',
+      'MINIO_ACCESS_KEY',
+      'MINIO_SECRET_KEY',
+      'MINIO_BUCKET',
+      'REDIS_URL',
+      'POSTGRES_DSN',
+      'INTERNAL_TOKEN',
+      'INTERNAL_SHARED_SECRET',
+      'CORE_SERVICES_URL',
+      'EXPO_TOKEN',
+      'NGROK_AUTHTOKEN',
+    ]) {
+      expect(injected, `${name} must not reach a workspace container`).not.toContain(name);
+    }
+  });
+
+  it('still injects the identity, ports, agent key and proxy the container does need', () => {
+    // The counterweight to the test above: "inject nothing" would also pass it.
+    const { docker } = makeMockDocker();
+    const launcher = new ContainerLauncher(docker, makeConfig());
+    const injected = (launcher.buildCreateOptions(SPEC).Env ?? []).map(
+      (e) => e.split('=')[0],
+    );
+    for (const name of [
+      'CONTAINER_ID',
+      'PROJECT_ID',
+      'PREVIEW_PORT',
+      'BACKEND_PORT',
+      'OPENROUTER_API_KEY',
+      'OPENCODE_CONFIG_CONTENT',
+      'OPENCODE_DB',
+    ]) {
+      expect(injected, `${name} should still be injected`).toContain(name);
+    }
   });
 
   it('omits OPENROUTER_API_KEY when unconfigured', () => {

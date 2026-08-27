@@ -57,57 +57,19 @@ export interface LaunchResult {
 /**
  * Make a Redis URL reachable from inside a sandbox container.
  *
- * Project containers run on the `vessel_sandbox` bridge network, where
- * `localhost` is the container itself — not the host. CoreService's own
- * REDIS_URL is typically a loopback address (redis://localhost:6379) pointing
- * at a host-published Redis, so injecting it verbatim makes Anton's checkpointer
- * silently fall back to in-memory. Rewrite only loopback hosts to
- * `host.docker.internal`, which resolves to the host gateway via the ExtraHosts
- * mapping added in buildCreateOptions. Real (non-loopback) Redis hosts in prod
- * pass through untouched.
- */
-export function containerReachableRedisUrl(url: string): string {
-  return url.replace(
-    /^(rediss?:\/\/(?:[^@/]*@)?)(localhost|127\.0\.0\.1|\[::1\]|::1)(?=[:/]|$)/i,
-    '$1host.docker.internal',
-  );
-}
-
-/**
- * Make a Postgres DSN reachable from inside a sandbox container.
+ * A workspace container reaches NO platform service.
  *
- * The baked IC service reads POSTGRES_DSN and connects to the ONE shared IC
- * audit Postgres. A loopback host in a DSN is typically
- * (the compose `ic-postgres` published on the host), which inside the sandbox
- * network points at the container itself. Rewrite only loopback hosts to
- * `host.docker.internal` (resolved via the ExtraHosts gateway mapping). Real
- * (non-loopback) Postgres hosts in prod pass through untouched.
- */
-export function containerReachablePostgresDsn(dsn: string): string {
-  return dsn.replace(
-    /^(postgres(?:ql)?:\/\/(?:[^@/]*@)?)(localhost|127\.0\.0\.1|\[::1\]|::1)(?=[:/]|$)/i,
-    '$1host.docker.internal',
-  );
-}
-
-/**
- * Make an http(s) endpoint URL reachable from inside a sandbox container.
+ * There were three loopback-rewriting helpers here — for Redis, for Postgres and
+ * for MinIO — each making a platform endpoint dialable from inside the sandbox
+ * so the engine could reach the checkpointer, the audit database and the
+ * artifact store. Every one of those consumers was part of Anton, and Anton is
+ * gone: nothing in `sandbox/` reads REDIS_URL, POSTGRES_DSN or MINIO_* any more.
+ * They were deleted with the credentials they made routable (T043).
  *
- * Anton's publish pipeline uploads generated artifacts to MinIO via MINIO_ENDPOINT.
- * CoreService's own MINIO_ENDPOINT is typically a loopback URL
- * (http://localhost:9000 pointing at the host-published MinIO), which inside the
- * sandbox network is the container itself — so Anton's head_bucket/create_bucket
- * gets ECONNREFUSED and the artifact never uploads. Rewrite only loopback hosts
- * to `host.docker.internal` (resolved via the ExtraHosts gateway mapping); real
- * (non-loopback) endpoints in prod pass through untouched. host.docker.internal
- * is already in the egress proxy NO_PROXY list, so the upload bypasses Squid.
+ * If in-container code ever needs the platform again, it goes through the agent
+ * over the API's authenticated surface — NOT through a credential in the
+ * environment of a container running code we did not write.
  */
-export function containerReachableHttpEndpoint(url: string): string {
-  return url.replace(
-    /^(https?:\/\/(?:[^@/]*@)?)(localhost|127\.0\.0\.1|\[::1\]|::1)(?=[:/]|$)/i,
-    '$1host.docker.internal',
-  );
-}
 
 /**
  * Resolve the live Docker container for a sandbox tracking id.
@@ -200,14 +162,12 @@ export class ContainerLauncher {
       // On Linux this entry is required; Docker resolves `host-gateway` to the
       // docker0 gateway (172.17.0.1) at create time.
       //
-      // PROD CAVEAT: the sandbox egress firewall only ALLOWs the infra ports
-      // (Postgres 5434/5433, Redis 6379, MinIO 9000) to the SANDBOX bridge
-      // gateway (HOST_BRIDGE_IP, 172.31.0.1). If host.docker.internal resolves
-      // to docker0's 172.17.0.1 instead, the in-container IC/Dax connections to
-      // Postgres/Redis are DROP'd and time out on boot — the engine never goes
-      // healthy and every claim fails the readiness gate. When configured, pin
-      // host.docker.internal to the sandbox gateway IP so DNS and the firewall
-      // agree. Empty (local dev / no firewall) ⇒ keep Docker's host-gateway.
+      // Since T043 nothing in the container dials a platform service, so this
+      // no longer decides whether the engine boots. It is kept because
+      // host.docker.internal is in the NO_PROXY list and must therefore resolve
+      // to something sane, and because pinning it to the sandbox gateway keeps
+      // DNS and the egress firewall in agreement. Empty (local dev / no
+      // firewall) ⇒ keep Docker's host-gateway.
       ExtraHosts: [
         `host.docker.internal:${d.sandboxHostGatewayIp || 'host-gateway'}`,
       ],
@@ -294,9 +254,17 @@ export class ContainerLauncher {
   }
 
   /**
-   * Environment variables exposed inside the container. The Anton process
-   * reads these on boot. EGRESS_PROXY also drives the OS-level proxy env
-   * so child processes (npm, pip, curl) route through Squid.
+   * Environment variables exposed inside the container.
+   *
+   * > [!important]
+   * > EVERYTHING HERE IS READABLE BY THE USER'S OWN GENERATED CODE. A workspace
+   * > container runs a model's output and whatever npm packages it chose; treat
+   * > this list as published. It carries identity (which container, which
+   * > project), ports, the agent's own provider key, opencode flags and the
+   * > proxy — and no platform credential.
+   *
+   * EGRESS_PROXY also drives the OS-level proxy env so child processes (npm,
+   * pip, curl) route through Squid.
    */
   private buildEnvVars(spec: LaunchSpec): string[] {
     const d = this.config.docker;
@@ -307,77 +275,34 @@ export class ContainerLauncher {
       // In-container port of a DUAL project's SECOND dev server (Expo web from
       // /app/mobile-app). Published to a Docker-assigned host port; see PortBindings.
       `MOBILE_PORT=${MOBILE_DEV_SERVER_PORT}`,
-      `CORE_SERVICES_URL=${d.coreServicesUrl}`,
-      `INTERNAL_TOKEN=${this.config.internal.sharedSecret}`,
     ];
     if (spec.projectId) {
       env.push(`PROJECT_ID=${spec.projectId}`);
     }
 
-    // Anton's checkpointer + publish pipeline read REDIS_URL. CoreService never
-    // injected it, so Anton defaulted to redis://localhost:6379 (the container
-    // itself) and silently fell back to the in-memory checkpointer — losing
-    // pipeline resumability. Inject a container-reachable URL derived from
-    // CoreService's own Redis config.
-    env.push(`REDIS_URL=${containerReachableRedisUrl(this.config.redis.url)}`);
-
-    // ── MinIO (artifact store) env for the publish pipeline ───────────────────
-    // The agent zips the generated project and uploads it via MINIO_ENDPOINT.
-    // Without these it would fall back to http://localhost:9000 — which inside
-    // the sandbox network is the container itself, giving ECONNREFUSED on
-    // head_bucket/create_bucket and losing the artifact. Inject the API's own
-    // MinIO config, loopback-rewritten to host.docker.internal so it resolves
-    // to the host-published MinIO.
-    env.push(
-      `MINIO_ENDPOINT=${containerReachableHttpEndpoint(this.config.minio.endpoint)}`,
-      `MINIO_ACCESS_KEY=${this.config.minio.accessKey}`,
-      `MINIO_SECRET_KEY=${this.config.minio.secretKey}`,
-      `MINIO_BUCKET=${this.config.minio.bucket}`,
-    );
-
-    // The in-container agent validates the X-Internal-Secret it receives, and
-    // signs its own callbacks with the same value. ONE secret for both
-    // directions — the three-secret split (ANTON_/DAX_/IC_) it replaces was
-    // pure env drift, and a mismatch 401'd every generation.
-    env.push(`INTERNAL_SHARED_SECRET=${this.config.internal.sharedSecret}`);
-
-    // Mobile preview transport. With EXPO_TUNNEL=1, the agent runs `expo start --tunnel`
-    // and publishes a PUBLIC exp://…exp.direct URL (the LAN bridge IP a co-located
-    // container advertises is unreachable from a real phone). Injected as process
-    // env so it wins over the engine's baked .env default. EXPO_TOKEN is the
-    // Expo/ngrok auth token so the tunnel authenticates instead of timing out.
-    if (this.config.mobile.expoTunnelEnabled) {
-      env.push('EXPO_TUNNEL=1');
-    }
-    if (this.config.mobile.expoToken) {
-      env.push(`EXPO_TOKEN=${this.config.mobile.expoToken}`);
-    }
-    // ngrok authtoken for the tunnel itself (distinct from EXPO_TOKEN, which is
-    // for EAS .apk builds). It is read as settings.ngrok_authtoken and passed
-    // NGROK_AUTHTOKEN into the `expo start --tunnel` subprocess; without it the
-    // tunnel runs unauthenticated and fails "took too long to connect".
-    if (this.config.mobile.ngrokAuthtoken) {
-      env.push(`NGROK_AUTHTOKEN=${this.config.mobile.ngrokAuthtoken}`);
-    }
-
-    // Mobile preview via the SELF-HOSTED proxy (expo-proxy strategy) — the
-    // reliable alternative to the ngrok tunnel. core-services' preview proxy
-    // fronts the generated app's Metro server on the preview domain
-    // (`{projectId}<hostSuffix>`) and forwards to this container's own bridge IP
-    // (the host reaches container bridge IPs directly — no port publish needed).
-    // We tell the agent the PUBLIC base URL its Metro must advertise (so the manifest's
-    // bundle/asset URLs point at the proxy, not the unreachable internal IP) and
-    // to use `auto` so it advertises its bridge IP as the proxy upstream. The agent
-    // takes the proxy path only when EXPO_TUNNEL is OFF and PREVIEW_PUBLIC_BASE is
-    // set; `{project_id}` is substituted per generation. Injected only when
-    // a preview host suffix is configured (i.e. the proxy domain exists).
-    if (this.config.preview?.hostSuffix && !this.config.mobile.expoTunnelEnabled) {
-      const scheme = this.config.preview.publicScheme || 'https';
-      env.push(
-        `PREVIEW_PUBLIC_BASE=${scheme}://{project_id}${this.config.preview.hostSuffix}`,
-        'PREVIEW_UPSTREAM_HOST=auto',
-      );
-    }
+    // REMOVED IN T043 — platform credentials that used to be injected here:
+    //
+    //   REDIS_URL              Anton's checkpointer.
+    //   MINIO_ENDPOINT/_ACCESS_KEY/_SECRET_KEY/_BUCKET
+    //                          Anton's publish pipeline. A live object-store
+    //                          keypair, in the environment of a container
+    //                          running model-authored code.
+    //   CORE_SERVICES_URL      the platform callback address.
+    //   INTERNAL_TOKEN         }  the SAME shared secret, twice. It authenticates
+    //   INTERNAL_SHARED_SECRET }  service-to-service calls; anything holding it
+    //                          could impersonate the platform to itself.
+    //   EXPO_TOKEN             the Expo account credential. It still reaches the
+    //                          APK BUILDER (apk-build.service.ts), which is a
+    //                          platform-owned container that genuinely needs it —
+    //                          it just has no business in a user workspace.
+    //   NGROK_AUTHTOKEN        the ngrok account credential.
+    //   EXPO_TUNNEL, PREVIEW_PUBLIC_BASE, PREVIEW_UPSTREAM_HOST
+    //                          not secrets, but read by nothing.
+    //
+    // None of these names appears anywhere under `sandbox/` — the whole set was
+    // Anton's, and Anton is gone. They were not "unused but harmless": an
+    // unread credential is still an exfiltratable one, and `env` inside a
+    // workspace is not a privileged read.
 
     // LLM provider key used by the in-container IC classifier (and the Anton/Dax
     // engines on the IC-routing path). Passed through only when configured.
@@ -461,16 +386,6 @@ export class ContainerLauncher {
       );
     }
 
-    // Manifest-driven codegen flags (see MANIFEST_DRIVEN_CODEGEN_PLAN.md). The
-    // engine defaults these ON in anton-server.sh; forward any that core-services'
-    // own env OVERRIDES so an operator can flip the new pipeline off (revert to
-    // the ReAct path) or tune a single sub-flag WITHOUT rebuilding the engine
-    // image — just set it in core-services' env and recycle the warm pool. When
-    // unset here, the engine's baked default (ON) wins. Forward an explicitly
-    // EMPTY value too (v !== undefined, no v !== '' filter): the engine's
-    // `${VAR-true}` (no colon) only defaults when the var is truly unset, so an
-    // operator setting ANTON_MANIFEST_CODEGEN="" to disable must reach the
-    // container as `ANTON_MANIFEST_CODEGEN=` rather than being dropped here.
     return env;
   }
 

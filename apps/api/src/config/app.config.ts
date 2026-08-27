@@ -259,7 +259,7 @@ export interface AppConfig {
      * the api-<projectId> lane keeps answering. Renewed by real api- traffic.
      */
     liveBackendTtlMinutes: number;
-    /** Unified sandbox-base image (Anton + Dax + IC baked in) the warm pool runs. */
+    /** Workspace base image the warm pool runs; built from `sandbox/base`. */
     warmPoolImage: string;
     /** Extra Linux caps on top of cap-drop=ALL (empty when using exec --user). */
     sandboxCapAdd: string[];

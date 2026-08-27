@@ -104,12 +104,12 @@ services:
       # bridge IP on this network (ADR-0001 — no host port publishing).
       SANDBOX_NETWORK_NAME: vessel_sandbox
       SANDBOX_PUBLISH_HOST_PORTS: "false"
-      # 0 until the sandbox base image exists (T040-T044). With a target above
-      # zero the pool retries on a loop and fills the log with
-      # `No such image: sandbox-base` — noise that hides real errors. Raise this
-      # to 1 once T044 builds the image; NOT to the previous default of 5, which
-      # would exhaust a 16 GB laptop's ~7 GB of usable RAM (see .agent/memory.md).
-      WARM_POOL_TARGET_SIZE: "0"
+      WARM_POOL_IMAGE: vessel/sandbox-base:dev
+      # 1, not the previous default of 5: each warm container is real memory,
+      # and 5 would exhaust a 16 GB laptop's ~7 GB usable (see .agent/memory.md).
+      # It stayed at 0 until the image existed, because a pool that cannot pull
+      # retries on a loop and buries real errors under `No such image`.
+      WARM_POOL_TARGET_SIZE: "1"
       # Off until the sandbox base image and squid egress proxy exist.
       EGRESS_PROXY_ENFORCED: "false"
       GVISOR_RUNTIME_NAME: ""
