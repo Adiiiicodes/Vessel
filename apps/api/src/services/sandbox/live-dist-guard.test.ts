@@ -121,10 +121,14 @@ describe('layer 3 — the healer acts on it', () => {
   it('checks for prod chunks BEFORE the HTTP probe', () => {
     // Ordering is the whole fix: a clobbered-but-live server answers GET / with
     // 200, so `probePreviewPortHealthy` returns early and the reset never runs.
-    const probeAt = pipeline.indexOf('buildProdChunksProbeCommand(workDir)');
-    const httpAt = pipeline.indexOf(
-      'if (await this.probePreviewPortHealthy(spec.previewPort)) return;',
-    );
+    // Both indices must be taken INSIDE restorePreviewAfterModelBuild. Searching
+    // the whole file finds the first probePreviewPortHealthy call anywhere, which
+    // sits earlier and inverts the comparison for reasons that have nothing to do
+    // with this fix.
+    const fnAt = pipeline.indexOf('private async restorePreviewAfterModelBuild');
+    expect(fnAt).toBeGreaterThan(-1);
+    const probeAt = pipeline.indexOf('buildProdChunksProbeCommand(workDir)', fnAt);
+    const httpAt = pipeline.indexOf('await this.probePreviewPortHealthy(', fnAt);
     expect(probeAt).toBeGreaterThan(-1);
     expect(httpAt).toBeGreaterThan(-1);
     expect(probeAt).toBeLessThan(httpAt);

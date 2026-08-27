@@ -640,7 +640,7 @@ describe('verifyMarkerAgainstLiveDb — the resume-guard freshness probe', () =>
 });
 
 describe('seedAppOnce', () => {
-  const seedOpts = { projectId: 'p1', workDir: '/app', previewPort: 8100 };
+  const seedOpts = { projectId: 'p1', workDir: '/app', host: '172.31.0.7', previewPort: 8100 };
 
   it('the probe checks the done-marker BEFORE the route, so it is once-only', () => {
     const c = buildSeedProbeCmd('/app');
@@ -659,7 +659,7 @@ describe('seedAppOnce', () => {
     const fetchSeed = vi.fn().mockResolvedValue({ status: 200, body: '{"seeded":18}' });
     const r = await seedAppOnce(seedOpts, { exec, fetchSeed, log: silentLog });
     expect(r).toEqual({ seeded: true, reason: 'ok' });
-    expect(fetchSeed).toHaveBeenCalledWith('http://127.0.0.1:8100/seed');
+    expect(fetchSeed).toHaveBeenCalledWith('http://172.31.0.7:8100/seed');
     expect(cmds.some((c) => c.includes(`> ${SEED_DONE_MARKER}`))).toBe(true);
   });
 

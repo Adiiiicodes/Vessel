@@ -138,7 +138,10 @@ describe('the live preview is re-probed after a turn that may have built', () =>
     // helper P1/P2 and the mobile-lane watcher use), not an in-container exec
     // curling the HOST port from inside the container's own network namespace
     // (which is never reachable there — see the FIX-4 comment on this method).
-    expect(pipeline).toContain('await this.probePreviewPortHealthy(spec.previewPort)');
+    // Now carries the container host as its first argument (ADR-0001): the
+    // probe dials the container's bridge IP, not the API container's loopback.
+    expect(pipeline).toContain('await this.probePreviewPortHealthy(');
+    expect(pipeline).toContain('await this.reachableHost(spec.containerId)');
     expect(pipeline).not.toContain('buildProbeCommand(spec.previewPort)');
     expect(pipeline).toContain('preview_unhealthy_after_model_build_restarting');
   });

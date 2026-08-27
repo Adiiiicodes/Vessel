@@ -978,13 +978,13 @@ export interface SeedDeps {
  * no marker is written, so the next boot retries.
  */
 export async function seedAppOnce(
-  opts: { projectId: string; workDir: string; previewPort: number },
+  opts: { projectId: string; workDir: string; host: string; previewPort: number },
   deps: SeedDeps,
 ): Promise<{ seeded: boolean; reason: string }> {
   const { exec, fetchSeed, log } = deps;
   const probe = parseSeedProbe(await exec(buildSeedProbeCmd(opts.workDir)).catch(() => 'SEED_ABSENT'));
   if (probe !== 'ready') return { seeded: false, reason: probe };
-  const url = `http://127.0.0.1:${opts.previewPort}${SEED_ROUTE_PATH}`;
+  const url = `http://${opts.host}:${opts.previewPort}${SEED_ROUTE_PATH}`;
   try {
     const res = await fetchSeed(url);
     if (res.status >= 200 && res.status < 300) {

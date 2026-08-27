@@ -173,6 +173,9 @@ export async function introspectRuntime(
     }
 
     const port = detected.port;
+    // A LABEL for the health report, not something this process dials: every
+    // probe below goes through `exec`, i.e. curl INSIDE the container, where
+    // localhost is exactly right. Left as-is deliberately (ADR-0001 audit).
     const baseUrl = `http://localhost:${port}`;
     onPhase('probing');
 

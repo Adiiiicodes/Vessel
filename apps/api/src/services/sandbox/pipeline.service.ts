@@ -7015,7 +7015,7 @@ export class SandboxPipelineService {
     const exec = this.makeExec(spec.containerId, await this.detectWorkspaceUser(spec.containerId));
     const probe = spec.previewPort
       ? async (path: string): Promise<{ status: number; body: string }> => {
-          const res = await fetch(`http://127.0.0.1:${spec.previewPort}${path}`, {
+          const res = await fetch(`http://${await this.reachableHost(spec.containerId)}:${spec.previewPort}${path}`, {
             signal: AbortSignal.timeout(15_000),
           });
           // Bounded read: an error page is small, and a huge HTML page has
@@ -7371,6 +7371,7 @@ export class SandboxPipelineService {
       spec.exec(backendLogTailScript(spec.workDir)).catch(() => '');
 
     const healthy = await this.waitForBackendHealthy(
+      await this.reachableHost(spec.containerId),
       spec.backendPort,
       BACKEND_READY_TIMEOUT_MS,
       spec.abortSignal,
@@ -7399,6 +7400,7 @@ export class SandboxPipelineService {
     );
 
     const reHealthy = await this.waitForBackendHealthy(
+      await this.reachableHost(spec.containerId),
       spec.backendPort,
       BACKEND_READY_TIMEOUT_MS,
       spec.abortSignal,
@@ -7420,6 +7422,7 @@ export class SandboxPipelineService {
   }
 
   private async waitForBackendHealthy(
+    host: string,
     backendPort: number,
     timeoutMs: number,
     abortSignal?: AbortSignal | undefined,
@@ -7427,7 +7430,7 @@ export class SandboxPipelineService {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       if (abortSignal?.aborted) return false;
-      if (await this.probeBackendHealthy(backendPort)) return true;
+      if (await this.probeBackendHealthy(host, backendPort)) return true;
       if (Date.now() >= deadline) return false;
       await new Promise((r) => setTimeout(r, BACKEND_POLL_INTERVAL_MS));
     }
@@ -8839,7 +8842,10 @@ export class SandboxPipelineService {
           ),
         );
         if (backendPort !== undefined) {
-          const healthy = await this.probeBackendHealthy(backendPort);
+          const healthy = await this.probeBackendHealthy(
+            await this.reachableHost(spec.containerId),
+            backendPort,
+          );
           if (healthy) {
             spec.onEvent?.(
               'backend_restarted',
@@ -8892,7 +8898,13 @@ export class SandboxPipelineService {
         // Only tell the browser to reload if the server actually came back.
         // Announcing a restart that threw sends the iframe at a dead port and
         // replaces a stale-but-working preview with a broken one.
-        if (restarted && (await this.probePreviewPortHealthy(spec.previewPort))) {
+        if (
+          restarted &&
+          (await this.probePreviewPortHealthy(
+            await this.reachableHost(spec.containerId),
+            spec.previewPort,
+          ))
+        ) {
           spec.onEvent?.(
             'preview_restarted',
             JSON.stringify({ engine: 'web', data: { reason: decision.reason } }),
@@ -9682,7 +9694,13 @@ export class SandboxPipelineService {
       return;
     }
 
-    if (await this.probePreviewPortHealthy(spec.previewPort)) return;
+    if (
+      await this.probePreviewPortHealthy(
+        await this.reachableHost(spec.containerId),
+        spec.previewPort,
+      )
+    )
+      return;
     this.log.warn(
       { projectId: spec.projectId, previewPort: spec.previewPort, distDir: VERIFY_DIST_DIR },
       'preview_unhealthy_after_model_build_restarting',
@@ -11776,7 +11794,7 @@ export class SandboxPipelineService {
             this.log.info({ projectId, containerId }, 'resume_dual_mobile_watcher_stale_stop');
             return;
           }
-          if (await this.probePreviewPortHealthy(mobilePort)) {
+          if (await this.probePreviewPortHealthy(await this.reachableHost(containerId), mobilePort)) {
             if (ac.signal.aborted) return;
             await this.container.setState(projectId, {
               mobilePort,
@@ -11910,7 +11928,10 @@ export class SandboxPipelineService {
     cause: unknown;
   }): Promise<boolean> {
     if (isWorkspaceNotBootableError(spec.cause)) return false;
-    const healthyNow = await this.probePreviewPortHealthy(spec.previewPort);
+    const healthyNow = await this.probePreviewPortHealthy(
+      await this.reachableHost(spec.containerId),
+      spec.previewPort,
+    );
     const alive = healthyNow || (await this.devServerProcessAlive(spec.containerId));
     if (!alive) return false;
     this.log.warn(
@@ -11957,7 +11978,7 @@ export class SandboxPipelineService {
             this.log.info({ projectId, containerId }, 'preview_late_watcher_stale_stop');
             return;
           }
-          if (await this.probePreviewPortHealthy(previewPort)) {
+          if (await this.probePreviewPortHealthy(await this.reachableHost(containerId), previewPort)) {
             if (ac.signal.aborted) return;
             const previewUrl = buildPreviewUrl(projectId, previewPort, {
               hostSuffix: this.config.preview.hostSuffix,
@@ -12532,7 +12553,10 @@ export class SandboxPipelineService {
     // Best-effort: any probe error falls through to the normal full boot. (On
     // RESUME nothing is listening yet, so the probe fails fast and the full boot
     // runs as before.)
-    if (!forceRestart && (await this.probePreviewPortHealthy(previewPort))) {
+    if (
+      !forceRestart &&
+      (await this.probePreviewPortHealthy(await this.reachableHost(containerId), previewPort))
+    ) {
       // A DB-backed app must NOT take this fast skip-reboot path on first boot:
       // the server answering may be the engine's own codegen self-verify dev
       // server, which booted WITHOUT DATABASE_URL (a scrubbed platform secret)
@@ -13154,8 +13178,9 @@ export class SandboxPipelineService {
         }
       };
     }
+    const devServerHost = await this.reachableHost(containerId);
     await this.timedStep(projectId, 'devserver_ready', resume, () =>
-      this.waitForDevServerReady(previewPort, readyOpts),
+      this.waitForDevServerReady(devServerHost, previewPort, readyOpts),
     );
     // AUTO-SEED (FIX-G part c). A verified-empty database and a verified-applied
     // schema look identical from the outside: the generated loaders all
@@ -13171,7 +13196,7 @@ export class SandboxPipelineService {
     if (dbProvision.seedPending) {
       await this.timedStep(projectId, 'app_seed', resume, () =>
         seedAppOnce(
-          { projectId, workDir, previewPort },
+          { projectId, workDir, host: devServerHost, previewPort },
           {
             exec,
             fetchSeed: async (url) => {
@@ -13360,7 +13385,7 @@ export class SandboxPipelineService {
       // what it can, and tells the USER when it cannot. Keep this one for the early
       // timeline in the logs; do not add user-facing behaviour here.
       if (backendPort !== undefined) {
-        void this.waitForDevServer(backendPort, {
+        void this.waitForDevServer(await this.reachableHost(containerId), backendPort, {
           maxWaitMs: 90_000,
           checkProcess: async () => exec("ps aux | grep -E '[t]sx|[n]ode' | head -20 || true"),
         })
@@ -13494,6 +13519,7 @@ export class SandboxPipelineService {
    * observed (crashed before binding).
    */
   private async waitForDevServerReady(
+    host: string,
     port: number,
     options: {
       maxWaitMs?: number;
@@ -13561,7 +13587,7 @@ export class SandboxPipelineService {
         // seconds right AFTER the budget expires (run 2d464e3b answered 200
         // immediately after this exact throw fired), so one more round-trip is
         // strictly cheaper than a wrongly-failed project.
-        if (await this.probePreviewPortHealthy(port, options.healthPath)) return;
+        if (await this.probePreviewPortHealthy(host, port, options.healthPath)) return;
         // FIX-A2 — never declare a lane dead while it is demonstrably working.
         if (extensions < READY_PROGRESS_MAX_EXTENSIONS && (await stillMakingProgress())) {
           extensions += 1;
@@ -13578,14 +13604,14 @@ export class SandboxPipelineService {
       let status = 0;
       let body = '';
       try {
-        const res = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(20_000) });
+        const res = await fetch(`http://${host}:${port}/`, { signal: AbortSignal.timeout(20_000) });
         status = res.status;
         if (status < 500) {
           // GET / is up. If a framework health path is configured, require it
           // too (e.g. Next's /_next/static is only served once the compiler is
           // up) so we don't return on a still-compiling shell. A failed/!ready
           // health probe falls through to wait + retry.
-          if (!options.healthPath || (await this.probeHealthPath(port, options.healthPath))) {
+          if (!options.healthPath || (await this.probeHealthPath(host, port, options.healthPath))) {
             return; // preview is genuinely serving
           }
         } else {
@@ -13912,9 +13938,32 @@ export class SandboxPipelineService {
    * Probe the framework health path (e.g. /_next/static). Returns true when it
    * answers <500 (the compiler is up). Any error / 5xx → false (keep waiting).
    */
-  private async probeHealthPath(port: number, healthPath: string): Promise<boolean> {
+  /**
+   * The address THIS PROCESS reaches a container on.
+   *
+   * Its bridge IP on the sandbox network normally; `127.0.0.1` under the Docker
+   * Desktop escape hatch, where loopback genuinely is the reachable address.
+   * `getContainerEndpoints` already encodes that branch, so this is the one
+   * place the distinction has to be understood.
+   *
+   * Falls back to loopback when the container cannot be inspected — the probe
+   * then fails honestly rather than throwing inside a boot path.
+   */
+  private async reachableHost(containerId: string): Promise<string> {
+    // try/catch around the CALL, not just the promise: a narrow test double
+    // may not implement getContainerEndpoints at all, and a missing method
+    // throws a TypeError synchronously — before any .catch() could see it.
     try {
-      const res = await fetch(`http://127.0.0.1:${port}${healthPath}`, {
+      const ep = await this.container.getContainerEndpoints(containerId);
+      return ep?.host ?? '127.0.0.1';
+    } catch {
+      return '127.0.0.1';
+    }
+  }
+
+  private async probeHealthPath(host: string, port: number, healthPath: string): Promise<boolean> {
+    try {
+      const res = await fetch(`http://${host}:${port}${healthPath}`, {
         signal: AbortSignal.timeout(8_000),
       });
       return res.status < 500;
@@ -13932,17 +13981,21 @@ export class SandboxPipelineService {
    * finalize double-start guard so their "is the preview already serving?" test
    * can't drift.
    */
-  private async probePreviewPortHealthy(port: number, healthPath?: string | null): Promise<boolean> {
+  private async probePreviewPortHealthy(
+    host: string,
+    port: number,
+    healthPath?: string | null,
+  ): Promise<boolean> {
     let rootOk = false;
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(8_000) });
+      const res = await fetch(`http://${host}:${port}/`, { signal: AbortSignal.timeout(8_000) });
       rootOk = res.status < 500;
     } catch {
       return false;
     }
     if (!rootOk) return false;
     if (!healthPath) return true;
-    return this.probeHealthPath(port, healthPath);
+    return this.probeHealthPath(host, port, healthPath);
   }
 
   /**
@@ -13953,9 +14006,9 @@ export class SandboxPipelineService {
    * process is up and routing. Only a 5xx or a refused connection means it is
    * not. Never throws.
    */
-  private async probeBackendHealthy(backendPort: number): Promise<boolean> {
+  private async probeBackendHealthy(host: string, backendPort: number): Promise<boolean> {
     try {
-      const res = await fetch(`http://127.0.0.1:${backendPort}/`, {
+      const res = await fetch(`http://${host}:${backendPort}/`, {
         signal: AbortSignal.timeout(8_000),
       });
       return res.status < 500;
@@ -13994,7 +14047,12 @@ export class SandboxPipelineService {
       const deadline = Date.now() + 300_000;
       try {
         while (Date.now() < deadline && !spec.signal.aborted) {
-          if (await this.probePreviewPortHealthy(spec.previewPort)) {
+          if (
+            await this.probePreviewPortHealthy(
+              await this.reachableHost(spec.containerId),
+              spec.previewPort,
+            )
+          ) {
             if (spec.signal.aborted) return;
             const previewUrl = buildPreviewUrl(spec.projectId, spec.previewPort, {
               hostSuffix: this.config.preview.hostSuffix,
@@ -14669,6 +14727,7 @@ export class SandboxPipelineService {
   }
 
   private async waitForDevServer(
+    host: string,
     port: number,
     options: { maxWaitMs?: number; checkProcess?: () => Promise<string> } = {},
   ): Promise<void> {
@@ -14681,7 +14740,7 @@ export class SandboxPipelineService {
     while (Date.now() < deadline) {
       attempts += 1;
       try {
-        const res = await fetch(`http://127.0.0.1:${port}/`);
+        const res = await fetch(`http://${host}:${port}/`);
         if (res.status < 500) return;
       } catch { /* not ready */ }
 

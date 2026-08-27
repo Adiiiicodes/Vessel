@@ -81,7 +81,7 @@ const HEALTH_POLL_MAX_MS = 2_000;
  * Host the preview proxy dials a resumed dev server on.
  *
  * The dev server listens on the container's FIXED :3000, which the launcher always
- * publishes to `127.0.0.1:<previewPort>` (see container-launcher PortBindings), and
+ * serves on its own `:3000` inside the sandbox network (ADR-0001), and
  * core-services runs `network_mode: host` in prod — so the published port is the
  * reachable endpoint in every environment. It is also exactly what the proxy
  * synthesizes for the web lane (`upstreamHost: '127.0.0.1'`, `port: state.port`).

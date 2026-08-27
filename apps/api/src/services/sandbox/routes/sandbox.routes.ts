@@ -789,7 +789,12 @@ export async function sandboxRoutes(fastify: FastifyInstance): Promise<void> {
       const subpath = request.params['*'] ?? '';
       const upstreamPort = resolveUpstreamPort(state, subpath);
       const { default: WebSocket } = await import('ws');
-      const upstream = new WebSocket(`ws://localhost:${upstreamPort}/${subpath}`);
+      // ADR-0001: the container's address on the sandbox network. `localhost`
+      // was right only while the API was a host process reaching a published
+      // port; from inside the API container it is the API itself. The fallback
+      // covers the Docker Desktop escape hatch, where loopback IS correct.
+      const upstreamHost = state.containerIp ?? 'localhost';
+      const upstream = new WebSocket(`ws://${upstreamHost}:${upstreamPort}/${subpath}`);
       const client = connection.socket;
 
       upstream.on('open', () => {
@@ -835,7 +840,7 @@ export async function sandboxRoutes(fastify: FastifyInstance): Promise<void> {
         Object.entries(request.query as Record<string, string>).filter(([k]) => k !== 'preview_token'),
       );
       const qs = new URLSearchParams(forwardedQuery).toString();
-      const targetUrl = `http://localhost:${upstreamPort}/${subpath}${qs ? `?${qs}` : ''}`;
+      const targetUrl = `http://${state.containerIp ?? 'localhost'}:${upstreamPort}/${subpath}${qs ? `?${qs}` : ''}`;
 
       const { default: http } = await import('node:http');
 
@@ -846,7 +851,7 @@ export async function sandboxRoutes(fastify: FastifyInstance): Promise<void> {
             method: request.method,
             headers: buildProxyHeaders(
               request.headers as Record<string, string | string[] | undefined>,
-              `localhost:${upstreamPort}`,
+              `${state.containerIp ?? 'localhost'}:${upstreamPort}`,
             ),
           },
           (upRes) => {
@@ -923,7 +928,7 @@ export async function sandboxRoutes(fastify: FastifyInstance): Promise<void> {
         Object.entries(request.query as Record<string, string>).filter(([k]) => k !== 'preview_token'),
       );
       const qs = new URLSearchParams(forwardedQuery).toString();
-      const targetUrl = `http://localhost:${upstreamPort}/${subpath}${qs ? `?${qs}` : ''}`;
+      const targetUrl = `http://${state.containerIp ?? 'localhost'}:${upstreamPort}/${subpath}${qs ? `?${qs}` : ''}`;
 
       const { default: http } = await import('node:http');
 
@@ -934,7 +939,7 @@ export async function sandboxRoutes(fastify: FastifyInstance): Promise<void> {
             method: request.method,
             headers: buildProxyHeaders(
               request.headers as Record<string, string | string[] | undefined>,
-              `localhost:${upstreamPort}`,
+              `${state.containerIp ?? 'localhost'}:${upstreamPort}`,
             ),
           },
           (upRes) => {

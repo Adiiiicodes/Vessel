@@ -615,6 +615,21 @@ export class ContainerService {
    * Returns null when no usable endpoint surfaces (caller treats as fatal for
    * the HTTP hot path).
    */
+  /**
+   * The address THIS PROCESS reaches a container on: its bridge IP, or loopback
+   * under the Docker Desktop escape hatch. Falls back to loopback when the
+   * container cannot be inspected, so a probe fails honestly rather than
+   * throwing inside a boot path.
+   */
+  private async reachableHost(containerId: string): Promise<string> {
+    try {
+      const ep = await this.getContainerEndpoints(containerId);
+      return ep?.host ?? '127.0.0.1';
+    } catch {
+      return '127.0.0.1';
+    }
+  }
+
   async getContainerEndpoints(containerId: string): Promise<{
     host: string;
     ports: { astra: number };
@@ -1141,13 +1156,15 @@ export class ContainerService {
     if (!strategy.command) {
       log?.warn({ files: fileList.slice(0, 20) }, 'dev_server_no_strategy_matched');
       // Best-effort probe in case something else is already listening.
-      await this.waitForHealthy(previewPort, 5_000).catch(() => undefined);
+      await this.waitForHealthy(await this.reachableHost(containerId), previewPort, 5_000).catch(
+        () => undefined,
+      );
       return;
     }
 
     await this.execInContainer(containerId, strategy.command);
     try {
-      await this.waitForHealthy(previewPort, 120_000);
+      await this.waitForHealthy(await this.reachableHost(containerId), previewPort, 120_000);
     } catch (err) {
       const devLogTail = await this.tailDevLog(containerId);
       log?.warn({ err, devLogTail }, 'dev_server_health_check_failed');
@@ -1156,14 +1173,20 @@ export class ContainerService {
   }
 
   /**
-   * Probe `http://localhost:{port}/` every 500ms until a non-5xx response or
-   * the deadline. Throws AppError(RESUME_TIMEOUT) on timeout.
+   * Probe `http://{host}:{port}/` every 500ms until a non-5xx response or the
+   * deadline. Throws AppError(RESUME_TIMEOUT) on timeout.
+   *
+   * `host` is the container's address on the sandbox network (ADR-0001). This
+   * used to be hardcoded `127.0.0.1`, which was right only while the API was a
+   * host process dialing a published port; from inside the API container that
+   * address is the API itself, so the probe would have waited out its whole
+   * deadline against the wrong thing.
    */
-  private async waitForHealthy(port: number, maxWaitMs: number): Promise<void> {
+  private async waitForHealthy(host: string, port: number, maxWaitMs: number): Promise<void> {
     const deadline = Date.now() + maxWaitMs;
     while (Date.now() < deadline) {
       try {
-        const res = await fetch(`http://127.0.0.1:${port}/`);
+        const res = await fetch(`http://${host}:${port}/`);
         if (res.status < 500) return;
       } catch {
         // not yet listening — retry

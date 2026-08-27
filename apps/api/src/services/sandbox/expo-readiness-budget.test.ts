@@ -38,6 +38,7 @@ const NOT_A_PS = 'LAYOUT_PROBE_DONE\n';
 
 type PipelineView = {
   waitForDevServerReady(
+    host: string,
     port: number,
     options: {
       maxWaitMs?: number;
@@ -163,7 +164,7 @@ describe('A3 — one final probe before the readiness verdict', () => {
       .mockResolvedValue(true);
 
     await expect(
-      runAll(view.waitForDevServerReady(PREVIEW_PORT, { maxWaitMs: 3_000 })),
+      runAll(view.waitForDevServerReady('127.0.0.1', PREVIEW_PORT, { maxWaitMs: 3_000 })),
     ).resolves.toBeUndefined();
     expect(probe).toHaveBeenCalled();
   });
@@ -178,7 +179,7 @@ describe('A3 — one final probe before the readiness verdict', () => {
     ).mockResolvedValue(false);
 
     await expect(
-      runAll(view.waitForDevServerReady(PREVIEW_PORT, { maxWaitMs: 3_000 })),
+      runAll(view.waitForDevServerReady('127.0.0.1', PREVIEW_PORT, { maxWaitMs: 3_000 })),
     ).rejects.toThrow(/did not become ready on port 8100 within 3000ms/);
   });
 });
@@ -196,7 +197,7 @@ describe('A2 — a lane that is alive and still bundling is not dead', () => {
     let tick = 0;
     const err = await runAll(
       view
-        .waitForDevServerReady(PREVIEW_PORT, {
+        .waitForDevServerReady('127.0.0.1', PREVIEW_PORT, {
           maxWaitMs: 3_000,
           checkProcess: async () => ALIVE_PS,
           // A log that grows on every read: "Web Bundling 12%…37%…".
@@ -224,7 +225,7 @@ describe('A2 — a lane that is alive and still bundling is not dead', () => {
 
     const err = await runAll(
       view
-        .waitForDevServerReady(PREVIEW_PORT, {
+        .waitForDevServerReady('127.0.0.1', PREVIEW_PORT, {
           maxWaitMs: 3_000,
           checkProcess: async () => ALIVE_PS,
           progressProbe: async () => 'Error: Premature close', // wedged, unchanging
@@ -250,7 +251,7 @@ describe('A2 — a lane that is alive and still bundling is not dead', () => {
     let tick = 0;
     const err = await runAll(
       view
-        .waitForDevServerReady(PREVIEW_PORT, {
+        .waitForDevServerReady('127.0.0.1', PREVIEW_PORT, {
           maxWaitMs: 3_000,
           checkProcess: async () => '', // nothing running
           progressProbe: async () => `still writing ${(tick += 1)}`,

@@ -230,20 +230,6 @@ export function resolveLanePort(
   return undefined;
 }
 
-// ── Admin lane path rewriting ───────────────────────────────────────────────
-//
-// The admin runtime is ONE Next app serving every project under `/p/<projectId>`
-// (its `proxy.ts` matcher is `/p/:path*`). The per-project host
-// `admin-<projectId><suffix>` exists so a user can bookmark a clean address, so
-// the proxy maps that host's ROOT onto that project's subtree:
-//
-//   admin-<id>.host/                 →  127.0.0.1:3200/p/<id>
-//   admin-<id>.host/pages/home       →  127.0.0.1:3200/p/<id>/pages/home
-//   admin-<id>.host/_next/static/…   →  127.0.0.1:3200/_next/static/…   (untouched)
-//
-// The runtime sets NO basePath/assetPrefix — it assumes it owns the root of its
-// host — so `/_next/*`, its own `/api/*` route handlers and `/unauthorized` must
-// pass through UNPREFIXED or the panel loads a shell with no JS and no data.
 
 /**
  * SSRF guard: a registered upstream host must be loopback or RFC-1918 private.
