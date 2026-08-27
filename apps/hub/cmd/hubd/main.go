@@ -32,6 +32,7 @@ import (
 	"vessel/apps/hub/internal/auth"
 	"vessel/apps/hub/internal/bus"
 	"vessel/apps/hub/internal/config"
+	"vessel/apps/hub/internal/fs"
 	"vessel/apps/hub/internal/health"
 	"vessel/apps/hub/internal/heartbeat"
 	"vessel/apps/hub/internal/hub"
@@ -108,6 +109,13 @@ required variable is missing — reporting all of them at once.
     JWT_ACCESS_EXPIRY        default 1h — accepts 7d as well as 168h
     HUB_LOCK_TTL             default 10m — how long a file lock survives idle
     HUB_LOCK_SWEEP_INTERVAL  default 1m
+    HUB_AGENT_PORT           default 8000 — the agent's port inside the sandbox
+    HUB_FS_TREE_SOURCE       auto | agent | exec (default auto = agent)
+    HUB_FS_READ_SOURCE       auto | agent | exec (default auto = docker exec;
+                             the agent trims whitespace off file content)
+    HUB_DOCKER_BIN           default docker — file writes shell out to it, so the
+                             hub needs /var/run/docker.sock when containerised
+    HUB_SANDBOX_USER         default vessel — the uid file writes are made as
     TURN_URL                 TURN relay for voice; unset means public STUN only,
                              which cannot connect two peers behind symmetric NAT
     TURN_USERNAME            TURN long-term credential username
@@ -219,6 +227,28 @@ func run(cfg *config.Config, log *slog.Logger) error {
 	// listener starts and therefore before anything can observe the nil.
 	sessions.Rooms = h
 
+	// The workspace filesystem. The resolver turns a workspace id into a
+	// container (Redis → Postgres → docker inspect) and the service reads and
+	// writes it, agent-first for the tree and exec-only for content and writes.
+	resolver := fs.NewResolver(pool, rdb, log)
+	resolver.DockerBin = cfg.DockerBin
+	resolver.TTL = cfg.ContainerCacheTTL
+	files := fs.New(fs.Options{
+		Resolver:     resolver,
+		Log:          log,
+		AgentPort:    cfg.AgentPort,
+		AgentTimeout: cfg.AgentTimeout,
+		ExecTimeout:  cfg.FSExecTimeout,
+		DockerBin:    cfg.DockerBin,
+		User:         cfg.SandboxUser,
+		TreeSource:   cfg.FSTreeSource,
+		ReadSource:   cfg.FSReadSource,
+	})
+	log.Info("workspace filesystem ready",
+		"tree_source", cfg.FSTreeSource, "read_source", cfg.FSReadSource,
+		"agent_port", cfg.AgentPort, "docker", cfg.DockerBin, "exec_user", cfg.SandboxUser,
+		"lock_ttl", lockManager.TTL().String(), "lock_sweep", cfg.LockSweepInterval.String())
+
 	// Voice signalling is built FROM the hub it runs over, not beside it: the
 	// voice room is subordinate to the workspace room, so internal/voice reads
 	// membership from the same Hub the transport joins rather than keeping a
@@ -244,6 +274,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		Verifier:       verifier,
 		Dir:            store,
 		Locks:          lockManager,
+		Files:          files,
 		Log:            log,
 		OriginPatterns: cfg.OriginPatterns(),
 		Heartbeat:      beats.Beat,

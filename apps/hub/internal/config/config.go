@@ -104,6 +104,29 @@ type Config struct {
 	// padlock on every client's screen.
 	LockSweepInterval time.Duration `env:"HUB_LOCK_SWEEP_INTERVAL" default:"1m"`
 
+	// --- Workspace filesystem (T069/T070) ---
+	// The agent's HTTP port inside the sandbox container.
+	AgentPort    int           `env:"HUB_AGENT_PORT" default:"8000"`
+	AgentTimeout time.Duration `env:"HUB_AGENT_TIMEOUT" default:"5s"`
+	// Bounds one `docker exec`. Generous, because the container may be mid-build.
+	FSExecTimeout time.Duration `env:"HUB_FS_EXEC_TIMEOUT" default:"30s"`
+	// The docker CLI the hub shells out to, and the uid it runs as inside the
+	// container. `vessel` (1100) owns /app; writing as root leaves files the
+	// workspace's own processes cannot modify.
+	DockerBin   string `env:"HUB_DOCKER_BIN" default:"docker"`
+	SandboxUser string `env:"HUB_SANDBOX_USER" default:"vessel"`
+	// `auto`, `agent` or `exec`. `auto` is per-operation: the TREE comes from the
+	// agent and file CONTENT comes from `docker exec`, because the agent's
+	// /file/content handler trims leading and trailing whitespace off every file
+	// it returns (see internal/fs's package comment). Overridable so the two can
+	// be measured against each other.
+	FSTreeSource string `env:"HUB_FS_TREE_SOURCE" default:"auto"`
+	FSReadSource string `env:"HUB_FS_READ_SOURCE" default:"auto"`
+	// How long a resolved container address is reused. Short on purpose: a
+	// stopped-and-resumed container takes a new address on the sandbox bridge,
+	// and a stale entry sends every read to whatever took the old one.
+	ContainerCacheTTL time.Duration `env:"HUB_CONTAINER_CACHE_TTL" default:"30s"`
+
 	// --- Logging ---
 	LogLevel string `env:"LOG_LEVEL" default:"info"`
 }

@@ -650,6 +650,13 @@ export interface FileLocksPayload {
 export interface FileTreePayload {
   root: string;
   nodes: FileNode[];
+  /**
+   * The listing hit a cap and is INCOMPLETE — the entry cap (5000) or the depth
+   * cap, or the in-container scan was killed by its own timeout. Optional, so
+   * this is a minor change under §6; present because the alternative is a file
+   * explorer that quietly stops showing files and gives a client no way to know.
+   */
+  truncated?: boolean;
 }
 
 export interface FileContentPayload {
