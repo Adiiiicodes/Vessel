@@ -25,7 +25,11 @@ import {
 import { Download, Trash2 } from 'lucide-react';
 import type { Socket } from '@/lib/socket';
 
-import { ClientEvents, ServerEvents } from '@vessel/contract';
+import {
+  ClientEvents,
+  ServerEvents,
+  type CommandResultPayload,
+} from '@vessel/contract';
 import { ExecutionResultType, type ExecutionResult } from '@/types/terminal';
 
 import { AIErrorDetective, type TerminalError } from '@/components/ai/AIErrorDetective';
@@ -86,6 +90,10 @@ const Terminal = ({
   const [isRunning, setIsRunning] = useState(false);
   const [terminalError, setTerminalError] = useState<TerminalError | null>(null);
   const [stdinInput, setStdinInput] = useState('');
+  // The exit status of the last finished command, shown in the panel header.
+  // Null before anything has run; 0 is not the same thing and must not render
+  // as one — that conflation is the defect this component had.
+  const [lastExitCode, setLastExitCode] = useState<number | null>(null);
 
   // Accumulate streaming output so Error Detective has context.
   // Backend streams stdout/stderr via TERMINAL_OUTPUT, then sends COMMAND_RESULT
@@ -111,12 +119,19 @@ const Terminal = ({
       }
     };
 
-    // Backend sends `code` (not `exitCode`) — stdout/stderr are empty (already streamed)
-    const handleCommandResult = (data: { cwd?: string; code?: number; stdout?: string; stderr?: string }) => {
+    // `command:result` carries `exitCode`. This read `data.code` — the name the
+    // old node backend used — off a frame that has no such field, so
+    // `undefined ?? 0` made EVERY command report success: the Error Detective
+    // never fired and a failed build was indistinguishable from a clean one.
+    // The parameter is the contract's own type now, which is what stops the
+    // two drifting apart again silently. stdout/stderr arrive empty here
+    // because they were already streamed; the buffer below holds them.
+    const handleCommandResult = (data: CommandResultPayload) => {
       if (data.cwd) setCwd(data.cwd);
       setIsRunning(false);
 
-      const exitCode = data.code ?? 0;
+      const exitCode = data.exitCode;
+      setLastExitCode(exitCode);
 
       if (exitCode !== 0) {
         // Use buffered output since backend streams content and then sends empty strings
@@ -200,6 +215,7 @@ const Terminal = ({
     ]);
 
     lastCommandRef.current = command.trim();
+    setLastExitCode(null); // the previous command's status is no longer current
     setTerminalError(null); // clear previous error when new command runs
     // `command:run` is the non-interactive path: one command, one result with
     // an exit code. It carries a client-chosen id so the reply can be matched
@@ -277,6 +293,14 @@ const Terminal = ({
             <span className="ml-1.5 flex items-center gap-1 text-[10px] font-normal normal-case tracking-normal text-[#00e5ff]/80">
               <span className="size-1.5 animate-pulse rounded-full bg-[#00e5ff]"/>
               Running
+            </span>
+          )}
+          {!isRunning && lastExitCode !== null && lastExitCode !== 0 && (
+            <span
+              data-testid="terminal-exit-code"
+              className="ml-1.5 text-[10px] font-normal normal-case tracking-normal text-red-400"
+            >
+              exit {lastExitCode}
             </span>
           )}
         </span>

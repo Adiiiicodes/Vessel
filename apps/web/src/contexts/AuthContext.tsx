@@ -35,30 +35,14 @@ interface AuthContextType extends AuthState {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-/**
- * Syncs the JWT to a cookie so Next.js middleware can read it server-side.
- *
- * NOTE on AUDIT-014: this cookie is set from JS, so it cannot be HttpOnly
- * here. The proper long-term fix is to issue the cookie from a Next.js Route
- * Handler (`/api/auth/login` server-side proxy) so we can set
- * `HttpOnly; Secure; SameSite=Strict` and drop localStorage entirely.
- * In the meantime we add `Secure` (sent only over HTTPS) and keep
- * `SameSite=Strict` to block cross-origin sends.
- */
-function setCookieToken(token: string): void {
-  // max-age=604800 matches the backend JWT_EXPIRES_IN of 7 days (7 × 86 400 s)
-  // Secure flag is only applied when served over HTTPS so dev (http://localhost)
-  // still works.
-  const isHttps = typeof window !== 'undefined' && window.location.protocol === 'https:';
-  const secure = isHttps ? '; Secure' : '';
-  document.cookie = `vessel-token=${token}; path=/; max-age=604800; SameSite=Strict${secure}`;
-}
-
-function clearCookieToken(): void {
-  const isHttps = typeof window !== 'undefined' && window.location.protocol === 'https:';
-  const secure = isHttps ? '; Secure' : '';
-  document.cookie = `vessel-token=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Strict${secure}`;
-}
+// The cookie the Next middleware gates on is written by `setToken` and cleared
+// by `removeToken` (see @/lib/api-client), not by a second pair of helpers
+// here. Keeping them apart is how the api-client's 401 path came to clear
+// localStorage and leave the cookie standing: /login then bounced to
+// /dashboard, whose first request 401'd back to /login — the T079 redirect
+// loop. The AUDIT-014 note travels with them: the cookie is written from JS so
+// it cannot be HttpOnly, and the real fix is still a Next Route Handler that
+// sets it server-side.
 
 /** Normalise the backend user shape — backend returns `userId`, we expose `id`. */
 function normalizeUser(raw: User): User {
@@ -97,7 +81,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => {
         removeToken();
-        clearCookieToken();
         setState({ user: null, token: null, isLoading: false, isAuthenticated: false });
       });
   }, []);
@@ -108,7 +91,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     setToken(data.token);
     setStoredUser(normalized);
-    setCookieToken(data.token);
 
     setState({ user: normalized, token: data.token, isLoading: false, isAuthenticated: true });
   }, []);
@@ -120,7 +102,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       setToken(data.token);
       setStoredUser(normalized);
-      setCookieToken(data.token);
 
       setState({ user: normalized, token: data.token, isLoading: false, isAuthenticated: true });
     },
@@ -129,7 +110,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback((): void => {
     removeToken();
-    clearCookieToken();
     setState({ user: null, token: null, isLoading: false, isAuthenticated: false });
 
     if (typeof window !== 'undefined') {

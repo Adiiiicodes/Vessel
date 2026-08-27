@@ -539,7 +539,11 @@ export default function Project() {
         toast.error(`Socket error: ${err.message || 'failed to connect'}`);
       });
 
-      // Generic socket errors
+      // Generic socket errors. THE ONLY registration of this event: a second
+      // one at the end of this function raised a second identical toast for
+      // every error frame and cleared the join timeout again. This is the copy
+      // that survived because it also stops the join spinner, which is what an
+      // error arriving mid-join has to do.
       sock.on(ServerEvents.Error, (data) => {
         clearTimeout(joinTimeout);
         setIsLoading(false);
@@ -700,11 +704,6 @@ export default function Project() {
               },
             ]);
           }
-      });
-
-      // Generic error
-      sock.on(ServerEvents.Error, (data) => {
-        toast.error(data.message);
       });
     };
 

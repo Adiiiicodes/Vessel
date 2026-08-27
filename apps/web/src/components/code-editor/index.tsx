@@ -109,9 +109,17 @@ const CodeEditor = memo(function CodeEditor({
     editorInstanceRef.current?.updateOptions({ theme });
   }, [theme]);
 
-  // Listen for remote file updates
+  // Listen for remote file updates.
+  //
+  // BOTH halves have to exist before this is worth attaching, and the editor is
+  // the half that arrives LAST: Monaco calls `onMount` after the first render,
+  // so `editorInstanceRef.current` is still null while this effect first runs.
+  // Depending on `[socket]` alone therefore meant it ran once, bailed, and —
+  // a ref not being reactive — never ran again: no remote edit, ever. The fix
+  // is to depend on the editor rather than to look at it, and `editorState` is
+  // that same instance held in state, assigned in `onMount` beside the refs.
   useEffect(() => {
-    if (!socket || !editorInstanceRef.current) return;
+    if (!socket || !editorState) return;
 
     // `file:content` carries the revision of the file we just opened and
     // `file:changed` the revision AFTER someone else's edits. Both land in
@@ -125,9 +133,9 @@ const CodeEditor = memo(function CodeEditor({
       if (data.path !== currentFileRef.current) return;
       revisionRef.current = data.revision;
 
-      const editor = editorInstanceRef.current;
+      const editor = editorState;
       const monacoInstance = monacoInstanceRef.current;
-      if (!editor || !monacoInstance) return;
+      if (!monacoInstance) return;
 
       // The contract sends EDITS, not the whole file. codex broadcast the
       // entire content on every keystroke plus an untyped `diff` nothing read,
@@ -154,7 +162,7 @@ const CodeEditor = memo(function CodeEditor({
       socket.off(ServerEvents.FileContent, handleFileContent);
       socket.off(ServerEvents.FileChanged, handleFileChanged);
     };
-  }, [socket]);
+  }, [socket, editorState]);
 
   // Draw one remote caret from the last position and selection seen for a user.
   const drawRemoteCursor = useCallback((userId: string, position: Position) => {
@@ -183,9 +191,13 @@ const CodeEditor = memo(function CodeEditor({
     );
   }, []);
 
-  // Listen for remote cursor positions
+  // Listen for remote cursor positions. The same defect and the same fix as
+  // above: the guard reads the editor out of state, so the effect re-runs at
+  // the moment it mounts instead of bailing forever. Both refs are assigned in
+  // `onMount` immediately before `setEditorState`, so a non-null `editorState`
+  // is also a guarantee that they are set.
   useEffect(() => {
-    if (!socket || !editorInstanceRef.current || !monacoInstanceRef.current) return;
+    if (!socket || !editorState) return;
 
     const handleUserCursor = (data: CursorUpdateBroadcastPayload) => {
       // Only show cursors for the currently open file
@@ -223,7 +235,7 @@ const CodeEditor = memo(function CodeEditor({
       socket.off(ServerEvents.SelectionUpdate, handleUserSelection);
       socket.off(ServerEvents.PresenceLeft, handleUserLeft);
     };
-  }, [socket, drawRemoteCursor]);
+  }, [socket, editorState, drawRemoteCursor]);
 
   // Cleanup on unmount
   useEffect(() => {
