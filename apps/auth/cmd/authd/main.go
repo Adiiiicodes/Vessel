@@ -27,6 +27,7 @@ import (
 	"vessel/apps/auth/internal/health"
 	"vessel/apps/auth/internal/httpapi"
 	"vessel/apps/auth/internal/mailer"
+	"vessel/apps/auth/internal/oauth"
 	"vessel/apps/auth/internal/store/pg"
 	"vessel/apps/auth/internal/store/rds"
 	"vessel/apps/auth/internal/token"
@@ -90,6 +91,11 @@ required variable is missing — reporting all of them at once.
     RESEND_FROM_EMAIL   default noreply@vessel.local
     APP_FRONTEND_URL    default http://localhost:5173, the reset link's base
     LOG_LEVEL           default info
+
+  Optional, third-party sign-in (unset = that route answers 503):
+    GOOGLE_CLIENT_ID       the ID token's audience; Google needs nothing else
+    GITHUB_CLIENT_ID       GitHub needs BOTH halves — an id alone stays off
+    GITHUB_CLIENT_SECRET
 `)
 }
 
@@ -171,6 +177,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 			Log:         log,
 			FrontendURL: cfg.FrontendURL,
 			Production:  cfg.IsProduction(),
+			OAuth:       oauth.ConfigFrom(cfg),
 		},
 		httpapi.NewLimiter(rdb, log),
 		log,

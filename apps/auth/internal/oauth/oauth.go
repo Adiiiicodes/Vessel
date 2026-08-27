@@ -25,8 +25,8 @@ package oauth
 
 import (
 	"errors"
-	"os"
-	"strings"
+
+	"vessel/apps/auth/internal/config"
 )
 
 // The failure modes a caller has to distinguish. Everything else is an
@@ -73,30 +73,36 @@ var (
 
 // Config is the credential surface these providers need.
 //
-// > [!note] THESE ARE READ WITH os.Getenv, NOT THROUGH internal/config.
-// > That is a temporary, deliberate exception, not a pattern: `internal/config`
-// > is being edited concurrently for the mailer work in this same wave, and two
-// > agents adding fields to one struct is a merge conflict for no benefit.
-// > THEY BELONG IN `internal/config.Config` — as
-// > `GoogleClientID string \`env:"GOOGLE_CLIENT_ID"\“ and the two GitHub
-// > equivalents, all genuinely optional — and should move there in the next
-// > change that touches that file. Nothing else in this package depends on
-// > where the strings came from.
+// It reads no environment of its own. The values come from
+// `internal/config.Config`, which owns this service's entire environment
+// surface; ConfigFrom projects that onto the three strings this package cares
+// about. Nothing here depends on where the strings came from, which is what
+// lets the whole package be tested with literals.
 type Config struct {
 	GoogleClientID     string
 	GitHubClientID     string
 	GitHubClientSecret string
 }
 
-// ConfigFromEnv reads the three variables. Absent and empty are the same thing:
-// an operator who writes `GOOGLE_CLIENT_ID=` in an env file means "off", and a
-// provider configured with the empty string would fail every request with a
-// confusing 401 instead of an honest 503.
-func ConfigFromEnv() Config {
+// ConfigFrom builds the provider credentials from the service configuration.
+//
+// Absent and empty are the same thing: an operator who writes
+// `GOOGLE_CLIENT_ID=` in an env file means "off", and a provider configured
+// with the empty string would fail every request with a confusing 401 instead
+// of an honest 503. config.Load already trims whitespace and leaves an unset
+// optional field as "", so `GOOGLE_CLIENT_ID=`, `GOOGLE_CLIENT_ID="  "` and an
+// absent variable all arrive here identically.
+//
+// A nil config is the zero Config — nothing configured — rather than a panic,
+// because the only caller that could pass nil is a test.
+func ConfigFrom(c *config.Config) Config {
+	if c == nil {
+		return Config{}
+	}
 	return Config{
-		GoogleClientID:     strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")),
-		GitHubClientID:     strings.TrimSpace(os.Getenv("GITHUB_CLIENT_ID")),
-		GitHubClientSecret: strings.TrimSpace(os.Getenv("GITHUB_CLIENT_SECRET")),
+		GoogleClientID:     c.GoogleClientID,
+		GitHubClientID:     c.GitHubClientID,
+		GitHubClientSecret: c.GitHubClientSecret,
 	}
 }
 

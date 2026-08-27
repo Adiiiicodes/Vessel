@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"vessel/apps/auth/internal/config"
 )
 
 // ghAccount is what the fake GitHub reports for the token it issues.
@@ -292,22 +294,28 @@ func TestGitHubExchangeRefusesWhenNotConfigured(t *testing.T) {
 // ── Config ───────────────────────────────────────────────────────────────────
 
 func TestOAuthConfigTreatsEmptyAsUnconfigured(t *testing.T) {
-	t.Setenv("GOOGLE_CLIENT_ID", "  ")
-	t.Setenv("GITHUB_CLIENT_ID", "some-id")
-	t.Setenv("GITHUB_CLIENT_SECRET", "")
-
-	cfg := ConfigFromEnv()
+	// The whitespace case is config.Load's job now (it trims before it decides
+	// a variable is absent) and is asserted there; what this file owns is the
+	// rule that an EMPTY string is "off" rather than a credential.
+	cfg := ConfigFrom(&config.Config{GitHubClientID: "some-id"})
 	if cfg.GoogleConfigured() {
-		t.Error("whitespace is not a client id")
+		t.Error("the empty string is not a client id")
 	}
 	if cfg.GitHubConfigured() {
 		t.Error("GitHub needs BOTH halves — an id with no secret fails at the first exchange")
 	}
 
-	t.Setenv("GOOGLE_CLIENT_ID", "real-id")
-	t.Setenv("GITHUB_CLIENT_SECRET", "real-secret")
-	cfg = ConfigFromEnv()
+	cfg = ConfigFrom(&config.Config{
+		GoogleClientID:     "real-id",
+		GitHubClientID:     "some-id",
+		GitHubClientSecret: "real-secret",
+	})
 	if !cfg.GoogleConfigured() || !cfg.GitHubConfigured() {
 		t.Errorf("both providers should be configured: %+v", cfg)
+	}
+
+	// A nil config is the zero value, not a panic.
+	if ConfigFrom(nil).GoogleConfigured() || ConfigFrom(nil).GitHubConfigured() {
+		t.Error("a nil config must configure nothing")
 	}
 }

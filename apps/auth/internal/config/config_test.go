@@ -106,6 +106,39 @@ func TestOverridesBeatDefaults(t *testing.T) {
 	}
 }
 
+// The three OAuth credentials are optional, and "present but blank" is the
+// spelling an operator uses to turn a provider off — `.env` in this repository
+// literally contains `GOOGLE_CLIENT_ID=`. Blank and whitespace must therefore
+// reach internal/oauth as "", or the service would announce a provider it
+// cannot serve and answer 401 where it owes a 503.
+func TestOAuthCredentialsAreOptionalAndTrimmed(t *testing.T) {
+	cfg, err := Load(env(complete()))
+	if err != nil {
+		t.Fatalf("absent OAuth credentials must not stop the boot: %v", err)
+	}
+	if cfg.GoogleClientID != "" || cfg.GitHubClientID != "" || cfg.GitHubClientSecret != "" {
+		t.Errorf("expected empty credentials, got %+v", cfg)
+	}
+
+	m := complete()
+	m["GOOGLE_CLIENT_ID"] = "  "
+	m["GITHUB_CLIENT_ID"] = "  gh-id  "
+	m["GITHUB_CLIENT_SECRET"] = ""
+	cfg, err = Load(env(m))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.GoogleClientID != "" {
+		t.Errorf("GoogleClientID = %q, want \"\" — whitespace is not a client id", cfg.GoogleClientID)
+	}
+	if cfg.GitHubClientID != "gh-id" {
+		t.Errorf("GitHubClientID = %q, want %q", cfg.GitHubClientID, "gh-id")
+	}
+	if cfg.GitHubClientSecret != "" {
+		t.Errorf("GitHubClientSecret = %q, want empty", cfg.GitHubClientSecret)
+	}
+}
+
 func TestUnparseableValueIsRejectedNotIgnored(t *testing.T) {
 	m := complete()
 	m["AUTH_PORT"] = "not-a-number"

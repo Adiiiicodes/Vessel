@@ -16,6 +16,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"vessel/apps/auth/internal/mailer"
+	"vessel/apps/auth/internal/oauth"
 	"vessel/apps/auth/internal/store/pg"
 	"vessel/apps/auth/internal/store/rds"
 	"vessel/apps/auth/internal/token"
@@ -78,6 +79,10 @@ type Handler struct {
 	// false everywhere else because `Set-Cookie; Secure` is dropped over plain
 	// http on localhost, which would make development look like a broken login.
 	Production bool
+	// OAuth carries the Google and GitHub credentials, read once at boot from
+	// internal/config. The ZERO VALUE is a supported deployment, not a
+	// misconfiguration: both routes exist and answer 503 (see oauth.go).
+	OAuth oauth.Config
 }
 
 // ── Wire shapes ──────────────────────────────────────────────────────────────

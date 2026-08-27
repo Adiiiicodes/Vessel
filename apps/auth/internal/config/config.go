@@ -65,6 +65,26 @@ type Config struct {
 	// half the users to a page that does not exist.
 	FrontendURL string `env:"APP_FRONTEND_URL" default:"http://localhost:5173"`
 
+	// --- Third-party sign-in ---
+	// All three are genuinely optional. A deployment without them boots, logs
+	// `oauth providers google=false github=false`, serves everything else, and
+	// answers the two OAuth routes with 503 — see internal/oauth.
+	//
+	// They live here rather than in os.Getenv calls inside internal/oauth so
+	// that this struct is the service's WHOLE environment surface: an operator
+	// asking "what does authd read" has one place to look, `--help` can list
+	// them, and Load trims and reports them like everything else. T057 left
+	// them in oauth.ConfigFromEnv because this file was being edited
+	// concurrently; this is that debt paid.
+	//
+	// Google needs only the client id — verifying an ID token uses Google's
+	// PUBLIC keys and the client id is the audience they are checked against.
+	// GitHub needs both halves, because its code exchange is authenticated
+	// with the secret.
+	GoogleClientID     string `env:"GOOGLE_CLIENT_ID"`
+	GitHubClientID     string `env:"GITHUB_CLIENT_ID"`
+	GitHubClientSecret string `env:"GITHUB_CLIENT_SECRET"`
+
 	// --- Logging ---
 	LogLevel string `env:"LOG_LEVEL" default:"info"`
 }

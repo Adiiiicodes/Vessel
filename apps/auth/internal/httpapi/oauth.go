@@ -79,11 +79,15 @@ type oauthHandler struct {
 
 // mountOAuth registers the OAuth routes on an existing router.
 //
-// Called once, from NewRouter, so the credential read and the log line below
-// happen exactly once per process — at boot, where an operator looks when the
-// sign-in button does nothing.
+// Called once, from NewRouter, so the providers are constructed and the log
+// line below written exactly once per process — at boot, where an operator
+// looks when the sign-in button does nothing.
+//
+// The credentials come off the Handler (`internal/config` filled them at
+// boot), not out of the environment: a router built by a test is configured by
+// the struct it is handed, and the environment is read in exactly one place.
 func mountOAuth(r chi.Router, h *Handler, lim *Limiter, log *slog.Logger) {
-	cfg := oauth.ConfigFromEnv()
+	cfg := h.OAuth
 	oh := &oauthHandler{Handler: h}
 	if cfg.GoogleConfigured() {
 		oh.google = oauth.NewGoogle(cfg.GoogleClientID)

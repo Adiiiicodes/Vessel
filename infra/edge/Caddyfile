@@ -19,15 +19,44 @@
 
 # ── The API ──────────────────────────────────────────────────────────────────
 api.vessel.localhost {
-	# /auth/* and /ws will move to the Go services in M2/M3 (vessel-auth :4000,
-	# vessel-hub :4100). Until those exist the API owns both surfaces, so there
-	# is nothing to split yet — the routes are documented in .agent/context.md §2
-	# and belong here when the services land, not before.
-	reverse_proxy api:3000 {
-		# The API builds absolute preview and callback URLs from the incoming
-		# Host, so the original host must survive the hop.
-		header_up Host {host}
-		header_up X-Forwarded-Proto {scheme}
+	# ── /auth/* → the Go auth service (M2) ───────────────────────────────────
+	#
+	# THE ORDER AND THE `handle` ARE BOTH LOAD-BEARING. Caddy runs `handle`
+	# blocks in file order and executes only the FIRST one that matches, so
+	# these two are mutually exclusive: /auth/register reaches authd and
+	# nothing else, /projects reaches the API and nothing else. Written as two
+	# bare `reverse_proxy` directives instead, Caddy would sort them by
+	# specificity and both would be in the chain.
+	#
+	# From here on the API's role in authentication is VERIFICATION only: it
+	# checks the tokens minted here with the same RS256 public key and the same
+	# `revoked:*` keys in the same Redis (docs/specs/auth.md §2). Its own
+	# /auth/* implementation is deleted in T059 — this route is what makes that
+	# safe, because the surface it served is served here first. /ws moves to
+	# vessel-hub :4100 in M3; it is still the API's, below.
+	handle /auth/* {
+		reverse_proxy auth:4000 {
+			# The refresh cookie is set for the host the BROWSER asked for, so
+			# a rewritten Host here would issue it for `auth` and the browser
+			# would never send it back.
+			header_up Host {host}
+			header_up X-Forwarded-Proto {scheme}
+			# X-Forwarded-For is deliberately NOT set here. Caddy APPENDS the
+			# peer it saw to whatever arrived, and authd's limiter reads the
+			# LAST entry (internal/httpapi/ratelimit.go) precisely so a client
+			# cannot prepend a fake one. Setting it explicitly would replace
+			# the chain and throw away the only entry that is trustworthy.
+		}
+	}
+
+	# ── everything else → the TypeScript API ─────────────────────────────────
+	handle {
+		reverse_proxy api:3000 {
+			# The API builds absolute preview and callback URLs from the incoming
+			# Host, so the original host must survive the hop.
+			header_up Host {host}
+			header_up X-Forwarded-Proto {scheme}
+		}
 	}
 
 	log {

@@ -135,7 +135,11 @@ func oauthHarness(t *testing.T, google *oauth.Google, github *oauth.GitHub) *har
 }
 
 // unconfiguredRouter is the WHOLE router — built by NewRouter, exactly as the
-// service builds it — with no provider credentials in the environment.
+// service builds it — with no provider credentials.
+//
+// The Handler's zero OAuth config IS the unconfigured deployment: since the
+// credentials moved into internal/config the router is configured by the
+// struct it is handed, so this needs no process environment to arrange.
 //
 // It needs no Postgres and no Redis, deliberately: the 503 path is the one
 // every deployment without credentials serves, and it must be provable on a
@@ -143,9 +147,6 @@ func oauthHarness(t *testing.T, google *oauth.Google, github *oauth.GitHub) *har
 // exercises its documented fail-open behaviour on the way through.
 func unconfiguredRouter(t *testing.T) http.Handler {
 	t.Helper()
-	t.Setenv("GOOGLE_CLIENT_ID", "")
-	t.Setenv("GITHUB_CLIENT_ID", "")
-	t.Setenv("GITHUB_CLIENT_SECRET", "")
 
 	dead := redis.NewClient(&redis.Options{
 		Addr: "127.0.0.1:1", DialTimeout: 100 * time.Millisecond, MaxRetries: -1,
