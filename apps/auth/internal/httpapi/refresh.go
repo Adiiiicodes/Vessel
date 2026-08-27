@@ -91,13 +91,20 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) error {
 		return Unauthorized(msgSessionExpired)
 	}
 
-	pair, err := h.mintRotated(session.UserID, session.ID, presented, now)
+	// STRICTLY NEWER than the token being replaced, which is not the same as
+	// "different from it" — see mintAfter.
+	mintAt := mintAfter(claims.IssuedAt, now)
+
+	pair, err := h.mintRotated(session.UserID, session.ID, presented, mintAt)
 	if err != nil {
 		return err
 	}
 
+	// The row's expiry is derived from the same instant the token was signed
+	// with, so `expires_at` and the token's own `exp` cannot drift apart by the
+	// second (or two) that mintAt may have moved forward.
 	won, err := h.Users.RotateSession(ctx, session.ID, pg.HashToken(presented),
-		pair.RefreshToken, now.Add(h.Signer.RefreshTTL()))
+		pair.RefreshToken, mintAt.Add(h.Signer.RefreshTTL()))
 	if err != nil {
 		return Internal(fmt.Errorf("rotate session: %w", err))
 	}
@@ -231,4 +238,44 @@ func (h *Handler) mintRotated(userID, sessionID, presented string, now time.Time
 		h.Log.Warn("rotation_minted_the_same_token", "session_id", sessionID, "attempt", attempt)
 	}
 	return rds.TokenPair{}, Internal(errors.New("could not mint a refresh token distinct from the one presented"))
+}
+
+// mintAfter is the instant a rotation signs at: strictly later than the token
+// it replaces.
+//
+// > [!warning] mintRotated's ONE-SECOND BUMP IS NOT ENOUGH ON ITS OWN.
+// > It compares the new token only against the one PRESENTED. Every other claim
+// > of a session's refresh tokens is fixed — `sub`, `jti`, `type`, `iss` — so
+// > two tokens of one session are equal exactly when their `iat` is equal, and
+// > a rotation is therefore free to reproduce a token from TWO steps back:
+// >
+// >     R1 signed in second T
+// >     R1 -> R2   mint at T is identical to R1, so mintRotated bumps: iat T+1
+// >     R2 -> R3   mint at T (the wall clock is still in second T). Differs
+// >                from the presented R2, so it is accepted — and it IS R1,
+// >                byte for byte.
+// >
+// > R1 was consumed. Reinstating it as the session's current token hands back a
+// > credential the session had already retired: the CAS accepts it, no replay is
+// > detected, the session is not revoked, and the one-time-use property this
+// > endpoint exists for is silently undone for a token that may well have leaked
+// > (a consumed token is the one most likely to be sitting in a log or a proxy
+// > cache). It needs two rotations inside one second — which is exactly the
+// > concurrent-tab case the grace window is built for.
+// >
+// > FOUND BY RUNNING THE M2 LIFECYCLE (T061), not by reading this file: a
+// > refresh, two concurrent refreshes, and a replay 20 seconds later that should
+// > have been 401 and was 200.
+//
+// Pushing `iat` strictly forward makes the chain monotonic, so a rotated token
+// cannot equal ANY ancestor rather than merely its parent. The cost is up to a
+// second of clock skew on a claim nothing compares against the present: the
+// epoch check compares `iat` against a revocation timestamp, where a token one
+// second NEWER is the safe direction, and `exp` moves with it.
+func mintAfter(presentedIssuedAt int64, now time.Time) time.Time {
+	earliest := time.Unix(presentedIssuedAt, 0).Add(time.Second)
+	if earliest.After(now) {
+		return earliest
+	}
+	return now
 }

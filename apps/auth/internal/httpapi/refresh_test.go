@@ -295,3 +295,74 @@ func uuidLike(t *testing.T) string {
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
+
+// THE DEFECT THE M2 EXIT REVIEW FOUND (T061).
+//
+// A refresh, two concurrent refreshes, and then the FIRST token replayed 20
+// seconds later — long after the 15-second grace — answered 200. It should have
+// been 401 with the session revoked, and the probe that isolated it showed why:
+// the third mint reproduced the first token exactly.
+//
+// This sets up that state directly rather than racing the clock for it. The
+// session's current token was signed one second ahead (which is what
+// mintRotated does to escape a same-second collision), and its consumed
+// predecessor was signed at the wall clock's current second — so a rotation
+// that signs at `now` re-mints the predecessor, byte for byte.
+//
+// Note the asymmetry: with mintAfter this passes ALWAYS, because iat is forced
+// strictly forward. Without it, it fails whenever the request lands in the same
+// second the ancestor was signed in — which is the common case here and was the
+// case in the live run, but is a race, so a green run of this test on unfixed
+// code would not be evidence of anything.
+func TestRotationNeverReproducesATokenFromTwoStepsBack(t *testing.T) {
+	h := newHarness(t)
+	_, first, sessionID := h.newSession(t)
+	claims, err := h.signer.Verify(first, token.TypeRefresh)
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	userID := claims.Subject
+
+	base := time.Now().Truncate(time.Second)
+	ancestor, err := h.signer.SignRefresh(userID, sessionID, base)
+	if err != nil {
+		t.Fatalf("sign ancestor: %v", err)
+	}
+	current, err := h.signer.SignRefresh(userID, sessionID, base.Add(time.Second))
+	if err != nil {
+		t.Fatalf("sign current: %v", err)
+	}
+	if ancestor == current {
+		t.Fatal("the fixture is wrong: the two tokens must differ")
+	}
+	if _, err := testPool.Exec(context.Background(),
+		`UPDATE sessions SET refresh_token_hash = $1 WHERE id = $2`,
+		pg.HashToken(current), sessionID); err != nil {
+		t.Fatalf("plant the session state: %v", err)
+	}
+
+	w := h.post(t, PathRefresh, nil, withCookie(refreshCookieName, current))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", w.Code, w.Body)
+	}
+	got := decode[refreshResponse](t, w).Tokens.RefreshToken
+
+	if got == ancestor {
+		t.Fatal("the rotation re-minted the CONSUMED token from two steps back — " +
+			"a retired credential is the session's current one again, and its " +
+			"replay will not be detected. See mintAfter.")
+	}
+	if got == current {
+		t.Fatal("the rotation returned the token it was given — nothing rotated")
+	}
+
+	// And the chain moved forward, which is the property rather than the symptom.
+	rotated, err := h.signer.Verify(got, token.TypeRefresh)
+	if err != nil {
+		t.Fatalf("verify rotated: %v", err)
+	}
+	if rotated.IssuedAt <= base.Add(time.Second).Unix() {
+		t.Errorf("rotated iat = %d, want strictly after the presented token's %d",
+			rotated.IssuedAt, base.Add(time.Second).Unix())
+	}
+}

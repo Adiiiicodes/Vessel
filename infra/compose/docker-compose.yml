@@ -127,6 +127,18 @@ services:
       # even though the hop from Caddy to the proxy is plain http.
       PREVIEW_PUBLIC_SCHEME: "https"
       CORE_SERVICES_URL: http://host.docker.internal:3000
+      # The BROWSER's origin, and it is https because that is what the edge
+      # serves app.vessel.localhost as. The repository .env says
+      # `http://app.vessel.localhost`, which no browser ever sends: every XHR
+      # from the containerised frontend arrives with an https Origin, misses the
+      # allow-list, and is blocked — visible only in the browser console, as a
+      # network error that looks like the API being down. Set here rather than in
+      # .env because `environment:` outranks `env_file` and this value is a
+      # property of THIS deployment's edge, not of a developer's machine.
+      #
+      # localhost:3001 and :3000 stay for `next dev` run outside the stack, which
+      # talks to the same API on a plain-http origin.
+      CORS_ORIGINS: https://app.vessel.localhost,http://localhost:3001,http://localhost:3000
     ports: ["3000:3000", "3100:3100"]
     restart: unless-stopped
     volumes:

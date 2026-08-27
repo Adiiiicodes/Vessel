@@ -9,6 +9,55 @@ import (
 	"time"
 )
 
+// ── mintAfter ────────────────────────────────────────────────────────────────
+
+// The rule the M2 lifecycle run exposed: a rotation signs strictly LATER than
+// the token it replaces. Anything weaker lets a rotation reproduce a token from
+// two steps back, putting a consumed credential back in play. See mintAfter.
+func TestMintAfterIsStrictlyLaterThanTheTokenItReplaces(t *testing.T) {
+	base := time.Date(2026, 8, 27, 19, 25, 8, 0, time.UTC)
+
+	cases := []struct {
+		name              string
+		presentedIssuedAt time.Time
+		now               time.Time
+		want              time.Time
+	}{
+		{
+			// The ordinary case: seconds have passed, the wall clock is already
+			// past the parent, and nothing is adjusted.
+			"the clock has moved on",
+			base, base.Add(30 * time.Second), base.Add(30 * time.Second),
+		},
+		{
+			// The same-second rotation mintRotated was written for.
+			"same second", base, base, base.Add(time.Second),
+		},
+		{
+			// THE ONE THAT WAS BROKEN: the parent was itself bumped into the
+			// future by a previous collision, and the wall clock is behind it.
+			// Signing at `now` here reproduces the grandparent exactly.
+			"the parent was bumped into the future",
+			base.Add(time.Second), base, base.Add(2 * time.Second),
+		},
+		{
+			"far in the future (a clock that went backwards)",
+			base.Add(time.Minute), base, base.Add(time.Minute + time.Second),
+		},
+	}
+
+	for _, c := range cases {
+		got := mintAfter(c.presentedIssuedAt.Unix(), c.now)
+		if !got.Equal(c.want) {
+			t.Errorf("%s: mintAfter = %v, want %v", c.name, got, c.want)
+		}
+		if !got.After(c.presentedIssuedAt) {
+			t.Errorf("%s: mintAfter = %v is not strictly after the presented token's iat %v",
+				c.name, got, c.presentedIssuedAt)
+		}
+	}
+}
+
 // ── ClientIP ─────────────────────────────────────────────────────────────────
 
 func TestClientIPTakesTheLastForwardedEntry(t *testing.T) {

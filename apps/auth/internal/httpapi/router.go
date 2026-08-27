@@ -75,6 +75,8 @@ const (
 
 	PathLogout    = "/auth/logout"
 	PathLogoutAll = "/auth/logout-all"
+	// PathMe is declared in me.go, beside the handler and the reasoning for its
+	// name — as PathGoogle and PathGitHub are in oauth.go.
 
 	PathVerifyEmail    = "/auth/verify-email"
 	PathResendOTP      = "/auth/resend-otp"
@@ -109,6 +111,11 @@ func NewRouter(h *Handler, lim *Limiter, log *slog.Logger) http.Handler {
 	// already presented a valid access token to get this far.
 	r.With(h.RequireBearer).Post(PathLogout, handle(log, h.Logout))
 	r.With(h.RequireBearer).Post(PathLogoutAll, handle(log, h.LogoutAll))
+
+	// The third authenticated route, and the one a client calls on every page
+	// load: "who is this token for". Same guard, same reason it carries no
+	// per-path limit. See me.go for why it lives here and not on /users/me.
+	r.With(h.RequireBearer).Get(PathMe, handle(log, h.Me))
 
 	// Email verification and password recovery. All four are unauthenticated by
 	// necessity — the caller is someone who cannot get in.
