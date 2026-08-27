@@ -1,0 +1,144 @@
+# Vessel CI.
+#
+# Four jobs, deliberately separate so a failure names its own cause rather than
+# "the build broke": static analysis, the database contract, the runtime
+# environment reference, and the images.
+
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "20.11.0"
+
+jobs:
+  # ── static analysis ────────────────────────────────────────────────────────
+  ts-check:
+    name: typecheck · lint · test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          # Caches the pnpm store keyed on pnpm-lock.yaml.
+          cache: pnpm
+
+      # --frozen-lockfile is the point: it fails if the lockfile does not match
+      # package.json rather than quietly resolving something new. T008 lost a day
+      # to a regenerated lockfile floating a transitive dependency.
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm --filter @vessel/api typecheck
+
+      # --max-warnings 0 is in the package script. It matters: typecheck does NOT
+      # catch an unused import, so a green tsc is not a green codebase — T020
+      # found 45 lint errors behind a passing typecheck and 4,524 passing tests.
+      - run: pnpm --filter @vessel/api lint
+
+      - run: pnpm --filter @vessel/api test -- --run
+
+  # ── the database contract ──────────────────────────────────────────────────
+  db-check:
+    name: migrations apply
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: vessel
+          POSTGRES_PASSWORD: vessel
+          POSTGRES_DB: vessel
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U vessel -d vessel"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL: postgresql://vessel:vessel@localhost:5432/vessel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      # Applies the whole pending chain in one transaction, then ROLLBACKs.
+      # This is also the only gate that executes scripts/ at all: repo-root
+      # scripts are not covered by tsc, which is how `pnpm migrate` stayed broken
+      # from T007 to T022 with every other check green (see memory.md).
+      - name: migrate --dry-run
+        run: pnpm migrate -- --dry-run
+
+      # Dry-run rolls back, so applying for real afterwards proves the SQL works
+      # against an empty database — the state a fresh deploy is actually in.
+      - name: migrate (apply, then assert idempotent)
+        run: |
+          pnpm migrate
+          pnpm migrate | tee /tmp/second.log
+          grep -q "already applied" /tmp/second.log
+
+  # ── the environment reference ──────────────────────────────────────────────
+  env-check:
+    name: .env.example is current
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      # .env.example is generated from the schema. A hand-edited schema with a
+      # stale example is the failure this prevents: the first file a new
+      # developer reads, listing variables that no longer exist.
+      - run: node scripts/gen-env-example.mjs --check
+
+  # ── the images ─────────────────────────────────────────────────────────────
+  build:
+    name: images build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Build only. Nothing is pushed: there is no registry yet, and a CI job
+      # that pushes on every branch is how a broken image reaches a deploy.
+      - name: build vessel-api
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/api/Dockerfile
+          push: false
+          load: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # The edge is a stock Caddy image plus a config file, so there is nothing
+      # to build — but a malformed Caddyfile fails at container start, which is
+      # far too late. `caddy validate` catches it here.
+      - name: validate the Caddyfile
+        run: |
+          docker run --rm -v "$PWD/infra/edge/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
+
+      # The compose file is the development contract; a typo in it breaks every
+      # developer's stack and nothing else in CI would notice.
+      - name: validate the compose file
+        run: docker compose -f infra/compose/docker-compose.yml config --quiet
+        env:
+          DOCKER_GID: "999"
