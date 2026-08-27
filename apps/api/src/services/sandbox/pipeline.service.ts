@@ -3327,11 +3327,16 @@ export function attachmentAssetTargetDir(
 
 /**
  * The in-container identity that OWNS a generated/cloned workspace: `astra`,
- * uid 1100 in the sandbox image. Everything that writes /app — the engine, the
- * staged starter template, the hydrated volume (chowned to 1100 by the busybox
- * helper) and now the partial/convert repo clone — uses this one uid, because
- * /app is mode 1777 + sticky and the sandbox has no CAP_CHOWN to reconcile a
- * mismatch after the fact.
+ * uid 1100 in the sandbox image, and the ONLY identity that writes /app — the
+ * agent, the staged starter template, the hydrated volume and the
+ * partial/convert repo clone all run as it.
+ *
+ * It used to be one uid by necessity: /app was root-owned mode 1777 + sticky
+ * with no CAP_CHOWN to reconcile a mismatch. Since T042 it is one uid by
+ * DESIGN — /app is owned by this user at 0755 — which is why an exec here
+ * should name this constant rather than a literal. Four staging execs still
+ * said 'astra', a user the image stopped having at T040, and would have failed
+ * on the first template stage.
  */
 export const WORKSPACE_USER = 'vessel';
 
@@ -3357,37 +3362,7 @@ export function containerUserForUid(uid: number): string {
  * alongside the layout PLAN they execute; re-exported here so the pipeline's
  * seams stay importable from one place.
  */
-export {
-  buildRestructureOwnerProbeScript,
-  buildRestructureScript,
-  classifyRestructureOutcome,
-} from './workspace-layout.js';
-
-/**
- * Pick the identity that can actually perform the restructure, from the owner
- * probe's output. The most common owner wins; `mixed` flags a tree no single
- * identity can move (the caller logs it, and the existing fail-loud verification
- * still catches the leftovers). Falls back to the caller's guess when the probe
- * returned nothing — an empty /app has nothing to move anyway.
- */
-export function chooseRestructureUser(
-  probeOut: string,
-  fallbackUser: string,
-): { user: string; uids: number[]; mixed: boolean } {
-  const uids = [...probeOut.matchAll(/__RESTRUCTURE_UID=(\d+)/g)].map((m) => Number(m[1]));
-  if (uids.length === 0) return { user: fallbackUser, uids: [], mixed: false };
-  const counts = new Map<number, number>();
-  for (const uid of uids) counts.set(uid, (counts.get(uid) ?? 0) + 1);
-  let best = uids[0] as number;
-  let bestCount = 0;
-  for (const [uid, n] of counts) {
-    if (n > bestCount) {
-      best = uid;
-      bestCount = n;
-    }
-  }
-  return { user: containerUserForUid(best), uids: [...counts.keys()], mixed: counts.size > 1 };
-}
+export { buildRestructureScript, classifyRestructureOutcome } from './workspace-layout.js';
 
 export class SandboxPipelineService {
   private readonly volumes: VolumeService;
@@ -10610,7 +10585,7 @@ export class SandboxPipelineService {
     // the body, so `$`, backticks and quotes in the prose are written verbatim.
     const marker = 'VESSEL_AGENT_BRIEF_EOF';
     const body = brief.replace(new RegExp(`^${marker}$`, 'gm'), `${marker}_`);
-    await this.makeExec(containerId, 'astra')(
+    await this.makeExec(containerId, WORKSPACE_USER)(
       `mkdir -p ${JSON.stringify(`${outputDir}/.agent`)} && ` +
         `cat > ${JSON.stringify(`${outputDir}/.vessel/brief.md`)} <<'${marker}'\n${body}\n${marker}\n`,
     ).catch((err: unknown) => {
@@ -10702,7 +10677,7 @@ export class SandboxPipelineService {
       `printf 'MOTION_MARKER=%s\\n' "$(cat "${marker}" 2>/dev/null || echo standard)"; ` +
       `echo STAGE_DONE`;
     try {
-      const res = await this.makeExec(containerId, 'astra')(cmd);
+      const res = await this.makeExec(containerId, WORKSPACE_USER)(cmd);
       const stagedSource = res.includes('STAGED_SOURCE');
       const linkedModules = res.includes('LINKED_NODE_MODULES');
       // The level actually ON DISK. On a greenfield stage this echoes what we
@@ -10841,7 +10816,7 @@ export class SandboxPipelineService {
       `if [ ! -e "${outputDir}/node_modules" ]; then ln -sfn "${src}/node_modules" "${outputDir}/node_modules" && echo LINKED_NODE_MODULES; fi; ` +
       `echo STAGE_DONE`;
     try {
-      const res = await this.makeExec(containerId, 'astra')(cmd);
+      const res = await this.makeExec(containerId, WORKSPACE_USER)(cmd);
       const stagedSource = res.includes('STAGED_SOURCE');
       this.log.info(
         { ...ctx, template: 'mobile-backend', outputDir, stagedSource, linkedModules: res.includes('LINKED_NODE_MODULES') },
@@ -10903,7 +10878,7 @@ export class SandboxPipelineService {
       `mv .env.example.md .env.example; ` +
       `echo "MD_API_CLIENT=$REL"`;
     try {
-      const out = await this.makeExec(containerId, 'astra')(cmd);
+      const out = await this.makeExec(containerId, WORKSPACE_USER)(cmd);
       const rel = /MD_API_CLIENT=(\S+)/.exec(out)?.[1] ?? null;
       this.log.info({ projectId, appDir, apiUrl, apiClientPath: rel }, 'partial_api_client_staged');
       return rel;

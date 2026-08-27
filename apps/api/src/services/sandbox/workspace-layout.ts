@@ -175,19 +175,6 @@ const SPLIT_KEEP = [...APP_LAYOUT_DIRS, '.git', LAYOUT_MARKER_FILE];
 const WHOLE_KEEP = [...APP_LAYOUT_DIRS, LAYOUT_MARKER_FILE];
 
 /**
- * Shell that reports the OWNER of every entry the restructure is about to move.
- * (Sticky /app + CapDrop:ALL ⇒ only an entry's owner may rename it, so the mover's
- * identity is chosen from the entries themselves.)
- */
-export function buildRestructureOwnerProbeScript(): string {
-  return (
-    `find ${APP_ROOT} -maxdepth 1 -mindepth 1 ${keepExpr(SPLIT_KEEP)} ` +
-    `-exec stat -c '__RESTRUCTURE_UID=%u' {} + 2>/dev/null; ` +
-    `echo __RESTRUCTURE_OWNER_PROBE_DONE`
-  );
-}
-
-/**
  * Shell for the WHOLE-repo move: everything at the /app root (including `.git`)
  * into `/app/<subdir>`, so the second engine can write its own sibling dir.
  *

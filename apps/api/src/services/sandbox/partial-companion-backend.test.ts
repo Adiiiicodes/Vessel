@@ -7,9 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   buildAstraPrompt,
-  buildRestructureOwnerProbeScript,
   buildRestructureScript,
-  chooseRestructureUser,
   classifyRestructureOutcome,
   containerUserForUid,
   engineForPartialScope,
@@ -261,25 +259,22 @@ describe('classifyRestructureOutcome', () => {
 });
 
 // ---------------------------------------------------------------------------
-// P3b — the SECOND ownership case. The P3 fix pinned the mover to uid 1100, which
-// is right for a greenfield/hydrated workspace but wrong for an EXTEND run: that
-// workspace comes from `git clone`, which used to run as root, so /app's entries
-// were root-owned and the uid-1100 mover hit "Operation not permitted" on every
-// rename (project acb5c4b4 — a MERN monorepo whose leftovers were .git,
-// compose.yaml, frontend, backend). Nothing in the sandbox can chown (CapDrop:ALL,
-// no CAP_CHOWN), so the mover's identity must MATCH the entries' owner.
+// P3b WAS THE SECOND OWNERSHIP CASE, AND IT NO LONGER EXISTS.
+//
+// P3 pinned the restructure's mover to uid 1100, right for a greenfield or
+// hydrated workspace and wrong for an EXTEND run: that workspace comes from a
+// `git clone` which used to run as root, so /app's entries were root-owned and
+// the uid-1100 mover hit "Operation not permitted" on every rename (project
+// acb5c4b4 — a MERN monorepo whose leftovers were .git, compose.yaml, frontend,
+// backend). With a sticky /app and no CAP_CHOWN, the mover's identity had to
+// MATCH the entries' owner, so an owner PROBE picked it per workspace.
+//
+// T042 gave /app a single owner at 0755. There is no second ownership case to
+// detect, so `buildRestructureOwnerProbeScript` and `chooseRestructureUser` are
+// deleted along with the tests that pinned their behaviour. What still matters
+// — that the restructure verifies its own outcome instead of trusting an exit
+// code — is `classifyRestructureOutcome` above, which is untouched.
 // ---------------------------------------------------------------------------
-
-describe('buildRestructureOwnerProbeScript', () => {
-  it('stats the same entries the restructure will move (both dual subdirs skipped)', () => {
-    const s = buildRestructureOwnerProbeScript();
-    expect(s).toContain('find /app -maxdepth 1 -mindepth 1');
-    expect(s).toContain('! -name website');
-    expect(s).toContain('! -name mobile-app');
-    expect(s).toContain("stat -c '__RESTRUCTURE_UID=%u'");
-    expect(s).toContain('__RESTRUCTURE_OWNER_PROBE_DONE');
-  });
-});
 
 describe('containerUserForUid', () => {
   it('maps the two identities that actually own a workspace', () => {
@@ -290,43 +285,6 @@ describe('containerUserForUid', () => {
 
   it('passes an unknown uid through numerically (docker accepts it)', () => {
     expect(containerUserForUid(4242)).toBe('4242');
-  });
-});
-
-describe('chooseRestructureUser', () => {
-  // The production failure: a root-owned clone. The mover MUST be root here —
-  // picking astra is exactly what produced the EPERM leftovers.
-  it('picks root for a root-owned clone (the P3b regression)', () => {
-    const probe =
-      '__RESTRUCTURE_UID=0\n__RESTRUCTURE_UID=0\n__RESTRUCTURE_UID=0\n__RESTRUCTURE_UID=0\n' +
-      '__RESTRUCTURE_OWNER_PROBE_DONE\n';
-    const r = chooseRestructureUser(probe, WORKSPACE_USER);
-    expect(r.user).toBe('root');
-    expect(r.uids).toEqual([0]);
-    expect(r.mixed).toBe(false);
-  });
-
-  // ...and the P3 case still resolves to astra, so that fix is not undone.
-  it('picks astra for a greenfield / hydrated uid-1100 workspace', () => {
-    const probe = '__RESTRUCTURE_UID=1100\n__RESTRUCTURE_UID=1100\n__RESTRUCTURE_OWNER_PROBE_DONE\n';
-    const r = chooseRestructureUser(probe, 'root');
-    expect(r.user).toBe(WORKSPACE_USER);
-    expect(r.mixed).toBe(false);
-  });
-
-  it('flags a mixed-ownership tree that no single identity can move', () => {
-    const probe =
-      '__RESTRUCTURE_UID=0\n__RESTRUCTURE_UID=1100\n__RESTRUCTURE_UID=0\n__RESTRUCTURE_OWNER_PROBE_DONE\n';
-    const r = chooseRestructureUser(probe, WORKSPACE_USER);
-    expect(r.mixed).toBe(true);
-    // Majority still wins — the fail-loud verification catches the leftovers.
-    expect(r.user).toBe('root');
-    expect(r.uids.sort()).toEqual([0, 1100]);
-  });
-
-  it('falls back to the caller guess when the probe returned nothing', () => {
-    expect(chooseRestructureUser('', WORKSPACE_USER).user).toBe(WORKSPACE_USER);
-    expect(chooseRestructureUser('__RESTRUCTURE_OWNER_PROBE_DONE\n', 'root').user).toBe('root');
   });
 });
 
