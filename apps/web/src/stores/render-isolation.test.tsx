@@ -31,16 +31,12 @@ vi.mock('@/lib/constants', async (importOriginal) => ({
   IS_DEV_ENV: true,
 }));
 
-// Monaco fetches its whole worker bundle at runtime; the panel only needs an
-// `onMount` after the first render, which is the part under test.
+// Monaco fetches its whole worker bundle at runtime; the panel needs an
+// `onMount` after the first render and a namespace that can make models.
 vi.mock('@monaco-editor/react', async () => {
   const { useEffect, useRef } = await import('react');
-  const editor = {
-    updateOptions: vi.fn(),
-    executeEdits: vi.fn(),
-    getValue: vi.fn(() => ''),
-    setValue: vi.fn(),
-  };
+  const { createFakeMonaco } = await import('@/test/fake-monaco');
+  const fake = createFakeMonaco();
   return {
     default: function MockEditor(props: {
       onMount?: (e: unknown, m: unknown) => void;
@@ -49,7 +45,7 @@ vi.mock('@monaco-editor/react', async () => {
       useEffect(() => {
         if (mounted.current) return;
         mounted.current = true;
-        props.onMount?.(editor, { Range: class {} });
+        props.onMount?.(fake.editor, fake.monaco);
       });
       return <div data-testid="monaco" />;
     },

@@ -19,6 +19,7 @@ import type * as monaco from 'monaco-editor';
 
 import { CodeEditor } from '@/components/code-editor';
 import { FileLockedBanner } from '@/components/code-editor/components/file-locked-banner';
+import { EditorTabs } from '@/components/workbench/editor-tabs';
 import { useRenderCount } from '@/hooks/use-render-count';
 import {
   selectActivePath,
@@ -79,6 +80,10 @@ export function EditorPanel() {
 
   return (
     <div className="flex h-full w-full flex-col">
+      {/* The tab bar subscribes to its own slices, so a keystroke in the editor
+          does not re-render it and a tab switch does not re-render Monaco's
+          wrapper — only the model attached to it changes. */}
+      <EditorTabs />
       {lockedBy && (
         <FileLockedBanner
           path={activePath ?? ''}

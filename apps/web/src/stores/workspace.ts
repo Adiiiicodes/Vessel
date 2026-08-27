@@ -215,6 +215,7 @@ export interface WorkspaceStore {
   closeFile(path: string): void;
   setActivePath(path: string | null): void;
   setFileContent(path: string, content: string, revision: number): void;
+  setBaselineContent(path: string, content: string): void;
   setFileRevision(path: string, revision: number): void;
   markFileDirty(path: string, dirty: boolean): void;
   setFileViewState(path: string, viewState: unknown): void;
@@ -417,6 +418,27 @@ export const useWorkspaceStore = create<WorkspaceStore>()((set, get) => ({
           [path]: { ...file, content, revision, dirty: false },
         },
       };
+    }),
+
+  /**
+   * Move the dirty baseline to the text we just sent, WITHOUT clearing dirty.
+   *
+   * A save has two moments — asking, and being told it happened — and they need
+   * different fields. `dirty` stays true until `file:written` acknowledges the
+   * write, so the dot is honest about what is on disk; `content` moves now, so
+   * the editor's content-sync effect does not see the model disagreeing with
+   * the store and helpfully revert the file to the version before the save.
+   *
+   * If the write FAILS (`file:error`), this baseline is optimistic and wrong —
+   * the file stays marked dirty, which is the safe direction, but the dot will
+   * not come back if the user then undoes their edit. Tracking writes in flight
+   * would fix it and needs a request id the contract does not carry.
+   */
+  setBaselineContent: (path, content) =>
+    set((state) => {
+      const file = state.openFiles[path];
+      if (!file || file.content === content) return state;
+      return { openFiles: { ...state.openFiles, [path]: { ...file, content } } };
     }),
 
   setFileRevision: (path, revision) =>

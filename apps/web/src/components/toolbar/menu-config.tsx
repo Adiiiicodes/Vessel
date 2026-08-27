@@ -86,21 +86,25 @@ export const createMenuConfig = (
           action: 'openLocal',
         },
         {
+          // No shortcut: `${modKey}+Shift+O` was bound to a `// TODO` behind a
+          // preventDefault(), so the chord was swallowed and did nothing.
           label: 'Open from Project',
           icon: <FolderGit2 className="mr-2 size-4" />,
-          shortcut: `${modKey}+Shift+O`,
           action: 'openProject',
         },
         {
+          // `${modKey}+S` used to be advertised HERE and bound to a download,
+          // while Monaco bound the same chord to a workspace save. One press,
+          // two actions. Ctrl/Cmd+S means "save the file"; downloading a copy
+          // is a deliberate act and keeps the menu entry without the chord.
           label: 'Save to Local',
           icon: <Download className="mr-2 size-4" />,
-          shortcut: `${modKey}+S`,
           action: 'saveLocal',
         },
         {
           label: 'Save to Project',
           icon: <CloudUpload className="mr-2 size-4" />,
-          shortcut: `${modKey}+Shift+S`,
+          shortcut: `${modKey}+S`,
           action: 'saveProject',
         },
         'separator',

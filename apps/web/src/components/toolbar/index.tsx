@@ -66,35 +66,37 @@ const Toolbar = ({ monaco, editor, onOpenLocal }: ToolbarProps) => {
 
   const modKey = getOS() === 'Mac OS' || getOS() === 'iOS' ? '⌘' : 'Ctrl';
 
+  /**
+   * THE SECOND Ctrl+S IS GONE.
+   *
+   * This listener used to answer Ctrl/Cmd+S with `saveLocal(monaco, editor)` —
+   * a Blob, an anchor element and a click, i.e. a DOWNLOAD into the user's
+   * Downloads folder. Monaco's own `save-file` action answers the same chord by
+   * writing the file to the workspace over `file:write`. Both fired. Pressing
+   * Ctrl+S in the editor saved the file AND dropped `codex-28-08-2026-01-42.ts`
+   * on the desktop, every time, and neither handler knew about the other.
+   *
+   * Saving to the workspace is what Ctrl+S means, so that is the one that
+   * stayed; "Save to Local" is still on the File menu, without a shortcut,
+   * because downloading a copy is a deliberate act rather than a reflex.
+   *
+   * The two Shift variants that were here were both `// TODO` with a
+   * `preventDefault()` in front of them, which is worse than not binding the
+   * chord at all: Ctrl+Shift+S was swallowed and did nothing.
+   */
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.ctrlKey || event.metaKey) {
-        if (event.shiftKey) {
-          switch (event.key) {
-            case 'O':
-              event.preventDefault();
-              // TODO: Implement open from project files
-              break;
-            case 'S':
-              event.preventDefault();
-              // TODO: Implement save to project
-              break;
-          }
-        } else {
-          switch (event.key) {
-            case 'q':
-              event.preventDefault();
-              leaveDialogRef.current?.openDialog();
-              break;
-            case 's':
-              event.preventDefault();
-              if (monaco) saveLocal(monaco, editor);
-              break;
-            case ',':
-              event.preventDefault();
-              settingsSheetRef.current?.openDialog();
-          }
-        }
+      if (!(event.ctrlKey || event.metaKey) || event.shiftKey) return;
+
+      switch (event.key) {
+        case 'q':
+          event.preventDefault();
+          leaveDialogRef.current?.openDialog();
+          break;
+        case ',':
+          event.preventDefault();
+          settingsSheetRef.current?.openDialog();
+          break;
       }
     }
 
@@ -103,7 +105,7 @@ const Toolbar = ({ monaco, editor, onOpenLocal }: ToolbarProps) => {
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [monaco, editor]);
+  }, []);
 
   if (!monaco || !editor) return null;
 
@@ -122,8 +124,13 @@ const Toolbar = ({ monaco, editor, onOpenLocal }: ToolbarProps) => {
       // TODO: Implement open from project files
     },
     saveLocal: () => saveLocal(monaco, editor),
+    // "Save to Project" IS Ctrl/Cmd+S, and Monaco owns that chord — so the menu
+    // entry triggers Monaco's own action rather than reimplementing the save
+    // beside it. Two code paths for one save is how this app ended up with two
+    // Ctrl+S handlers in the first place.
     saveProject: () => {
-      // TODO: Implement save to project
+      editor.focus();
+      editor.trigger('menu', 'save-file', null);
     },
     leaveProject: () => leaveDialogRef.current?.openDialog(),
     settings: () => settingsSheetRef.current?.openDialog(),

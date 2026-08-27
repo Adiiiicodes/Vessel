@@ -1,9 +1,18 @@
 /**
- * Code editor component that provides collaborative editing.
- * Features:
- * - Monaco editor integration
- * - Multi-cursor support via WebSocket
- * - Real-time code synchronization
+ * Monaco, and one model per open file.
+ *
+ * WHAT CHANGED IN T085. There used to be a single model whose text was replaced
+ * on every file open — so opening a second file destroyed the first one's undo
+ * stack, folding, markers and cursor, and the language had to be re-applied by
+ * hand from an inline extension map. Now each open file owns a
+ * `monaco.editor.ITextModel` keyed by `file:///app/<path>` (see
+ * `./model-registry`), switching tabs is `editor.setModel`, and the cursor and
+ * scroll position ride along in the store as Monaco's own view state.
+ *
+ * The remote-editing listeners below are T079's fix and the comment above the
+ * first of them is still the important one: they guard on `editorState`, not on
+ * a ref, because a ref changing is not a re-render and Monaco calls `onMount`
+ * after the first one.
  */
 
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
@@ -11,9 +20,11 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import Editor, { type Monaco } from '@monaco-editor/react';
 import type * as monaco from 'monaco-editor';
 import { useTheme } from 'next-themes';
+import { toast } from 'sonner';
 import type { Socket } from '@/lib/socket';
 
 import {
+  ClientEvents,
   ServerEvents,
   type CursorUpdateBroadcastPayload,
   type FileChangedPayload,
@@ -26,10 +37,23 @@ import {
 
 import type { Cursor } from '@/types/operation';
 
-import type { CursorPosition } from '@/stores/workspace';
+import { detectLanguage } from '@/lib/language';
+import {
+  selectOpenFiles,
+  selectOpenOrder,
+  useWorkspaceStore,
+  type CursorPosition,
+} from '@/stores/workspace';
 import { AISuggestions } from '@/components/ai/AISuggestions';
 
 import { LoadingCard } from './components/loading-card';
+import {
+  acquireModel,
+  disposeAll,
+  getModel,
+  isManaged,
+  reconcile,
+} from './model-registry';
 import * as editorService from './service/editor-service';
 import { updateCursor, removeCursor } from './service/cursor-service';
 
@@ -74,6 +98,8 @@ const CodeEditor = memo(function CodeEditor({
   const monacoInstanceRef = useRef<Monaco | null>(null);
   const skipUpdateRef = useRef(false);
   const currentFileRef = useRef<string | null>(null);
+  /** The path whose model the editor is currently showing. */
+  const attachedPathRef = useRef<string | null>(null);
   const cursorDecorationsRef = useRef<
     Record<string, monaco.editor.IEditorDecorationsCollection>
   >({});
@@ -88,10 +114,15 @@ const CodeEditor = memo(function CodeEditor({
   // both, so the last selection seen for a user is kept until it is replaced.
   const remoteSelectionsRef = useRef<Map<string, Selection>>(new Map());
 
+  const openFiles = useWorkspaceStore(selectOpenFiles);
+  const openOrder = useWorkspaceStore(selectOpenOrder);
+  const activePath = currentFile ?? null;
+  const file = activePath ? openFiles[activePath] : undefined;
+
   // Keep currentFileRef in sync
   useEffect(() => {
-    currentFileRef.current = currentFile ?? null;
-  }, [currentFile]);
+    currentFileRef.current = activePath;
+  }, [activePath]);
 
   // Initialize editor theme
   useEffect(() => {
@@ -107,28 +138,92 @@ const CodeEditor = memo(function CodeEditor({
     editorInstanceRef.current?.updateOptions({ theme });
   }, [theme]);
 
-  // Push the store's copy of the file into the editor.
-  //
-  // `skipUpdateRef` matters here and did not exist at the old call site: the
-  // project page called `editor.setValue(content)` from its `file:content`
-  // handler, Monaco fired `onChange`, and `handleOnChange` emitted a
-  // `file:change` describing the whole file as one edit — on OPEN, before the
-  // user had typed anything.
+  // ── Per-file models ────────────────────────────────────────────────────────
+
+  /**
+   * Attach the active file's model, saving the outgoing file's view state on
+   * the way out and restoring the incoming file's on the way in.
+   *
+   * `saveViewState` carries the cursor, the selection, the scroll offset and the
+   * folded regions — everything that makes returning to a tab feel like
+   * returning rather than reopening. It is stored per file rather than per
+   * editor, which is why it lives in the store and not in a ref here.
+   */
   useEffect(() => {
     const editor = editorState;
-    if (!editor || defaultCode === undefined) return;
-    if (editor.getValue() === defaultCode) return;
+    const namespace = monacoInstanceRef.current;
+    if (!editor || !namespace) return;
+
+    const previous = attachedPathRef.current;
+    if (previous && previous !== activePath) {
+      useWorkspaceStore.getState().setFileViewState(previous, editor.saveViewState());
+    }
+
+    // Every tab closed. Detach rather than leave the editor pointing at a model
+    // that `reconcile` is about to dispose.
+    if (!activePath || !file) {
+      if (previous) {
+        editor.setModel(null);
+        attachedPathRef.current = null;
+      }
+      return;
+    }
+
+    const model = acquireModel(namespace, activePath, file.content, file.language);
+    const outgoing = editor.getModel();
+    if (outgoing !== model) {
+      // Attaching a model fires `onDidChangeModelContent`; without this the
+      // wrapper's `onChange` would report a whole-file edit for every switch.
+      skipUpdateRef.current = true;
+      editor.setModel(model);
+      skipUpdateRef.current = false;
+
+      // `@monaco-editor/react` creates its OWN model for the editor it mounts —
+      // an `inmemory://model/1` with no file behind it. The first file to open
+      // orphans it, and an orphaned model is not collected: it keeps its
+      // tokenizer state and its worker mirror for the life of the page.
+      if (outgoing && !isManaged(outgoing) && !outgoing.isDisposed()) {
+        outgoing.dispose();
+      }
+
+      const saved = useWorkspaceStore.getState().openFiles[activePath]?.viewState;
+      if (saved) {
+        editor.restoreViewState(saved as monaco.editor.ICodeEditorViewState);
+      }
+    }
+    attachedPathRef.current = activePath;
+    revisionRef.current = file.revision;
+  }, [editorState, activePath, file]);
+
+  /**
+   * Bring a model up to date with the content the server confirmed — the reply
+   * to `file:read`, and anyone else's `file:write`.
+   *
+   * A DIRTY file is left alone. Overwriting unsaved work because a broadcast
+   * arrived is the one failure this whole arrangement must not have.
+   */
+  useEffect(() => {
+    if (!activePath || !file || file.dirty) return;
+    const model = getModel(activePath);
+    if (!model || model.getValue() === file.content) return;
     skipUpdateRef.current = true;
-    editor.setValue(defaultCode);
+    model.setValue(file.content);
     skipUpdateRef.current = false;
-  }, [editorState, defaultCode]);
+  }, [activePath, file]);
+
+  /** Dispose the model of anything that is no longer open. */
+  useEffect(() => {
+    reconcile(openOrder);
+  }, [openOrder]);
 
   // Read-only is an OPTION, not a different component. The source swapped the
   // editor for a full-screen overlay, which unmounted Monaco and re-registered
-  // all sixty themes when the overlay was dismissed.
+  // all sixty monaco-themes themes when the overlay was dismissed.
   useEffect(() => {
     editorState?.updateOptions({ readOnly });
   }, [editorState, readOnly]);
+
+  // ── Remote edits ───────────────────────────────────────────────────────────
 
   // Listen for remote file updates.
   //
@@ -276,6 +371,11 @@ const CodeEditor = memo(function CodeEditor({
         clearTimeout(timeout),
       );
       cleanupTimeoutsRef.current = {};
+
+      // The models go with the editor. Nothing else holds them, and dropping
+      // the reference does not free a model's worker mirror or undo history.
+      disposeAll();
+      attachedPathRef.current = null;
     };
   }, []);
 
@@ -284,23 +384,53 @@ const CodeEditor = memo(function CodeEditor({
     onExplainRequest?.(sel);
   }, [onExplainRequest]);
 
+  /**
+   * Ctrl/Cmd+S. Sends the MODEL's text — not a captured `value` — because that
+   * is the only copy guaranteed to be current, and reads the socket out of the
+   * store rather than closing over the one that existed at mount.
+   *
+   * There was a second Ctrl+S in this app, on `window` in the toolbar, which
+   * downloaded the buffer to the user's Downloads folder. Two handlers, one
+   * chord: a save both wrote the file to the workspace and dropped a copy on
+   * the desktop. The toolbar's is gone; this is the only one.
+   */
+  const handleSave = useCallback(() => {
+    const store = useWorkspaceStore.getState();
+    const path = currentFileRef.current;
+    if (!path) return;
+
+    const openFile = store.openFiles[path];
+    if (openFile?.lockedBy) return; // read-only; the hub would refuse it anyway
+
+    const content = getModel(path)?.getValue() ?? editorInstanceRef.current?.getValue();
+    if (content === undefined) return;
+
+    if (!store.socket?.connected) {
+      toast.warning('Cannot save: not connected to the workspace');
+      return;
+    }
+
+    store.setBaselineContent(path, content);
+    store.socket.emit(ClientEvents.FileWrite, { path, content });
+  }, []);
+
   const handleEditorMount = (
     editor: monaco.editor.IStandaloneCodeEditor,
-    monaco: Monaco,
+    monacoNamespace: Monaco,
   ) => {
     // Set up refs first
     editorInstanceRef.current = editor;
-    monacoInstanceRef.current = monaco;
+    monacoInstanceRef.current = monacoNamespace;
     setEditorState(editor); // triggers re-render so AISuggestions gets the instance
 
     // Call the provided ref callbacks
     editorRef(editor);
-    monacoRef(monaco);
+    monacoRef(monacoNamespace);
 
     // Set up the editor with the default configuration
     editorService.handleOnMount(
       editor,
-      monaco,
+      monacoNamespace,
       disposablesRef,
       cursorPosition,
       defaultCode,
@@ -308,26 +438,17 @@ const CodeEditor = memo(function CodeEditor({
       currentFileRef,
       revisionRef,
       handleExplainSelection,
+      handleSave,
     );
   };
 
-  // Detect language from file extension (used by AISuggestions + AIDocPanel)
-  const language = (() => {
-    const ext = currentFile?.split('.').pop()?.toLowerCase();
-    const map: Record<string, string> = {
-      ts: 'typescript', tsx: 'typescript',
-      js: 'javascript', jsx: 'javascript',
-      py: 'python', json: 'json',
-      html: 'html', css: 'css', md: 'markdown',
-    };
-    return (ext && map[ext]) || 'plaintext';
-  })();
+  const language = file?.language ?? detectLanguage(activePath);
 
   return (
     <div className="relative flex h-full w-full">
       <div className="flex-1">
         <Editor
-          defaultLanguage="html"
+          defaultLanguage="plaintext"
           theme={theme}
           loading={<LoadingCard />}
           beforeMount={editorService.handleBeforeMount}
@@ -344,7 +465,7 @@ const CodeEditor = memo(function CodeEditor({
               currentFileRef,
               revisionRef,
             );
-            setCode(value || '');
+            if (!skipUpdateRef.current) setCode(value || '');
           }}
         />
       </div>
@@ -354,7 +475,7 @@ const CodeEditor = memo(function CodeEditor({
         <AISuggestions
           socket={socket}
           editor={editorState}
-          currentFile={currentFile ?? null}
+          currentFile={activePath}
           language={language}
         />
       )}

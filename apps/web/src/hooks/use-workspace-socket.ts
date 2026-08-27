@@ -230,6 +230,11 @@ function buildHandlers(): Registration[] {
         const s = store();
         s.setFileRevision(data.path, data.revision);
         s.markFileDirty(data.path, false);
+        // `file:written` is a BROADCAST — everyone in the workspace gets it.
+        // Only the person who pressed Ctrl+S wants to be told about it.
+        if (data.writtenBy.userId === s.self?.userId) {
+          toast.success(`Saved ${data.path.split('/').pop() ?? data.path}`);
+        }
       },
     ],
     [

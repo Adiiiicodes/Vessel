@@ -54,6 +54,7 @@ export const handleOnMount = (
   currentFileRef?: RefObject<string | null>,
   revisionRef?: RefObject<number>,
   onExplainRequest?: (selection: string) => void,
+  onSave?: () => void,
 ): void => {
   if (defaultCode) {
     editor.setValue(defaultCode);
@@ -129,22 +130,23 @@ export const handleOnMount = (
     // Scroll sync could be implemented here if needed
   });
 
-  // Add Ctrl+S keybinding for save
+  // Ctrl/Cmd+S. THE ONLY ONE: a second binding on `window` in the toolbar used
+  // to download the buffer to the user's Downloads folder, so one chord both
+  // saved to the workspace and dropped a copy on the desktop.
+  //
+  // The work is `onSave`, in the component, because saving needs the store —
+  // the model's text, the lock, the live socket — and a service function
+  // holding a socket captured at mount cannot see any of it.
   const saveAction = editor.addAction({
     id: 'save-file',
     label: 'Save File',
     keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
     run: () => {
-      if (!socket?.connected || !currentFileRef?.current) {
-        toast.warning('Cannot save: not connected or no file open');
+      if (!onSave) {
+        toast.warning('Cannot save: this editor is not attached to a workspace');
         return;
       }
-      const content = editor.getValue();
-      socket.emit(ClientEvents.FileWrite, {
-        path: currentFileRef.current,
-        content,
-      });
-      toast.success('File saved');
+      onSave();
     },
   });
 
