@@ -40,6 +40,7 @@ import { registerApkBuildRoutes } from './services/apk/routes/index.js';
 import { registerDbViewerRoutes } from './services/dbviewer/routes/index.js';
 import { registerStatusRoutes } from './services/status/routes/index.js';
 import { registerDevRoutes } from './services/dev/index.js';
+import { registerWorkspaceRoutes } from './services/workspace/routes/index.js';
 
 // Sandbox services
 import { StorageService } from './services/sandbox/storage.service.js';
@@ -258,6 +259,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     await app.register(registerDevRoutes);
     app.log.warn('dev_routes_registered');
   }
+  await app.register(registerWorkspaceRoutes);
   await app.register(registerSandboxRoutes);
   await app.register(registerPreviewRoutes);
   await app.register(registerBillingRoutes);

@@ -863,7 +863,12 @@ export class ContainerService {
   /**
    * Throttled `last_active_at` bump for HIGH-FREQUENCY callers — the preview
    * proxy, which fires many requests per page load (and, for a mobile app, per
-   * backend API call from the phone). A Redis SET-NX gate collapses a burst to
+   * backend API call from the phone), and since T047 the workspace heartbeat,
+   * which a client sends on a timer whether or not a preview is open.
+   *
+   * They deliberately share ONE gate per workspace rather than a gate each: two
+   * sources of liveness feeding one clock is the intended behaviour, and a
+   * per-caller gate would multiply the write budget by the number of callers. A Redis SET-NX gate collapses a burst to
    * ONE Postgres UPDATE per `windowSeconds` per project, shared across proxy
    * workers, so an actively-viewed preview OR an actively-called companion
    * backend keeps the inactivity reaper's clock fresh without a DB write per
@@ -882,10 +887,13 @@ export class ContainerService {
   }
 
   // ── Stop container due to inactivity ─────────────────────────────────────
-  // Project-attached lifecycle: docker stop (NOT rm), NULL out the ports in the DB,
-  // and release Redis port allocations so other containers can reuse them. The
-  // container's writable layer + image remain on disk; resume re-allocates ports
-  // and re-provisions SSH.
+  // Project-attached lifecycle: `docker stop`, and NOTHING else destructive.
+  //
+  // T046 made the stop non-destructive: the container stays, exited, and resume
+  // starts that same one. Two things this comment used to promise are also gone
+  // — there are no ports to release (ADR-0001: sandboxes publish nothing, so the
+  // ports are fixed and container-internal) and no SSH to re-provision (dropped
+  // in C3).
 
   /**
    * Run `fn` holding a per-project Postgres advisory lock, or report that

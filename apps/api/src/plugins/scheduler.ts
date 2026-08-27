@@ -144,10 +144,14 @@ async function schedulerPlugin(fastify: FastifyInstance): Promise<void> {
     const containerSvc = fastify.containerService;
     if (!containerSvc) return;
     // Reconcile first so the inactivity check sees accurate Docker state, then
-    // stop+remove anything idle past the threshold, then sweep any container
-    // stranded 'provisioning' by a gen that threw/cancelled/timed-out before
-    // finalize (the running-only reapers above can't see those — they leak the
-    // container + both ports).
+    // STOP (not remove — T046) anything idle past the threshold, then sweep any
+    // container stranded 'provisioning' by a gen that threw/cancelled/timed-out
+    // before finalize (the running-only reapers above cannot see those, and they
+    // leak a whole container).
+    //
+    // What decides "idle" is `last_active_at`, and since T047 that clock has two
+    // sources: preview traffic through the proxy, and the workspace heartbeat a
+    // client sends whether or not a preview is open.
     void containerSvc
       .reconcileContainerStates()
       .catch((err: unknown) => fastify.log.warn({ err }, 'sandbox_reconcile_error'))
