@@ -45,12 +45,18 @@ interface ToolbarProps {
  * page changed — which was every socket frame.
  */
 const Toolbar = ({ monaco, editor, onOpenLocal }: ToolbarProps) => {
-  const showNotepad = useWorkbenchUi((s) => s.showNotepad);
-  const showTerminal = useWorkbenchUi((s) => s.showTerminal);
-  const showAIDoc = useWorkbenchUi((s) => s.showAIDoc);
-  const toggleNotepad = useWorkbenchUi((s) => s.toggleNotepad);
-  const toggleTerminal = useWorkbenchUi((s) => s.toggleTerminal);
-  const toggleAIDoc = useWorkbenchUi((s) => s.toggleAIDoc);
+  // The View menu's three checkmarks are now questions about the WORKBENCH —
+  // "is the notes view showing", "is the panel open" — rather than three
+  // independent booleans that could disagree with what was on screen.
+  const activeView = useWorkbenchUi((s) => s.activeView);
+  const sideBarCollapsed = useWorkbenchUi((s) => s.sideBarCollapsed);
+  const panelCollapsed = useWorkbenchUi((s) => s.panelCollapsed);
+  const selectView = useWorkbenchUi((s) => s.selectView);
+  const togglePanel = useWorkbenchUi((s) => s.togglePanel);
+
+  const showNotepad = activeView === 'notes' && !sideBarCollapsed;
+  const showAIDoc = activeView === 'agent' && !sideBarCollapsed;
+  const showTerminal = !panelCollapsed;
   const isDesktop = useMediaQuery('(min-width: 768px)');
 
   const openPromptDialogRef1 = useRef<OpenPromptDialogRef>(null);
@@ -249,9 +255,9 @@ const Toolbar = ({ monaco, editor, onOpenLocal }: ToolbarProps) => {
       editor.focus();
       editor.trigger('keyboard', 'editor.fold', null);
     },
-    toggleNotepadPanel: toggleNotepad,
-    toggleTerminalPanel: toggleTerminal,
-    toggleAIDocPanel: toggleAIDoc,
+    toggleNotepadPanel: () => selectView('notes'),
+    toggleTerminalPanel: togglePanel,
+    toggleAIDocPanel: () => selectView('agent'),
     manual: () => {
       window.open(`${REPO_URL}/blob/main/manual.md`, '_blank');
     },
