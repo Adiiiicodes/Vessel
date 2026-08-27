@@ -15,9 +15,12 @@ import (
 //     nobody legitimately creates six accounts a minute from one address.
 //   - login 10/min — the password-spraying budget. Low enough to make an online
 //     guessing attack useless, high enough for a person who cannot type.
+//   - refresh 30/min — a busy client with several tabs refreshes far more often
+//     than it logs in, and throttling refresh logs the user out.
 const (
 	registerPerMinute = 5
 	loginPerMinute    = 10
+	refreshPerMinute  = 30
 	rateWindow        = time.Minute
 )
 
@@ -28,6 +31,7 @@ const (
 const (
 	PathRegister = "/auth/register"
 	PathLogin    = "/auth/login"
+	PathRefresh  = "/auth/refresh"
 )
 
 // NewRouter wires the auth endpoints.
@@ -43,6 +47,9 @@ func NewRouter(h *Handler, lim *Limiter, log *slog.Logger) http.Handler {
 		Post(PathRegister, handle(log, h.Register))
 	r.With(lim.Middleware(PathLogin, loginPerMinute, rateWindow)).
 		Post(PathLogin, handle(log, h.Login))
+	r.With(lim.Middleware(PathRefresh, refreshPerMinute, rateWindow)).
+		Post(PathRefresh, handle(log, h.Refresh))
+
 	// chi's defaults answer these with a bare text body; the envelope is what
 	// every other response from this service looks like, and a client that
 	// parses `error.code` should not have to special-case a typo in a URL.
