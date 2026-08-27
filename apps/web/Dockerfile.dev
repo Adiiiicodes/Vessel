@@ -1,0 +1,75 @@
+# vessel-web — DEVELOPMENT ONLY.
+#
+#   docker compose -f infra/compose/docker-compose.yml --profile web up -d web
+#
+# There is deliberately no production Dockerfile beside this one: PART 3 of the
+# architecture is served by Vercel, which builds the app itself. What this image
+# exists for is the developer who wants the whole stack behind one edge —
+# https://app.vessel.localhost next to api.vessel.localhost — instead of a Next
+# dev server on a host port that has to be told a different origin.
+#
+# Build from the REPO ROOT, not from apps/web:
+#
+#   docker build -f apps/web/Dockerfile.dev -t vessel-web:dev .
+#
+# apps/web depends on @vessel/contract by `workspace:*`, so the build needs
+# pnpm-workspace.yaml, the root manifest and lockfile, and packages/contract.
+# A context of apps/web alone cannot resolve that link.
+#
+# The root .dockerignore excludes apps/web (it was written when this app had no
+# source and the API image was the only one built from this context). Rather
+# than widen it for every build, this Dockerfile has its own:
+# `Dockerfile.dev.dockerignore` beside it, which BuildKit prefers over the root
+# file when this is the Dockerfile being built.
+
+FROM node:20-alpine
+
+ENV PNPM_HOME=/pnpm
+ENV PATH="$PNPM_HOME:$PATH"
+# corepack pins pnpm to the `packageManager` field in the root package.json, so
+# the image cannot install with a different pnpm than the lockfile expects.
+RUN corepack enable
+
+WORKDIR /app
+
+# ── dependencies ─────────────────────────────────────────────────────────────
+# Manifests only, so a source edit does not re-run the install. EVERY workspace
+# manifest is copied, not just the two this app needs: --frozen-lockfile
+# compares the lockfile against the whole workspace, and a missing importer is
+# an "outdated lockfile" error rather than a smaller install.
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY apps/api/package.json apps/api/
+COPY apps/web/package.json apps/web/
+COPY packages/contract/package.json packages/contract/
+COPY packages/shared/package.json packages/shared/
+
+# `@vessel/web...` is the app AND its workspace dependencies — it keeps the
+# API's own dependency tree (aws-sdk, dockerode, bcrypt) out of this image.
+RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
+    pnpm install --frozen-lockfile --filter @vessel/web...
+
+# ── the contract ─────────────────────────────────────────────────────────────
+# apps/web imports @vessel/contract from its `dist`, and dist is gitignored and
+# dockerignored, so it has to be built here. Before the app source is copied, so
+# that editing a component does not rebuild it.
+COPY tsconfig.base.json ./
+COPY packages/contract packages/contract
+RUN pnpm --filter @vessel/contract build
+
+# ── the app ──────────────────────────────────────────────────────────────────
+# Baked in so the image runs on its own; the compose service then bind-mounts
+# the same directory over it for hot reload, with node_modules and .next held
+# back by named volumes so the host's copies cannot shadow the image's.
+COPY apps/web apps/web
+
+ENV NEXT_TELEMETRY_DISABLED=1
+EXPOSE 3000
+
+# -H 0.0.0.0 because the default binds loopback INSIDE the container, where the
+# edge cannot reach it. No host port is published: app.vessel.localhost is the
+# way in (infra/edge/Caddyfile).
+#
+# `exec next dev`, not `run dev -- …`: pnpm 10 forwards the `--` itself, and
+# Next 16 reads it as the project directory —
+# `Invalid project directory provided, no such directory: /app/apps/web/-p`.
+CMD ["pnpm", "--filter", "@vessel/web", "exec", "next", "dev", "-p", "3000", "-H", "0.0.0.0"]

@@ -1,0 +1,37 @@
+# Build context for apps/web/Dockerfile.dev.
+#
+# BuildKit prefers `<dockerfile>.dockerignore` over the root .dockerignore, so
+# this file — and not the root one — decides what this image's context holds.
+# That is the point of it: the root file excludes apps/web, because it was
+# written for the API image, which must not carry this app's source.
+
+# Secrets. Never in an image, dev or not.
+.env
+.env.*
+!.env.example
+infra/compose/env/
+
+# Installed and built INSIDE the image. Copying the host's would drag in
+# native modules built for the host's libc and a .next from another machine.
+**/node_modules
+**/.next
+**/dist
+**/coverage
+**/*.tsbuildinfo
+
+.git
+.github
+.agent
+
+# Other services' source. apps/auth and apps/hub are Go; apps/api is the other
+# node image; sandbox/ is the vendored agent and the largest thing in the repo.
+apps/api/src
+apps/api/tests
+apps/api/scripts
+apps/auth
+apps/hub
+sandbox/
+migrations/
+docs/
+infra/
+scripts/

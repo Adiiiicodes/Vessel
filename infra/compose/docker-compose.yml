@@ -206,6 +206,51 @@ services:
     # restating it here would only give the two copies somewhere to drift apart.
     networks: [backend]
 
+  # ── PART 3: the web app ────────────────────────────────────────────────────
+  # DEVELOPMENT ONLY, and behind a profile: production is served by Vercel, and
+  # most work on this stack is backend work that does not want a Next dev server
+  # eating a core. `--profile web` opts in.
+  #
+  #   docker compose --profile web up -d web
+  #
+  # No published port. The way in is https://app.vessel.localhost through the
+  # edge, which is also the only way the browser's origin matches what the API's
+  # CORS allow-list can be told about.
+  web:
+    profiles: [web]
+    build:
+      # The repo root, because apps/web depends on @vessel/contract by
+      # `workspace:*` — see the header of apps/web/Dockerfile.dev.
+      context: ../..
+      dockerfile: apps/web/Dockerfile.dev
+    image: vessel-web:dev
+    environment:
+      NODE_ENV: development
+      # No /api prefix: Caddy routes the host straight to the API.
+      NEXT_PUBLIC_API_URL: https://api.vessel.localhost
+      # REQUIRED for hot reload through the edge, not cosmetic. The dev server's
+      # own origin is localhost:3000; the browser's is app.vessel.localhost, and
+      # Next 16 REFUSES the HMR WebSocket upgrade from an origin that is not on
+      # this list. The refusal reaches the browser as a Caddy 502 on
+      # /_next/webpack-hmr and the page simply stops updating — everything else
+      # about the container looks perfectly healthy. next.config.ts already
+      # reads this variable (comma-separated) into `allowedDevOrigins`.
+      NEXT_DEV_ORIGIN: app.vessel.localhost
+      NEXT_TELEMETRY_DISABLED: "1"
+    volumes:
+      # Hot reload. The whole app directory, so a change to next.config.ts or
+      # tailwind.config.ts reloads too — not just src.
+      - ../../apps/web:/app/apps/web
+      # These two MUST shadow the bind mount, or the host's node_modules (pnpm
+      # symlinks into /home/…, meaningless in here) and the host's .next would
+      # replace the ones the image built. Named, so they survive a recreate;
+      # after a dependency change, rebuild and `up -d --force-recreate -V web`
+      # to renew them.
+      - web_node_modules:/app/apps/web/node_modules
+      - web_next:/app/apps/web/.next
+    restart: unless-stopped
+    networks: [backend]
+
   # ── PART 1: the edge ───────────────────────────────────────────────────────
   # Every request enters here. In production this is the only container with a
   # public port; the API's own 3000/3100 above are published only so a developer
@@ -230,6 +275,10 @@ services:
 volumes:
   caddydata:
   caddyconfig:
+  # apps/web's installed dependencies and Next's dev cache, kept out of the
+  # bind mount above.
+  web_node_modules:
+  web_next:
   pgdata:
   redisdata:
   miniodata:

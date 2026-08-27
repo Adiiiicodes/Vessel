@@ -87,14 +87,21 @@ api.vessel.localhost {
 # ── The web app ──────────────────────────────────────────────────────────────
 # PART 3. Containerised for development only; production is on Vercel, which is
 # why this is the one route that does not exist in the production Caddyfile.
-# apps/web has no source yet — this returns 502 until it does, deliberately
-# rather than silently, so the gap is visible.
+#
+# The `web` service is behind a compose profile, so it is usually NOT running:
+# start it with `docker compose --profile web up -d web`. Until then this
+# answers 502 deliberately rather than silently.
+#
+# Next's dev server pushes HMR updates over a WebSocket on this same host and
+# path. Nothing here configures that: reverse_proxy passes an Upgrade through
+# untouched, and adding a websocket matcher would only be a second place for it
+# to be wrong.
 app.vessel.localhost {
 	reverse_proxy web:3000 {
 		header_up Host {host}
 	}
 	handle_errors {
-		respond "vessel-web is not running yet (apps/web has no source — M3)." 502
+		respond "vessel-web is not running (start it: docker compose --profile web up -d web)." 502
 	}
 	log {
 		output stdout
