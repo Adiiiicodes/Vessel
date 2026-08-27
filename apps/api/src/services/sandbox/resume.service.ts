@@ -42,7 +42,7 @@ export interface ResumeDeps {
   containerService: ContainerService;
   warmPool: WarmContainerPool;
   /**
-   * When provided, resume restores /app from the project's md-proj-<id> VOLUME
+   * When provided, resume restores /app from the project's vsl-ws-<id> VOLUME
    * (the same source the generation flow persists) and boots the preview —
    * instead of Anton's snapshotRestore. This keeps a resumed preview faithful
    * to the last generation's output.
@@ -137,7 +137,7 @@ export class ResumeService {
     let claimed: PoolEntry | null = null;
     try {
       claimed = await this.step(projectId, 'claim_warm_container', () =>
-        this.deps.warmPool.claimContainer(),
+        this.deps.warmPool.claimContainer(projectId),
       );
 
       // Provision binds the project + spawns the engine inside the container.
@@ -187,7 +187,7 @@ export class ResumeService {
           return false;
         });
 
-      // Restore the project's code. Prefer the VOLUME path (md-proj-<id>) so a
+      // Restore the project's code. Prefer the VOLUME path (vsl-ws-<id>) so a
       // resumed preview matches exactly what the last generation persisted; the
       // pipeline also boots the dev server + records the running row. Fall back
       // to Anton's snapshotRestore only when no pipeline is wired.

@@ -161,6 +161,33 @@ describe('ContainerLauncher.buildCreateOptions', () => {
     expect(opts.HostConfig?.Tmpfs?.['/tmp']).toMatch(/^rw,/);
   });
 
+  // ── ADR-0002: the workspace volume is bound at container creation ─────────
+  //
+  // The property this buys: a workspace's files are on a volume for EVERY second
+  // the container exists, so a crash mid-generation costs nothing. The old
+  // design copied them in after start and out at the end, making the whole run a
+  // window in which the only copy was a container's writable layer.
+  it('binds the workspace volume at /app when the container belongs to a workspace', () => {
+    const { docker } = makeMockDocker();
+    const launcher = new ContainerLauncher(docker, makeConfig());
+
+    const opts = launcher.buildCreateOptions({ ...SPEC, workspaceVolume: 'vsl-ws-abc' });
+
+    expect(opts.HostConfig?.Binds).toEqual(['vsl-ws-abc:/app']);
+  });
+
+  it('binds nothing for a warm-pool build', () => {
+    const { docker } = makeMockDocker();
+    const launcher = new ContainerLauncher(docker, makeConfig());
+
+    // A warm container is built before anyone knows which workspace will claim
+    // it, so it cannot already have the right volume — which is exactly why the
+    // claim RECREATES it. A volume cannot be attached to a running container.
+    const opts = launcher.buildCreateOptions(SPEC);
+
+    expect(opts.HostConfig?.Binds).toBeUndefined();
+  });
+
   it('publishes to loopback only under the Docker Desktop escape hatch', () => {
     const { docker } = makeMockDocker();
     // The ONE reason this hatch exists: Docker Desktop runs the daemon in a VM

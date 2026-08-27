@@ -5911,7 +5911,7 @@ export class SandboxPipelineService {
         this.log.warn({ err, projectId, generationId }, 'project_active_gen_binding_write_failed');
       });
 
-    const claimed = await this.warmPool.claimContainer();
+    const claimed = await this.warmPool.claimContainer(projectId);
     const { containerId, previewPort } = claimed;
     // Resolve the container's docker-network IP NOW — the hot path addresses the
     // already-running in-container engines + IC over it. The warm-pool claim
@@ -5957,20 +5957,21 @@ export class SandboxPipelineService {
     // which do not exist in the image — so it never killed anything and cost two
     // container exec round-trips on every claim.
 
-    await this.volumes.ensureProjectVolume(projectId);
-    // Restore prior code into /app for an iterative/refinement run. hydrate now
-    // THROWS on a real restore failure (it no longer silently no-ops); for the
-    // GENERATION path that is non-fatal — the engine is about to (over)write
-    // /app anyway, and a brand-new project legitimately has an empty volume
-    // (returns fileCount 0, no throw). So log loudly and continue rather than
-    // blocking a fresh generation on a restore hiccup. (Resume is the path that
-    // must hard-fail on an empty/broken restore — see hydrateAndBootPreview.)
-    await this.volumes.hydrateWorkspace(containerId, projectId).catch((err: unknown) => {
-      this.log.warn({ err, projectId, generationId, containerId }, 'hydrate_workspace_failed_continuing_generation');
-    });
+    // NO HYDRATE HERE (ADR-0002). The claim bound this workspace's volume at
+    // /app before the container started, so the prior run's code is ALREADY
+    // there — there is nothing to copy in. The old restore-into-/app step is
+    // now not merely redundant but wrong: it would copy a snapshot over the
+    // live volume the container is already reading.
+    //
+    // `ensureProjectVolume` is likewise gone from here: `claimContainer` calls
+    // it, because it needs the volume's name to bind it.
+    //
+    // hydrateWorkspace / dehydrateWorkspace remain, as an explicit backup and
+    // restore API — which is what their staging-and-sentinel-swap machinery was
+    // always better suited to than being on the hot path.
 
-    // Remove any stale .figma/ the hydrate may have restored from a volume
-    // dehydrated before .figma exclusion existed — a design-free generation
+    // Remove any stale .figma/ left by a previous generation — a design-free
+    // generation
     // must not see a previous generation's context, and a figma generation
     // must not accumulate old assets under the fresh staging.
     await this.makeExec(containerId)('rm -rf /app/.figma').catch((err: unknown) => {
@@ -9516,7 +9517,7 @@ export class SandboxPipelineService {
     // booted preview — for two reasons:
     //   1. The in-app Code panel must keep resolving this live container so the
     //      user can browse the generated code even when no live preview started
-    //      (the code is still in /app and persisted to the md-proj-<id> volume).
+    //      (the code is still in /app and persisted to the vsl-ws-<id> volume).
     //   2. 'running' is the only status the inactivity reaper / state reconciler
     //      act on; leaving the row at 'provisioning' would leak the container
     //      forever. Flipping to 'running' (last_active_at=NOW()) starts the
@@ -10961,7 +10962,7 @@ export class SandboxPipelineService {
 
   /**
    * Resume a project's live preview FROM ITS PERSISTED VOLUME into an
-   * already-provisioned warm container: restore /app from the md-proj-<id>
+   * already-provisioned warm container: restore /app from the vsl-ws-<id>
    * volume (the same source the generation flow dehydrates to), boot the dev
    * server, and record the running project_containers row. Returns the preview
    * URL (or null if no dev-server strategy matched).

@@ -3,7 +3,7 @@
 // A warm-pool container is generic and disposable: on 15-min idle it is removed,
 // but the project's generated code must survive so a DIFFERENT warm container
 // can resume the SAME project later (new container id, same files). The durable
-// store is a per-project NAMED Docker volume `md-proj-<projectId>`.
+// store is a per-workspace NAMED Docker volume `vsl-ws-<workspaceId>` (ADR-0002).
 //
 // Docker cannot mount a volume into an already-running warm container, so we
 // move bytes between the container's /app and the volume with a throwaway
@@ -291,9 +291,17 @@ export class VolumeService {
     private readonly log?: FastifyBaseLogger,
   ) {}
 
-  /** Stable, collision-free volume name for a project. */
+  /**
+   * Stable, collision-free volume name for a workspace (ADR-0002).
+   *
+   * `vsl-ws-` rather than the old `md-proj-`: this host also runs the
+   * separate Microdolphin deployment, whose volumes carry the `md-` prefix. A
+   * shared prefix means a prune or a prefix-matched sweep on either side can
+   * take the other's workspaces — the same class of collision T019 removed for
+   * container labels and networks.
+   */
   volumeName(projectId: string): string {
-    return `md-proj-${projectId}`;
+    return `vsl-ws-${projectId}`;
   }
 
   /** Create the project volume if it does not already exist. Idempotent. */
@@ -305,8 +313,9 @@ export class VolumeService {
       await this.docker.createVolume({
         Name: name,
         Labels: {
+          'vessel.workspace_id': projectId,
           'vessel.project_id': projectId,
-          'vessel.kind': 'project-workspace',
+          'vessel.kind': 'workspace',
         },
       });
       this.log?.info({ projectId, volume: name }, 'project_volume_created');

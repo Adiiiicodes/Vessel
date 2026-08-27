@@ -304,7 +304,7 @@ export class ProjectsService {
             }
         }
 
-        // Remove the project's durable workspace volume (md-proj-<id>).
+        // Remove the project's durable workspace volume (vsl-ws-<id>).
         // removeProjectVolume is best-effort (never throws); without this the
         // volume orphans on disk forever after the project is deleted.
         await this.containerSvc.volumes.removeProjectVolume(projectId);

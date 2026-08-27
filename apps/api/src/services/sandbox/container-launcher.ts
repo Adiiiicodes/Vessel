@@ -41,6 +41,12 @@ export interface LaunchSpec {
   imageId: string;                 // warm pool: microdolphin/sandbox-base:latest (WARM_POOL_IMAGE)
   previewPort: number;
   backendPort: number;
+  /**
+   * Named Docker volume to bind at `/app` (ADR-0002). Present for a container
+   * that belongs to a workspace; absent for a warm-pool build, which does not
+   * yet know which workspace will claim it.
+   */
+  workspaceVolume?: string;
 }
 
 export interface LaunchResult {
@@ -229,6 +235,15 @@ export class ContainerLauncher {
             },
           }
         : {}),
+      // ADR-0002: the workspace's files live on a volume from the container's
+      // first instruction, not copied in after it starts. A crash mid-run then
+      // costs nothing, because /app was never only in the writable layer.
+      //
+      // MEASURED: binding costs ~224ms when the image has nothing at /app, and
+      // ~17.7s when it has 448MB there — Docker seeds an empty volume from the
+      // image. `/app` MUST stay empty in the sandbox image; stage templates
+      // after the bind, never bake them at the mount point.
+      ...(spec.workspaceVolume ? { Binds: [`${spec.workspaceVolume}:/app`] } : {}),
       // /tmp must be writable — the agent writes transient files there.
       Tmpfs: {
         '/tmp': 'rw,nosuid,nodev,size=512m',

@@ -5,7 +5,7 @@
 // VolumeService's helper, but with full egress (default bridge network, no
 // gVisor/cap-drop) because Gradle must reach Google Maven / Maven Central / npm.
 // The project SOURCE reaches the worker by bind-mounting the always-current
-// per-project volume `md-proj-<id>` read-only at /src (the same volume the
+// per-project volume `vsl-ws-<id>` read-only at /src (the same volume the
 // generation/refine dehydrate writes). The worker writes the finished apk to
 // /out/app.apk; we `getArchive` it out, upload to the active object store, and
 // hand the FE a presigned URL.
@@ -231,7 +231,7 @@ export class ApkBuildService {
 
       // Source transport: the per-project volume (always current — re-dehydrated
       // after every generation/refine) bind-mounted read-only. ensureProjectVolume
-      // is idempotent and returns the canonical name `md-proj-<id>`.
+      // is idempotent and returns the canonical name `vsl-ws-<id>`.
       const sourceVolume = await this.volumes.ensureProjectVolume(projectId);
       const gradleVolume = await this.ensureVolume(this.config.gradleCacheVolume);
 

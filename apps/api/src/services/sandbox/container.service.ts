@@ -1034,7 +1034,7 @@ export class ContainerService {
     }
 
     // Stop THEN remove: the project's code is persisted in its volume
-    // (md-proj-<id>), so the container itself is disposable. Resume claims a
+    // (vsl-ws-<id>), so the container itself is disposable. Resume claims a
     // FRESH warm container and re-hydrates the volume (see ResumeService /
     // prepareGeneration), so a leftover stopped container would only leak disk
     // and a docker name. Force-remove right after the graceful stop.
@@ -2324,7 +2324,63 @@ export class WarmContainerPool {
    * the host and bound to its two ports. If the pool is empty and cold-start
    * fallback is enabled, synchronously builds a new container (slower path).
    */
-  async claimContainer(): Promise<PoolEntry> {
+  /**
+   * Replace a warm container with an identical one that has the workspace's
+   * volume bound at `/app`.
+   *
+   * Returns the container id to use. On any failure it returns the ORIGINAL id
+   * rather than throwing: a workspace running without its volume is degraded
+   * (work lives in the writable layer until a dehydrate, as it did before
+   * ADR-0002), but a claim that throws is a generation that never starts. The
+   * failure is logged at error level so the degradation is visible rather than
+   * silent.
+   */
+  private async rebindToWorkspace(warmContainerId: string, projectId: string): Promise<string> {
+    try {
+      const volume = await this.containerService.volumes.ensureProjectVolume(projectId);
+      const warm = await resolveSandboxContainer(this.docker, warmContainerId);
+      await warm.remove({ force: true }).catch(() => undefined);
+      const launched = await this.containerService.containerLauncher.launch({
+        projectId,
+        containerId: warmContainerId,
+        imageId: this.imageId,
+        previewPort: CONTAINER_PREVIEW_PORT,
+        backendPort: BACKEND_INTERNAL_PORT,
+        workspaceVolume: volume,
+      });
+      this.log.info(
+        { projectId, containerId: warmContainerId, volume },
+        'warm_container_rebound_to_workspace_volume',
+      );
+      return launched.containerId;
+    } catch (err) {
+      this.log.error(
+        { err, projectId, containerId: warmContainerId },
+        'warm_container_rebind_failed_running_without_volume',
+      );
+      return warmContainerId;
+    }
+  }
+
+  /**
+   * Claim a warm container FOR a workspace, and hand back one whose `/app` is
+   * that workspace's volume (ADR-0002).
+   *
+   * The recreate is not incidental — it is the point. A warm container is built
+   * before anyone knows which workspace will take it, so it cannot have been
+   * created with the right volume; and a volume cannot be attached to a running
+   * container. So the claim destroys the warm container and creates a
+   * replacement with the bind in place.
+   *
+   * MEASURED at ~1.0s on the build host: ~224ms to create and start, ~800ms to
+   * remove the container being replaced. Against a 30s wake budget that buys the
+   * property that matters — the workspace's files are on a volume for every
+   * second the container exists, so a crash mid-run costs nothing.
+   *
+   * `projectId` is required for exactly that reason. Making it optional would
+   * let a caller silently get the old behaviour back.
+   */
+  async claimContainer(projectId: string): Promise<PoolEntry> {
     // Claim, skipping ORPHANED rows — DB says 'available' but the container is
     // gone from Docker. This happens after the app (or Docker) restarts and the
     // warm containers are removed while their warm_containers rows survive.
@@ -2342,8 +2398,9 @@ export class WarmContainerPool {
       }
       // Schedule async refill — fire-and-forget; safety net catches misses.
       void this.reconcilePool().catch(() => undefined);
+      const bound = await this.rebindToWorkspace(row.container_id, projectId);
       return {
-        containerId: row.container_id,
+        containerId: bound,
         // Fixed container-internal ports (ADR-0001) — warm_containers no longer
         // stores them, because every container would store the same two numbers.
         previewPort: CONTAINER_PREVIEW_PORT,

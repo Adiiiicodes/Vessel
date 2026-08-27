@@ -47,7 +47,7 @@ export interface ProjectRow {
     /** web (Next.js) or mobile (Expo). Null on legacy rows until backfilled (migration 034). */
     platform: ProjectPlatform | null;
     /**
-     * Durable pointer into the per-project opencode session DB (in the md-proj-<id>
+     * Durable pointer into the per-project opencode session DB (in the vsl-ws-<id>
      * volume). Reused on refinement so the conversation + file context carry over
      * (D7). Null until the first Astra generation persists it.
      */
