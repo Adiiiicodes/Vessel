@@ -12,7 +12,7 @@
 
 'use client';
 
-import { Bot, Files, GitBranch, Mic, Search, StickyNote } from 'lucide-react';
+import { Bot, Files, GitBranch, Mic, Monitor, Search, StickyNote } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
@@ -71,6 +71,46 @@ function ActivityButton({ item }: { item: ActivityItem }) {
   );
 }
 
+/**
+ * The preview's button, which is not an `ActivityButton`.
+ *
+ * Every other icon here selects a SIDE-BAR view — 260 pixels of it. The preview
+ * is a column of the editor area with its own width, because a web page cannot
+ * be looked at in a side bar, so its icon toggles a pane rather than selecting a
+ * view and it is not a member of `ActivityView`. It keeps `aria-pressed` for
+ * exactly the same reason the others have it: it is a button that toggles a
+ * region.
+ */
+function PreviewButton() {
+  const open = useWorkbenchUi((s) => s.previewOpen);
+  const togglePreview = useWorkbenchUi((s) => s.togglePreview);
+
+  return (
+    <button
+      type="button"
+      data-testid="activity-preview"
+      aria-label="Preview"
+      aria-pressed={open}
+      title="Preview"
+      onClick={togglePreview}
+      className={cn(
+        `relative flex size-12 items-center justify-center text-[#7d8590]
+         transition-colors hover:text-[#e6edf3]`,
+        open && 'text-[#e6edf3]',
+      )}
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          'absolute inset-y-2 left-0 w-0.5 rounded-r bg-[#00e5ff]',
+          open ? 'opacity-100' : 'opacity-0',
+        )}
+      />
+      <Monitor className="size-5" aria-hidden="true" />
+    </button>
+  );
+}
+
 export function ActivityBar() {
   useRenderCount('activity-bar');
 
@@ -86,6 +126,7 @@ export function ActivityBar() {
         ))}
       </div>
       <div className="flex flex-col">
+        <PreviewButton />
         {SECONDARY.map((item) => (
           <ActivityButton key={item.view} item={item} />
         ))}

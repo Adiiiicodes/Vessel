@@ -29,6 +29,12 @@ export const SIDE_BAR_MIN_WIDTH = 170;
 export const SIDE_BAR_MAX_WIDTH = 640;
 export const SIDE_BAR_DEFAULT_WIDTH = 260;
 
+export const PREVIEW_MIN_WIDTH = 280;
+export const PREVIEW_MAX_WIDTH = 1200;
+export const PREVIEW_DEFAULT_WIDTH = 480;
+/** Where a `web-blank` workspace serves from, and the fallback everywhere else. */
+export const PREVIEW_DEFAULT_PORT = 3000;
+
 export interface WorkbenchUiStore {
   activeView: ActivityView;
   sideBarCollapsed: boolean;
@@ -37,6 +43,28 @@ export interface WorkbenchUiStore {
   panelTab: PanelTab;
   /** Text the user asked the AI to explain. Cleared when the panel consumes it. */
   aiSelection: string;
+
+  /**
+   * The preview pane is a TOGGLE, not a side-bar view.
+   *
+   * The activity bar's views are 260 pixels wide and the panel is a third of
+   * the window tall; neither is a place to look at a web page. So the preview
+   * is a column of the editor area with its own width, and its activity-bar
+   * icon toggles it rather than selecting it — which is why it is not a member
+   * of `ActivityView` and why `selectView` knows nothing about it.
+   */
+  previewOpen: boolean;
+  previewWidth: number;
+  previewPort: number;
+  /**
+   * True once the user has typed a port.
+   *
+   * The workspace's declared port (from `GET /projects/:id/status`) is a better
+   * default than 3000 and adopts itself when it arrives — but only while the
+   * user has not chosen one, or a workspace reporting 3000 would silently undo
+   * "show me 5173" on every poll.
+   */
+  previewPortChosen: boolean;
 
   /**
    * Clicking the icon of the view you are already on COLLAPSES the side bar,
@@ -55,10 +83,19 @@ export interface WorkbenchUiStore {
   setAiSelection(selection: string): void;
   /** Ask the AI about a selection and bring its view into sight. */
   explain(selection: string): void;
+
+  togglePreview(): void;
+  setPreviewWidth(width: number): void;
+  /** `chosen` marks it as the USER's choice, which the API must not override. */
+  setPreviewPort(port: number, chosen: boolean): void;
 }
 
 function clampWidth(width: number): number {
   return Math.min(SIDE_BAR_MAX_WIDTH, Math.max(SIDE_BAR_MIN_WIDTH, Math.round(width)));
+}
+
+function clampPreviewWidth(width: number): number {
+  return Math.min(PREVIEW_MAX_WIDTH, Math.max(PREVIEW_MIN_WIDTH, Math.round(width)));
 }
 
 export const useWorkbenchUi = create<WorkbenchUiStore>()(
@@ -70,6 +107,10 @@ export const useWorkbenchUi = create<WorkbenchUiStore>()(
       panelCollapsed: false,
       panelTab: 'terminal',
       aiSelection: '',
+      previewOpen: false,
+      previewWidth: PREVIEW_DEFAULT_WIDTH,
+      previewPort: PREVIEW_DEFAULT_PORT,
+      previewPortChosen: false,
 
       selectView: (view) =>
         set((s) =>
@@ -94,6 +135,17 @@ export const useWorkbenchUi = create<WorkbenchUiStore>()(
 
       explain: (aiSelection) =>
         set({ aiSelection, activeView: 'agent', sideBarCollapsed: false }),
+
+      togglePreview: () => set((s) => ({ previewOpen: !s.previewOpen })),
+
+      setPreviewWidth: (width) => set({ previewWidth: clampPreviewWidth(width) }),
+
+      setPreviewPort: (port, chosen) =>
+        set((s) =>
+          s.previewPort === port && s.previewPortChosen === (chosen || s.previewPortChosen)
+            ? s
+            : { previewPort: port, previewPortChosen: chosen || s.previewPortChosen },
+        ),
     }),
     {
       name: 'vessel:workbench-ui',
@@ -106,6 +158,10 @@ export const useWorkbenchUi = create<WorkbenchUiStore>()(
         sideBarWidth: s.sideBarWidth,
         panelCollapsed: s.panelCollapsed,
         panelTab: s.panelTab,
+        previewOpen: s.previewOpen,
+        previewWidth: s.previewWidth,
+        previewPort: s.previewPort,
+        previewPortChosen: s.previewPortChosen,
       }),
       skipHydration: true,
     },

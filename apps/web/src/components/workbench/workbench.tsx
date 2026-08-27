@@ -30,6 +30,7 @@ import { useWorkbenchUi } from '@/stores/workbench-ui';
 import { ActivityBar } from './activity-bar';
 import { EditorPanel } from './editor-panel';
 import { Panel } from './panel';
+import { PreviewPane } from './preview-pane';
 import { SideBar } from './side-bar';
 import { StatusBarPanel } from './status-bar-panel';
 import { TitleBar } from './title-bar';
@@ -105,6 +106,11 @@ export function Workbench({ workspaceId }: { workspaceId: string }) {
             </div>
           </WorkspaceGate>
         </div>
+
+        {/* The preview is a sibling of the editor COLUMN, not a panel tab and
+            not a side-bar view: a web page needs the height of the window and
+            more than 260 pixels of width. It renders nothing when closed. */}
+        <PreviewPane workspaceId={workspaceId} />
       </div>
 
       <StatusBarPanel />

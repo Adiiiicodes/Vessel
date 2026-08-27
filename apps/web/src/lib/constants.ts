@@ -48,6 +48,20 @@ function deriveWsUrl(apiUrl: string): string {
 
 export const WS_URL = process.env.NEXT_PUBLIC_WS_URL || deriveWsUrl(API_BASE_URL);
 
+/**
+ * The preview lane's DNS suffix.
+ *
+ * A workspace's dev server is reached at `https://<port>-<workspaceId>` +
+ * this — ONE DNS label carrying both the port and the id, because the edge
+ * routes `*.live.vessel.localhost` to the preview proxy and the proxy reads the
+ * workspace id back out of the Host header. It is a variable rather than a
+ * constant because it is a deployment's own domain: `.live.vessel.localhost`
+ * here, something public in production, and the API's own
+ * `config.preview.hostSuffix` is the same value on the other side.
+ */
+export const PREVIEW_HOST_SUFFIX =
+  process.env.NEXT_PUBLIC_PREVIEW_HOST_SUFFIX || '.live.vessel.localhost';
+
 export const NAME_MAX_LENGTH = 64;
 
 export const SITE_NAME = 'CodeX - Code Collaboration Platform';
