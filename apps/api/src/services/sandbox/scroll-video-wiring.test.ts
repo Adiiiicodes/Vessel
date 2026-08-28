@@ -201,7 +201,12 @@ describe('clip metering hook (meterScrollVideoClip)', () => {
  * for a clip that was never produced (or charged twice for one that was).
  */
 describe('where the metering hook fires', () => {
-  const SOURCE = readFileSync(path.join(process.cwd(), 'src/services/sandbox/pipeline.service.ts'), 'utf-8');
+  // T100 split these two apart: the ELIGIBILITY-GATED call site is still in the
+  // orchestrator, and the metering itself moved into run/media.ts with the fal
+  // call it meters. The property is about the pair, so read both.
+  const SOURCE =
+    readFileSync(path.join(process.cwd(), 'src/services/sandbox/pipeline.service.ts'), 'utf-8') +
+    readFileSync(path.join(process.cwd(), 'src/services/run/media.ts'), 'utf-8');
 
   it('has exactly ONE invocation, in produceAndStageScrollVideo', () => {
     const calls = SOURCE.match(/meterScrollVideoClip\(spec\.onMediaClipGenerated\)/g) ?? [];

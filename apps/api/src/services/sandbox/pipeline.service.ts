@@ -7,36 +7,15 @@ import type { AppConfig } from '../../config/index.js';
 import type { StorageService } from './storage.service.js';
 import type { ContainerService, WarmContainerPool } from './container.service.js';
 import { isBuiltin } from 'node:module';
-import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import nodePath from 'node:path';
+import { randomUUID } from 'node:crypto';
 import {
   resolveImageAssets,
   renderImageAssetsPrompt,
-  searchImageCandidates,
-  triggerChosenDownload,
   type ImageAsset,
-  type UnsplashPhoto,
 } from '../images/index.js';
 import {
   briefRequestsVideo,
-  downloadToFile,
-  generateHeroImage,
-  HERO_IMAGE_DOWNLOAD_TIMEOUT_MS,
-  pickCameraMove,
-  withNoCuts,
-  renderChoreography,
-  resolveChoreography,
-  resolveFfmpegPath,
-  planHeroImageSource,
-  planMediaIntent,
-  renderScrollVideoPrompt,
-  resolveScrollVideo,
-  type ScrollVideoAsset,
 } from '../media/index.js';
-import { askImageChoice } from '../generation/questions/image-choice.js';
 import {
   MID_BUILD_QUESTIONS_FILE,
   MID_BUILD_QUESTIONS_MAX_BYTES,
@@ -54,7 +33,7 @@ import {
 } from './run-cost.js';
 
 import type { QuestionEmitter } from '../generation/questions/pre-build-gate.js';
-import { matchScene, renderSceneMatchPrompt, type SceneMatch } from './scene-catalog.js';
+import { matchScene, renderSceneMatchPrompt } from './scene-catalog.js';
 import {
   VERIFY_DIST_DIR,
   buildVerifyDistCleanupCommand,
@@ -88,19 +67,12 @@ import {
   planResumeDeps,
 } from './resume-deps.js';
 import {
-  applySchemaWithVerification,
-  buildAppliedGuardCmd,
-  buildSchemaReadCmd,
   createSchemaDb,
-  reapplySchemaIfChanged,
-  verifyMarkerAgainstLiveDb,
-  SCHEMA_APPLIED_MARKER,
   type SchemaColumnDb,
   type SchemaDb,
 } from './schema-apply.js';
 import {
   createAdminContentDb,
-  provisionAdminContent,
   type AdminContentDb,
 } from './admin-content/admin-content-provision.js';
 import { auditResumeSessionId } from './audit-session.js';
@@ -142,37 +114,13 @@ import {
   renderCredentialsPromptBlock,
   type AppCredentials,
 } from './app-credentials.js';
-import { buildEnvMergeCommand, envWriteVerified } from './env-file-write.js';
+import { envWriteVerified } from './env-file-write.js';
 import {
   summarizeTimeline,
   renderTimeline,
   type TimelineEntry,
 } from './resume-timeline.js';
-import {
-  backendPresenceScript,
-  parseBackendPresence,
-  backendLogTailScript,
-  classifyBackendFailure,
-  renderBackendRepairPrompt,
-  renderBackendDownWarning,
-  buildBackendPortFreeScript,
-  parseFreedPids,
-  backendPortInUse,
-  lastLaunchSlice,
-  BACKEND_INTERNAL_PORT,
-} from './backend-health.js';
 
-/**
- * How long the companion backend gets to answer before we treat it as failed.
- *
- * Generous: a cold `tsx` start plus a Drizzle connection over TLS to a Neon
- * branch is genuinely slow inside gVisor, and calling a healthy-but-slow backend
- * dead would send a repair turn after a server that was about to come up.
- */
-const BACKEND_READY_TIMEOUT_MS = 90_000;
-
-/** How often to re-probe while waiting. Cheap — it is a loopback fetch. */
-const BACKEND_POLL_INTERVAL_MS = 1_500;
 import { collectDeadFormAudit } from './dead-form-audit.js';
 import { effectiveMotionLevel } from './three-d-intent.js';
 import {
@@ -184,6 +132,49 @@ import {
 import type { Question } from '../generation/questions/questions.types.js';
 import { buildProjectContextPrimer } from './project-context.js';
 import { WORKSPACE_USER } from './workspace-user.js';
+import {
+  SCROLL_VIDEO_FINALIZE_GRACE_MS,
+  sceneBlockEligible,
+  sceneMatchIsFallback,
+  scrollVideoEligible,
+  userRequestedFilm,
+} from '../run/media-policy.js';
+import {
+  prepareScrollVideoHero,
+  produceAndStageScrollVideo,
+  runScrollVideoJob,
+  sourceScrollVideoImage,
+} from '../run/media.js';
+import {
+  bootMobileBackendBestEffort,
+  provisionAdminContentFromEnvFile,
+  provisionAppDatabase,
+  provisionMobileBackend,
+  readDsnFromEnvFile,
+  reapplySchemaAfterModelEdit,
+  writeCompanionApiEnv,
+} from '../run/provision.js';
+import {
+  enforceBackendReady,
+  waitForBackendHealthy,
+  waitForSupervisedBackendHealthy,
+} from '../run/backend.js';
+import {
+  abortAgentSessions,
+  cancelEnginePipeline,
+  cancelGeneration,
+  escalateCancelIfStillRunning,
+  getActiveGenerationForProject,
+  getProjectIdForGeneration,
+  releaseProjectContainer,
+  scheduleCancelEscalation,
+} from '../run/cancel.js';
+import {
+  decideOutputLayout,
+  detectExistingEngineFromWorkspace,
+  expandEngine,
+  restructureExistingEngineDir,
+} from '../run/layout.js';
 import { PINNED_HEAL_DEP_VERSIONS } from './heal-pins.js';
 import {
   isWorkspaceNotBootableError,
@@ -225,7 +216,6 @@ import {
   type StagePhaseOutput,
 } from '../run/stage.js';
 import {
-  GENERATION_PROJECT_BINDING_TTL_SECONDS,
   runPreparePhase,
   type PrepareResult,
   type PrepareSpec,
@@ -260,17 +250,10 @@ export type { CompanionBackendMode, MotionLevel } from '../run/policy.js';
 export type Lane = 'web' | 'mobile';
 import { resolveSandboxContainer } from './container-launcher.js';
 import {
-  buildBackendUrl,
   buildPreviewUrl,
   buildMobilePreviewUrl,
 } from '../../utils/preview-url.util.js';
 import {
-  buildLayoutMarkerReadScript,
-  buildLayoutMarkerWriteScript,
-  buildLayoutReindexScript,
-  buildPlanScript,
-  classifyRestructureOutcome as classifyOutcome,
-  parseLayoutMarker,
   planRestructure,
   type RestructurePlan,
 } from './workspace-layout.js';
@@ -1145,335 +1128,10 @@ export function parseMotionMarker(raw: string): MotionLevel {
   return (found as MotionLevel | undefined) ?? 'standard';
 }
 
-// ─── AI media (scroll-video hero + deterministic 3D scene) ──────────────────
-// Everything below is PURE — no fs, no docker, no clock — so the eligibility,
-// staging-layout and prompt-gating rules are unit-testable without booting the
-// service (same arrangement as motion-gates.ts / scene-catalog.ts). The service
-// methods further down own all the I/O.
-
-/**
- * Public URL path the scroll-video hero is reachable at inside the generated
- * site, and the on-disk slot under Next's `public/` that serves it. The
- * template's `<ScrollVideoBackground src="/media/hero">` (and the
- * `<ScrollVideoSection>` behind it) reads
- * `${src}/manifest.json`, `${src}/poster.webp` and `${src}/frame-NNNN.webp`
- * ALL FLAT under one directory — see
- * `sandbox-base/resources/templates/web-experience/components/media/ScrollVideoFrames.tsx`.
- */
-export const SCROLL_VIDEO_PUBLIC_PATH = '/media/hero';
-export const SCROLL_VIDEO_SLOT_DIR = 'public/media/hero';
-
-/** The file the component paints until the frame sequence is decoded. */
-export const SCROLL_VIDEO_POSTER_FILE = 'poster.webp';
-/** Copied LAST — its presence is the "the sequence is complete" ready-signal. */
-export const SCROLL_VIDEO_MANIFEST_FILE = 'manifest.json';
-
-/**
- * Overall deadline for the whole background media job (fal generate + download +
- * ffmpeg decode + container staging). Deliberately ONE ceiling rather than
- * trusting the sum of the per-step timeouts: a step that hangs below its own
- * timeout would otherwise keep a promise (and a temp workDir) alive forever.
- */
-export const SCROLL_VIDEO_JOB_DEADLINE_MS = 10 * 60 * 1000;
-
-/**
- * How long finalize waits for a still-running media job before shipping without
- * it. NOT a blocker: the job keeps going in the background and stages late, and
- * the component re-polls a missing manifest for ~2 minutes after mount (plus the
- * next page load). This grace only exists so a FAST fal run lands inside the same
- * generation record — and, more importantly, inside the volume dehydrate.
- */
-export const SCROLL_VIDEO_FINALIZE_GRACE_MS = 10_000;
-
-/** Largest attachment we will inline as a `data:` URI for fal's `image_url`. */
-export const SCROLL_VIDEO_MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
-
-/** Everything the scroll-video eligibility rule looks at. */
-export interface ScrollVideoEligibilityInput {
-  /** The ENGINE's platform. Only the web (anton) half can carry a DOM canvas hero. */
-  platform: AstraPlatform;
-  /** The level STAGING CONFIRMED on disk, never the requested one. */
-  motionLevel: MotionLevel;
-  /** Extend/convert-from-repo run (`spec.partial`). */
-  isPartial: boolean;
-  /** Composer "Admin panel" toggle — a data tool, not an experience site. */
-  adminPanel: boolean;
-  /**
-   * This run did NOT create the workspace (iterative/resume/extend): the page
-   * already exists, so dropping a hero into it is the refine path's job, not a
-   * silent US$-per-clip side effect of pressing Regenerate.
-   */
-  isResume: boolean;
-  /** `config.media.enabled` — false whenever FAL_API_KEY is empty. */
-  mediaEnabled: boolean;
-  /**
-   * The user ASKED for a film. Required — a film is a spend, and this flag is
-   * the authorisation for it.
-   *
-   * True comes from exactly one of three explicit acts, never from a planner
-   * inference: the composer's "Scroll film" switch (`scroll_film` on the
-   * request), words in the brief itself (`briefRequestsVideo`), or an
-   * affirmative answer to a clarifying question. See `userRequestedFilm`.
-   */
-  userRequestedFilm: boolean;
-}
-
-/**
- * May this run spend money on a scroll-video hero?
- *
- * Deliberately conjunctive and deliberately narrow — every clause is a path that
- * either cannot render the component (mobile), should not pay for one
- * (dashboards/admin panels), or already has a page (resume/extend). Exported for
- * unit testing; the table lives in `scroll-video-wiring.test.ts`.
- *
- * `userRequestedFilm` is the clause that makes this a spend authorisation
- * rather than a capability check. It used to be absent: any 'animated' or '3d'
- * web run was eligible, so the media planner's own guess at `wantsScrollVideo`
- * was the only thing standing between a plain website and a paid fal clip. Now
- * that motion is the baseline for EVERY website, that arrangement would buy a
- * film for essentially every generation. The user asks, or nothing is bought.
- */
-export function scrollVideoEligible(input: ScrollVideoEligibilityInput): boolean {
-  return (
-    input.mediaEnabled &&
-    input.userRequestedFilm &&
-    input.platform === 'web' &&
-    (input.motionLevel === 'animated' || input.motionLevel === '3d') &&
-    !input.isPartial &&
-    !input.adminPanel &&
-    !input.isResume
-  );
-}
-
-/**
- * Hand a produced clip to whoever is metering it, and report whether anyone was
- * listening. Exported (and this small) so the ONE property that matters can be
- * pinned without docker/fal: billing runs exactly once per clip, only after the
- * fal call actually succeeded, and a throwing hook cannot break the media job.
- *
- * `true` means the hook was invoked, not that credits are gone — the route's
- * hook is fire-and-forget by design (billing must never stall a generation), so
- * the deduction settles after this returns.
- */
-export function meterScrollVideoClip(onMediaClipGenerated?: (() => void) | undefined): boolean {
-  if (!onMediaClipGenerated) return false;
-  try {
-    onMediaClipGenerated();
-    return true;
-  } catch {
-    // A hook that throws means nothing was billed — the caller logs the clip as
-    // unmetered rather than claiming a charge that never happened.
-    return false;
-  }
-}
-
-/**
- * Clips this generation may produce. `config.media.maxPerGeneration` had no
- * reader before this — a cap that only exists in config is worse than none — so
- * it is enforced HERE and the orchestration is structurally incapable of firing
- * fal twice (one call site, one retained promise). Anything < 1 (or NaN from a
- * bad env value) means the feature is off for this run.
- */
-export function scrollVideoClipBudget(maxPerGeneration: number): number {
-  if (!Number.isFinite(maxPerGeneration)) return 0;
-  const cap = Math.trunc(maxPerGeneration);
-  return cap < 1 ? 0 : 1;
-}
-
-/**
- * May this run inject the deterministic 3D scene block?
- *
- * `'3d'` ONLY: the 'animated' tier stages the same template but its prompt never
- * orders a 3D hero (see buildAstraPrompt), so naming a scene there would send the
- * model importing `components/three/*` on a 2D page. Unlike the scroll video this
- * is pure string work — free, deterministic, no network — so it also applies on
- * the refine turn.
- */
-export function sceneBlockEligible(input: {
-  platform: AstraPlatform;
-  motionLevel: MotionLevel;
-  isPartial: boolean;
-  adminPanel: boolean;
-  /**
-   * The "3D" build type's interactive-scenes switch. Absent ⇒ true, which is
-   * what a bare 3D run (or an API client that never sends the field) gets.
-   * False only when the user deliberately turned scenes off to get a
-   * film-only page.
-   */
-  interactive3d?: boolean | undefined;
-}): boolean {
-  return (
-    input.platform === 'web' &&
-    input.motionLevel === '3d' &&
-    input.interactive3d !== false &&
-    !input.isPartial &&
-    !input.adminPanel
-  );
-}
-
-/**
- * Did the USER ask for a scroll film? The single place the three explicit
- * authorisations are combined, so no call site can invent a fourth.
- *
- * Note what is NOT here: anything the media planner inferred. The planner
- * decides what a film should look like, never whether to buy one.
- */
-export function userRequestedFilm(input: {
-  /** The composer's "Scroll film" switch (`scroll_film` on the request). */
-  requestedByComposer?: boolean | undefined;
-  /** The brief itself asks for video/film/footage or describes a camera move. */
-  requestedInBrief: boolean;
-  /** An affirmative answer to a clarifying question about a scroll film. */
-  requestedInAnswers?: boolean | undefined;
-}): boolean {
-  return (
-    input.requestedByComposer === true ||
-    input.requestedInBrief ||
-    input.requestedInAnswers === true
-  );
-}
-
-/**
- * True when `matchScene` found NO evidence in the prompt and fell back to the
- * abstract default. On a GREENFIELD build that fallback is still the better
- * answer (a deterministic choice beats the model guessing), but on a REFINE turn
- * the "prompt" is something like "make the hero bolder" — which matches nothing,
- * and an unconditional block would then order the model to re-skin a site that
- * already has a deliberate scene. Keyed off the rationale format matchScene
- * documents (`matched "x", "y" (score N)`), and pinned by a test that runs the
- * real matcher on both a matching and a non-matching brief.
- */
-export function sceneMatchIsFallback(match: SceneMatch): boolean {
-  return !/\(score \d+\)/.test(match.rationale);
-}
-
-/** One host file → its container destination, for the media staging tar. */
-export interface MediaStagingFile {
-  /** Absolute path on the HOST, inside the job's temp workDir. */
-  hostPath: string;
-  /** Container-absolute destination path. */
-  containerPath: string;
-}
-
-/**
- * Container-absolute directory the scroll-video slot occupies for one web output
- * dir (`/app` when single, `/app/website` when the project is dual).
- */
-export function scrollVideoTargetDir(webOutputDir: string): string {
-  return `${webOutputDir.replace(/\/+$/, '')}/${SCROLL_VIDEO_SLOT_DIR}`;
-}
-
-/** Zero-padded, 1-based frame file name — `frame-0001.webp`. */
-export function scrollVideoFrameName(index1Based: number, ext: string): string {
-  return `frame-${String(index1Based).padStart(4, '0')}.${ext}`;
-}
-
-/**
- * THE LAYOUT MAPPING. `resolveScrollVideo` reports its output through
- * `framesDir` (frames + manifest) and `posterPath` (poster) — which is what this
- * reads, so it is correct whether the producer writes them side by side or in a
- * `frames/` subdirectory. The generated component reads them ALL FLAT under one
- * URL prefix, so everything lands directly in `<webOutputDir>/public/media/hero/`.
- *
- * Order is load-bearing:
- *   1. `poster.webp`      — so a partial drop still paints something,
- *   2. `frame-0001…N`     — the full-size sequence,
- *   3. `m/frame-0001…N`   — the phone-sized rung, when one was produced,
- *   4. `manifest.json`    — LAST, because its presence is the ready-signal the
- *                           component polls for; shipping it first would make the
- *                           canvas start requesting frames that are not there yet.
- *
- * The mobile rung sits BEFORE the manifest for that same reason and AFTER the
- * full-size one for a second: the manifest is what tells the component the rung
- * exists, so as long as it lands last the component can never ask for an `m/`
- * frame that has not been staged.
- *
- * `video.mp4` is NEVER in this list: it is the intermediate the frames were
- * decoded from (tens of MB), and nothing in the generated site loads it. Explicit
- * per-file patterns, never a blanket directory copy, for exactly that reason.
- */
-export function planScrollVideoStaging(
-  asset: ScrollVideoAsset,
-  webOutputDir: string,
-): MediaStagingFile[] {
-  const dir = scrollVideoTargetDir(webOutputDir);
-  const files: MediaStagingFile[] = [
-    { hostPath: asset.posterPath, containerPath: `${dir}/${SCROLL_VIDEO_POSTER_FILE}` },
-  ];
-  for (let i = 1; i <= asset.frameCount; i += 1) {
-    const name = scrollVideoFrameName(i, asset.ext);
-    files.push({
-      hostPath: nodePath.join(asset.framesDir, name),
-      containerPath: `${dir}/${name}`,
-    });
-  }
-  const mobile = asset.mobile;
-  if (mobile) {
-    for (let i = 1; i <= mobile.frameCount; i += 1) {
-      const name = scrollVideoFrameName(i, asset.ext);
-      files.push({
-        hostPath: nodePath.join(asset.framesDir, mobile.path, name),
-        containerPath: `${dir}/${mobile.path}/${name}`,
-      });
-    }
-  }
-  files.push({
-    hostPath: nodePath.join(asset.framesDir, SCROLL_VIDEO_MANIFEST_FILE),
-    containerPath: `${dir}/${SCROLL_VIDEO_MANIFEST_FILE}`,
-  });
-  return files;
-}
-
-// The watchdog budgets and the no-write ceiling moved with the turn they bound,
-// into run/turn.ts. Re-exported: motion-watchdog.test.ts pins them from here.
-export { THREE_D_NO_WRITE_MULTIPLIER, astraWatchdogBudgets } from '../run/turn.js';
-
-/**
- * The message a user gets when the film died AFTER the poster was staged.
- *
- * This is the state that has cost the most debugging time on this feature, and
- * it cost it because it is INVISIBLE: `poster.webp` is staged synchronously, so
- * the page renders with a background image and simply never scrubs. From the
- * outside that is indistinguishable from a broken component, a bad camera prompt
- * or an unsupported browser — and the actual cause (fal rejected the request, the
- * clip would not decode, the frames did not stage) is only in a server log the
- * person looking at the page cannot read.
- *
- * The old text was one grey line among hundreds of build chunks:
- * `[media] video generation failed — shipping poster-only`. Across five runs
- * nobody could say afterwards whether it had appeared. A banner is not noise
- * here — it is the difference between a diagnosable failure and five more runs
- * of guessing.
- *
- * Deliberately says WHICH stage gave up, because the three outcomes have three
- * different fixes and the user can act on none of them without being told which
- * one happened.
- */
-export function posterOnlyBanner(
-  outcome: 'failed' | 'deadline' | 'threw',
-  elapsedMs: number,
-  detail?: string,
-): string {
-  const seconds = Math.round(elapsedMs / 1000);
-  const cause =
-    outcome === 'deadline'
-      ? `The media job ran past its ${Math.round(SCROLL_VIDEO_JOB_DEADLINE_MS / 60000)}-minute\n` +
-        `  deadline (${seconds}s elapsed) and was abandoned.`
-      : outcome === 'threw'
-        ? `The media job threw: ${(detail ?? 'unknown error').slice(0, 120)}`
-        : 'fal did not return a usable clip, or the clip could not be\n' +
-          '  decoded into frames, or the frames failed to stage.';
-  return (
-    '\n' +
-    '════════════════════════════════════════════════════════════\n' +
-    '  SCROLL FILM FAILED — the page is showing the POSTER ONLY\n' +
-    `  ${cause}\n` +
-    '  The background will NOT move on scroll. This is a media\n' +
-    '  failure, not a bug in the page the model built.\n' +
-    '  Server log: grep scroll_video_ in the core-services log.\n' +
-    '════════════════════════════════════════════════════════════\n'
-  );
-}
+// The scroll film's pure rules moved to run/media-policy.ts, beside the I/O in
+// run/media.ts that acts on them. Re-exported: scroll-video-wiring.test.ts and
+// motion-routing.test.ts pin them from this path.
+export * from '../run/media-policy.js';
 
 // What one turn's traffic cost in WALL TIME, and the no-write budget derived
 // from it - both moved to run/turn.ts with their only caller. Re-exported.
@@ -1531,17 +1189,7 @@ export function terminalReasonForTermination(
   return 'failed';
 }
 
-/** Classify the EXISTING half of a cloned repo from a /app marker probe: an
- *  Expo / React-Native repo (`expo` in the probe) ⇒ Dax (mobile); else Anton. */
-export function existingEngineFromWorkspaceProbe(probeStdout: string): ProjectEngine {
-  return /\bexpo\b/i.test(probeStdout) ? 'mobile' : 'web';
-}
-
-/** The two named subfolders a DUAL (web+mobile) ENGINE layout uses — the dirs an
- *  engine writes to. `/app/backend` is a third sibling the restructure can create
- *  for a cloned monorepo's own backend, but no engine targets it; the full list
- *  lives in workspace-layout's APP_LAYOUT_DIRS. */
-export const DUAL_LAYOUT_SUBDIRS = ['website', 'mobile-app'] as const;
+export { DUAL_LAYOUT_SUBDIRS, existingEngineFromWorkspaceProbe } from '../run/layout.js';
 
 /**
  * Container-absolute directory where verbatim attachment bytes should be
@@ -1584,20 +1232,20 @@ export { buildRestructureScript, classifyRestructureOutcome } from './workspace-
 
 export class SandboxPipelineService {
   private readonly volumes: VolumeService;
-  private readonly neon: NeonClient;
+  readonly neon: NeonClient;
   /**
    * HOST-SIDE database access for schema verification + the DDL fallback apply.
    * It lives here, not in the container, precisely because core-services has
    * unrestricted egress while the sandbox's allowlist has historically not opened
    * Postgres/5432 — see schema-apply.ts.
    */
-  private readonly schemaDb: SchemaDb & SchemaColumnDb = createSchemaDb();
+  readonly schemaDb: SchemaDb & SchemaColumnDb = createSchemaDb();
   /**
    * Host-side access to the app's `md_admin` content schema (P5 slice 1). Same
    * reasoning as schemaDb: it must reach Neon from core-services, not from inside
    * the egress-restricted sandbox. Inert unless `config.adminScaffold.enabled`.
    */
-  private readonly adminContentDb: AdminContentDb = createAdminContentDb();
+  readonly adminContentDb: AdminContentDb = createAdminContentDb();
   /**
    * FIX-1a — at most one bounded background watcher per project, keyed by
    * projectId. Armed by hydrateAndBootPreview when a dual resume's mobile lane
@@ -1744,7 +1392,7 @@ export class SandboxPipelineService {
    * path that quietly no-ops under test is exactly the shape of the bug this
    * closes.
    */
-  private get cancelRegistry(): GenerationCancelRegistry {
+  get cancelRegistry(): GenerationCancelRegistry {
     this.cancelRegistryRef ??= new GenerationCancelRegistry(this.redis, this.log);
     return this.cancelRegistryRef;
   }
@@ -1769,9 +1417,7 @@ export class SandboxPipelineService {
 
   /** Expand a stored `ProjectEngine` into the set of concrete engines it owns. */
   private expandEngine(engine: ProjectEngine | null | undefined): Set<Lane> {
-    if (engine === 'both') return new Set<Lane>(['web', 'mobile']);
-    if (engine === 'web' || engine === 'mobile') return new Set<Lane>([engine]);
-    return new Set<Lane>();
+    return expandEngine(engine);
   }
 
   /**
@@ -1799,28 +1445,7 @@ export class SandboxPipelineService {
     outputDirFor: (engine: Lane) => string;
     restructureFrom: 'website' | 'mobile-app' | null;
   } {
-    const existing = this.expandEngine(existingEngine);
-    const finalSet = new Set<Lane>([...existing, ...targetEngines]);
-    const isDual = finalSet.has('web') && finalSet.has('mobile');
-    const finalEngine: ProjectEngine = isDual
-      ? 'both'
-      : finalSet.has('mobile')
-        ? 'mobile'
-        : 'web';
-    const outputDirFor = (engine: Lane): string =>
-      isDual ? (engine === 'web' ? '/app/website' : '/app/mobile-app') : '/app';
-
-    // Incremental restructure only when the project WAS single (exactly one
-    // prior engine, its content at /app root) and this run makes it dual. If it
-    // was already dual, or stays single, the /app root is already in the right
-    // shape.
-    let restructureFrom: 'website' | 'mobile-app' | null = null;
-    const wasSingle = existing.size === 1;
-    if (isDual && wasSingle) {
-      restructureFrom = existing.has('web') ? 'website' : 'mobile-app';
-    }
-
-    return { finalEngine, isDual, outputDirFor, restructureFrom };
+    return decideOutputLayout(existingEngine, targetEngines);
   }
 
   /**
@@ -1830,17 +1455,7 @@ export class SandboxPipelineService {
    * ⇒ Dax (mobile); anything else ⇒ Anton (web/backend). Never throws.
    */
   private async detectExistingEngineFromWorkspace(containerId: string): Promise<ProjectEngine> {
-    try {
-      const r = await this.container.execCapture(
-        containerId,
-        'if [ -f /app/app.json ] || grep -qE \'"(expo|react-native)"[[:space:]]*:\' /app/package.json 2>/dev/null; ' +
-          'then echo expo; else echo web; fi',
-      );
-      return existingEngineFromWorkspaceProbe(r.stdout);
-    } catch (err) {
-      this.log.warn({ err, containerId }, 'detect_existing_engine_failed');
-      return 'web';
-    }
+    return await detectExistingEngineFromWorkspace(this, containerId);
   }
 
   /**
@@ -1869,93 +1484,7 @@ export class SandboxPipelineService {
     plan: RestructurePlan,
     log: { projectId: string; generationId: string },
   ): Promise<void> {
-    const subdir = plan.kind === 'whole' ? plan.subdir : 'website';
-    // ALREADY DONE? The marker is written only after a verified move, so its
-    // presence is the one authoritative "this workspace is already laid out"
-    // signal — stronger than the scripts' own skip-the-sibling-dirs guard, which
-    // cannot tell a finished split from a half-finished one.
-    const existing = parseLayoutMarker(
-      await this.makeExec(containerId)(buildLayoutMarkerReadScript()).catch(() => ''),
-    );
-    if (existing) {
-      this.log.info(
-        { ...log, containerId, gitRoot: existing.gitRoot, moves: existing.moves },
-        'incremental_restructure_already_applied',
-      );
-      return;
-    }
-    // T042: no ownership probe. /app is owned by ONE user and is not sticky, so
-    // the workspace owner can rename anything in it.
-    //
-    // What this replaces: /app was root-owned mode 1777, and the sticky bit
-    // permits a rename only to the entry's OWNER — with no capability exempting
-    // root. So the mover had to BE the owner, and the owner differed by
-    // provenance: greenfield was uid 1100, a clone by an older build was root.
-    // `chooseRestructureUser` probed the entries and picked the majority uid,
-    // warning when the tree was mixed and no single identity could move it all.
-    // With one owner there is no majority to compute and no mixed case to warn
-    // about.
-    const user = await this.detectWorkspaceUser(containerId);
-    // An EMPTY sibling dir is the fingerprint of a PRIOR failed attempt: the
-    // `mkdir` succeeded and every `mv` after it failed. One sweep as the owner
-    // clears it — /app is no longer sticky, so this no longer needs a second
-    // pass as root to cover whichever identity created it. `rmdir` refuses a
-    // non-empty dir, so a real prior restructure is never touched. Best-effort.
-    // A SPLIT additionally needs /app/website + /app/backend absent, because its
-    // moves are plain renames: an existing destination would nest the source
-    // inside it, which is the exact bug this layout removes.
-    const targets = plan.kind === 'whole' ? [subdir] : ['website', 'backend'];
-    const rmdir = targets.map((d) => `rmdir /app/${d} 2>/dev/null`).join('; ') + '; true';
-    await this.makeExec(containerId, user)(rmdir).catch(() => undefined);
-    // Run the mkdir AND the moves as that one identity, in a single script — the
-    // destination dir must be owned by whoever renames the entries into it.
-    const out = await this.makeExec(containerId, user)(buildPlanScript(plan)).catch(
-      (err: unknown) => `exec_failed: ${String(err)}`,
-    );
-    const outcome = classifyOutcome(out);
-    if (!outcome.ok) {
-      this.log.error(
-        { ...log, containerId, plan: plan.kind, subdir, user, ...outcome, out: out.slice(-1200) },
-        'incremental_restructure_failed',
-      );
-      throw new Error(
-        `Failed to restructure /app into ${targets.map((d) => `/app/${d}`).join(' + ')} ` +
-          `(exit=${String(outcome.exitCode)}, unmoved: ${outcome.leftover.join(', ') || 'unknown'}). ` +
-          `The workspace layout would be corrupt, so the generation is aborted.`,
-      );
-    }
-    // A SPLIT leaves .git at /app while its worktree content moved into sibling
-    // dirs, so git would report the whole repo deleted and an unrelated tree
-    // appeared. Re-syncing the index turns that into RENAMES, which delivery can
-    // cancel out against the recorded mapping. Best-effort: without it the PR is
-    // noisy, never wrong.
-    if (plan.kind === 'split') {
-      const reindex = await this.makeExec(containerId, user)(
-        buildLayoutReindexScript(plan.marker.gitRoot),
-      ).catch((err: unknown) => `exec_failed: ${String(err)}`);
-      if (!/__LAYOUT_REINDEX_EXIT=0/.test(reindex)) {
-        this.log.warn(
-          { ...log, containerId, out: reindex.slice(-600) },
-          'incremental_restructure_reindex_failed',
-        );
-      }
-    }
-    // Persist the mapping LAST: delivery reverses it to put the user's own repo
-    // paths back on the PR, and every consumer treats its absence as "no
-    // restructure happened", so it must only exist once the move truly succeeded.
-    const marker = await this.makeExec(containerId, user)(
-      buildLayoutMarkerWriteScript(plan.marker),
-    ).catch((err: unknown) => `exec_failed: ${String(err)}`);
-    if (!/__LAYOUT_MARKER_EXIT=0/.test(marker)) {
-      this.log.warn(
-        { ...log, containerId, out: marker.slice(-600) },
-        'incremental_restructure_marker_write_failed',
-      );
-    }
-    this.log.info(
-      { ...log, containerId, plan: plan.kind, user, moves: plan.marker.moves },
-      'incremental_restructure_done',
-    );
+    return await restructureExistingEngineDir(this, containerId, plan, log);
   }
 
   /**
@@ -4303,58 +3832,7 @@ export class SandboxPipelineService {
     backendPort: number;
     abortSignal?: AbortSignal | undefined;
   }): Promise<boolean> {
-    const readTail = async (): Promise<string> =>
-      spec.exec(backendLogTailScript(spec.workDir)).catch(() => '');
-
-    const healthy = await this.waitForBackendHealthy(
-      await this.reachableHost(spec.containerId),
-      spec.backendPort,
-      BACKEND_READY_TIMEOUT_MS,
-      spec.abortSignal,
-    );
-    if (!backendPortInUse(await readTail())) return healthy;
-    if (spec.abortSignal?.aborted) return false;
-
-    this.log.warn(
-      {
-        projectId: spec.projectId,
-        generationId: spec.generationId,
-        backendPort: spec.backendPort,
-        healthy,
-      },
-      'backend_port_squatted_reclaiming',
-    );
-    await this.bootMobileBackendBestEffort(
-      spec.exec,
-      spec.containerId,
-      spec.projectId,
-      spec.workDir,
-      spec.backendPort,
-      true,
-    ).catch((err: unknown) =>
-      this.log.warn({ err, projectId: spec.projectId }, 'backend_port_reclaim_relaunch_failed'),
-    );
-
-    const reHealthy = await this.waitForBackendHealthy(
-      await this.reachableHost(spec.containerId),
-      spec.backendPort,
-      BACKEND_READY_TIMEOUT_MS,
-      spec.abortSignal,
-    );
-    if (backendPortInUse(await readTail())) {
-      // Still cannot bind. Report NOT ready — a `backend_ready` here would be the
-      // precise lie this whole method exists to stop.
-      this.log.error(
-        {
-          projectId: spec.projectId,
-          generationId: spec.generationId,
-          backendPort: spec.backendPort,
-        },
-        'backend_port_reclaim_failed',
-      );
-      return false;
-    }
-    return reHealthy;
+    return await waitForSupervisedBackendHealthy(this, spec);
   }
 
   private async waitForBackendHealthy(
@@ -4363,13 +3841,7 @@ export class SandboxPipelineService {
     timeoutMs: number,
     abortSignal?: AbortSignal | undefined,
   ): Promise<boolean> {
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      if (abortSignal?.aborted) return false;
-      if (await this.probeBackendHealthy(host, backendPort)) return true;
-      if (Date.now() >= deadline) return false;
-      await new Promise((r) => setTimeout(r, BACKEND_POLL_INTERVAL_MS));
-    }
+    return await waitForBackendHealthy(this, host, backendPort, timeoutMs, abortSignal);
   }
 
   /**
@@ -4415,189 +3887,7 @@ export class SandboxPipelineService {
     onEvent?: ((eventName: string, data: string) => void) | undefined;
     abortSignal?: AbortSignal | undefined;
   }): Promise<void> {
-    const backendPort = spec.backendPort;
-    if (backendPort == null) return;
-
-    // As the workspace owner, never root. This exec is handed to
-    // `bootMobileBackendBestEffort`, whose first act is to KILL whatever holds
-    // :5000 — and the sandbox drops CAP_KILL (CapDrop: ALL), so a root exec
-    // cannot signal an astra-owned process and cannot even read its
-    // `/proc/<pid>/fd` to find it. The relaunch would have been a silent no-op.
-    // Same rule as `bootPreviewBestEffort` and the clean-build gate.
-    const exec = this.makeExec(spec.containerId, await this.detectWorkspaceUser(spec.containerId));
-    const present = parseBackendPresence(
-      await exec(backendPresenceScript(spec.workDir)).catch(() => ''),
-    );
-    // No `server/` workspace ⇒ nothing to enforce. Silence is correct here.
-    if (!present) return;
-
-    const markReady = async (): Promise<void> => {
-      await this.container
-        .setState(spec.projectId, { backendLane: 'ready', backendPort })
-        .catch((err: unknown) =>
-          this.log.warn({ err, projectId: spec.projectId }, 'backend_lane_state_write_failed'),
-        );
-      spec.onEvent?.(
-        'backend_ready',
-        JSON.stringify({ engine: spec.engine, data: { backendPort } }),
-      );
-    };
-
-    const readyCheck = {
-      exec,
-      containerId: spec.containerId,
-      projectId: spec.projectId,
-      generationId: spec.generationId,
-      workDir: spec.workDir,
-      backendPort,
-      ...(spec.abortSignal ? { abortSignal: spec.abortSignal } : {}),
-    };
-
-    if (await this.waitForSupervisedBackendHealthy(readyCheck)) {
-      this.log.info(
-        { projectId: spec.projectId, generationId: spec.generationId, backendPort },
-        'backend_ready',
-      );
-      await markReady();
-      return;
-    }
-    if (spec.abortSignal?.aborted) return;
-
-    const maxRepairs = this.config.agent.cleanBuildMaxRepairs;
-    let resumeSessionId = spec.resumeSessionId;
-
-    for (let attempt = 1; attempt <= maxRepairs; attempt++) {
-      if (spec.abortSignal?.aborted) return;
-      const tail = await exec(backendLogTailScript(spec.workDir)).catch(() => '');
-      // Classify (and quote to the model) only the CURRENT launch attempt. The
-      // supervisor appends across restarts, so a 40-line tail routinely carries
-      // two or three attempts and the model was being shown an error it had
-      // already fixed.
-      const attemptLog = lastLaunchSlice(tail);
-      const failure = classifyBackendFailure(attemptLog);
-      this.log.warn(
-        {
-          projectId: spec.projectId,
-          generationId: spec.generationId,
-          backendPort,
-          attempt,
-          kind: failure?.kind ?? 'unclassified',
-          backendLog: attemptLog.slice(-1500),
-        },
-        'backend_not_ready_repairing',
-      );
-      spec.onChunk?.(
-        `[api] the API server did not start — fixing (${attempt}/${maxRepairs})\n`,
-      );
-
-      const repair = await this.runOneEngineAstra({
-        bridgeIp: spec.bridgeIp,
-        port: spec.port,
-        containerId: spec.containerId,
-        engine: spec.engine,
-        platform: spec.platform,
-        motionLevel: spec.motionLevel,
-        projectId: spec.projectId,
-        generationId: spec.generationId,
-        userId: spec.userId,
-        prompt: renderBackendRepairPrompt(attemptLog, attempt, maxRepairs),
-        stage: 'astra_repair',
-        outputDir: spec.workDir,
-        ...(resumeSessionId ? { resumeSessionId } : {}),
-        onChunk: spec.onChunk,
-        onEvent: spec.onEvent,
-        abortSignal: spec.abortSignal,
-      });
-      // A cancelled repair means the user pressed stop — do not keep spending.
-      if (repair.killed) break;
-      // Same budget rule as the build gate: one more repair round is the most
-      // expensive remaining option, and a cap breach mid-edit leaves the server
-      // worse off than the failure we are chasing. Fall through to the honest
-      // "your API is down, here is why" message instead.
-      if (repair.spendCapped || repair.spendWinddown) {
-        this.log.warn(
-          {
-            projectId: spec.projectId,
-            generationId: spec.generationId,
-            attempt,
-            spendCapped: repair.spendCapped,
-          },
-          'backend_repair_stopping_on_budget',
-        );
-        break;
-      }
-
-      // ALWAYS relaunch after a repair turn — this used to be skipped when the
-      // port already answered, on the reasoning that "the repair turn may have
-      // started the server itself (it is told to)". It no longer is told to (see
-      // renderBackendRepairPrompt), and that skip was the step that shipped
-      // 9dd12d42: the model's env-less server answered the probe, so the platform
-      // never launched its own, and the app got an API with no DATABASE_URL. A
-      // server the platform did not start cannot have the credentials, so a
-      // healthy port is not a reason to skip — it is a reason to look at who owns
-      // it, which `bootMobileBackendBestEffort` now does before it launches.
-      await this.bootMobileBackendBestEffort(
-        exec,
-        spec.containerId,
-        spec.projectId,
-        spec.workDir,
-        backendPort,
-        true,
-      ).catch((err: unknown) =>
-        this.log.warn({ err, projectId: spec.projectId }, 'backend_relaunch_after_repair_failed'),
-      );
-
-      if (await this.waitForSupervisedBackendHealthy(readyCheck)) {
-        this.log.info(
-          { projectId: spec.projectId, generationId: spec.generationId, backendPort, attempt },
-          'backend_ready_after_repair',
-        );
-        spec.onChunk?.('[api] the API server is up\n');
-        await markReady();
-        return;
-      }
-
-      // Continue the SAME session across attempts when we can, so attempt 2
-      // remembers what attempt 1 already tried.
-      if (repair.sessionId && repair.contextTokens > 0) {
-        resumeSessionId =
-          sameInvocationResumeSessionId({
-            sessionId: repair.sessionId,
-            contextTokens: repair.contextTokens,
-          }) ?? undefined;
-      }
-    }
-
-    // UNRECOVERED. Everything above was best-effort; this is the final word, and
-    // it must not be silent. The user is about to be handed an app that cannot
-    // read or write anything, and a silent hand-off is exactly how that gets
-    // mistaken for a finished build.
-    if (spec.abortSignal?.aborted) return;
-    const tail = await exec(backendLogTailScript(spec.workDir)).catch(() => '');
-    const failure = classifyBackendFailure(tail);
-    this.log.warn(
-      {
-        projectId: spec.projectId,
-        generationId: spec.generationId,
-        backendPort,
-        kind: failure?.kind ?? 'unclassified',
-        backendLog: tail.slice(-2000),
-      },
-      'backend_unrecovered',
-    );
-    spec.onChunk?.(renderBackendDownWarning(tail));
-    spec.onEvent?.(
-      'backend_unhealthy',
-      JSON.stringify({
-        engine: spec.engine,
-        data: { backendPort, kind: failure?.kind ?? 'unclassified' },
-      }),
-    );
-    await this.container
-      .setState(spec.projectId, { backendLane: 'failed' })
-      .catch((err: unknown) =>
-        this.log.warn({ err, projectId: spec.projectId }, 'backend_lane_state_write_failed'),
-      );
+    return await enforceBackendReady(this, spec);
   }
 
   /**
@@ -6162,226 +5452,7 @@ export class SandboxPipelineService {
     onMediaClipGenerated?: (() => void) | undefined;
     onChunk?: ((text: string) => void) | undefined;
   }): Promise<{ promptBlock: string; job: Promise<void> | null }> {
-    const NONE: { promptBlock: string; job: Promise<void> | null } = { promptBlock: '', job: null };
-    const ctx = { projectId: spec.projectId, generationId: spec.generationId };
-
-    // The cap is enforced HERE, before anything is spent. One call site, one
-    // retained promise ⇒ structurally impossible to fire fal twice for one run.
-    if (scrollVideoClipBudget(this.config.media.maxPerGeneration) < 1) {
-      this.log.info(
-        { ...ctx, maxPerGeneration: this.config.media.maxPerGeneration },
-        'scroll_video_disabled_by_cap',
-      );
-      return NONE;
-    }
-
-    // FFMPEG PREFLIGHT, before the classifier and long before fal.
-    //
-    // resolveScrollVideo checks this too (it is the module that needs the
-    // binary), but by the time it runs we have already paid for a clip. Checking
-    // here as well costs one stat() and turns the most confusing failure this
-    // feature has into a sentence: the user sees a poster that never scrubs and
-    // has no way to know the cause is a missing binary on the host rather than a
-    // broken component.
-    //
-    // `.npmrc` sets ignore-scripts=true, so ffmpeg-static's postinstall never
-    // downloads its payload — `require('ffmpeg-static')` returns a path that does
-    // not exist. A resolved path is therefore not proof; the file has to be there.
-    const ffmpegBin = resolveFfmpegPath(this.config.media.ffmpegPath || undefined);
-    if (ffmpegBin === null || !existsSync(ffmpegBin)) {
-      this.log.warn(
-        { ...ctx, ffmpeg_path: ffmpegBin ?? '(none resolved)' },
-        'scroll_video_no_ffmpeg_binary',
-      );
-      spec.onChunk?.(
-        '\n' +
-          '════════════════════════════════════════════════════════════\n' +
-          '  NO SCROLL FILM — ffmpeg is not available on this server\n' +
-          '  A clip cannot be decoded into scroll frames without it, so\n' +
-          '  no film was generated and you have NOT been charged for one.\n' +
-          '  Fix: install ffmpeg and set FFMPEG_PATH to its absolute path.\n' +
-          '  (ffmpeg-static ships no binary here — .npmrc sets ignore-scripts.)\n' +
-          '════════════════════════════════════════════════════════════\n',
-      );
-      return NONE;
-    }
-
-    // Owns the temp dir until the background job takes it over (see below).
-    let workDir: string | null = null;
-    try {
-      const intent = await planMediaIntent(spec.prompt, {
-        apiKey: this.config.openrouter.apiKey,
-        model: this.config.openrouter.classifierModel,
-        timeoutMs: this.config.openrouter.timeoutMs,
-        appUrl: this.config.github.frontendUrl,
-        log: this.log,
-        filmAlreadyRequested: spec.filmRequestedOutsideBrief === true,
-        ...(((): { onUsage?: (u: RecordedUsage) => void } => {
-          const sink = this.sideCallSink(
-            // No userId on this spec. The ledger's user_id is a convenience for
-            // per-user roll-ups; generation_id + project_id are what the cost
-            // panel actually joins on, so an empty string here loses nothing that
-            // is read, and inventing a wrong id would be worse than omitting one.
-            { generationId: spec.generationId, projectId: spec.projectId, userId: '' },
-            'media_plan',
-          );
-          return sink ? { onUsage: sink } : {};
-        })()),
-      });
-      if (!intent.wantsScrollVideo) {
-        // Reaching here means the classifier could not describe a shot for a
-        // film the user already asked for (eligibility gates on an explicit
-        // request now — see scrollVideoEligible). Usually an unusable response:
-        // no subject to film, or an empty motion brief. Ship the site without a
-        // film rather than firing fal on empty strings. ZERO user-visible
-        // noise: no chunk, no question, no staged files, no prompt block.
-        this.log.info({ ...ctx }, 'scroll_video_not_wanted');
-        return NONE;
-      }
-
-      // Re-checked after the (network-bound) intent call and again before the
-      // fal call: the user may have pressed Stop while it was in flight, and
-      // every step past here either asks them something or costs money.
-      if (spec.abortSignal?.aborted) {
-        this.log.info({ ...ctx }, 'scroll_video_abandoned_cancelled_pre_source');
-        return NONE;
-      }
-
-      const dir = await mkdtemp(nodePath.join(tmpdir(), `astra-scrollvideo-${spec.generationId}-`));
-      workDir = dir;
-
-      const sourced = await this.sourceScrollVideoImage(intent, dir, spec);
-      if (!sourced) {
-        // No attachment, no candidates, or the download failed. Silent
-        // feature-off — the build proceeds exactly as it would have.
-        this.log.info({ ...ctx, query: intent.imageQuery }, 'scroll_video_no_source_image');
-        return NONE;
-      }
-
-      // POSTER FIRST, synchronously. This is what guarantees the component has
-      // something real to paint even if fal is slow, fails, or the whole clip
-      // never arrives — the difference between a poster-only hero and the
-      // code-drawn placeholder gradient.
-      const targetDir = scrollVideoTargetDir(spec.webOutputDir);
-      await this.stageMediaFiles(spec.containerId, [
-        {
-          containerPath: `${targetDir}/${SCROLL_VIDEO_POSTER_FILE}`,
-          content: sourced.posterBytes,
-        },
-      ]);
-      this.log.info(
-        {
-          ...ctx,
-          source: sourced.source,
-          targetDir,
-          bytes: sourced.posterBytes.length,
-          // KNOWN GAP, recorded rather than swallowed: the Unsplash download
-          // trigger is fired (the API requirement), but the hero prompt block is
-          // owned by services/media/renderScrollVideoPrompt and carries no
-          // attribution line, so a stock-photo hero currently ships uncredited.
-          // Logged here so any given build's credit is recoverable. See report.
-          ...(sourced.attribution ? { unsplash_attribution: sourced.attribution } : {}),
-        },
-        'scroll_video_poster_staged',
-      );
-      // Last gate before the paid call — askImageChoice can have blocked for up
-      // to five minutes, and a Stop pressed during it must not still buy a clip.
-      if (spec.abortSignal?.aborted) {
-        this.log.info({ ...ctx }, 'scroll_video_abandoned_cancelled_pre_fal');
-        return NONE;
-      }
-      spec.onChunk?.('[media] generating scroll video…\n');
-
-      // A2 — the camera move is a DETERMINISTIC choice from a closed vocabulary
-      // (camera-moves.ts), not freeform text re-invented by the classifier on
-      // every run. The LLM still owns the subject and the photographic brief;
-      // it no longer owns the camera.
-      const camera = pickCameraMove(spec.prompt, intent.subject);
-      // …and the move is now only the STYLE of the journey, not the whole of it.
-      // A single move stretched across a whole page of scrolling is one verb —
-      // measured as "just a car moving ahead". The journey opens somewhere wide,
-      // crosses the space, and lands on a composed frame, all inside the same
-      // unbroken take: the planner proposes the sequence (so two briefs give two
-      // different films) and the host validates it against the closed vocabulary
-      // and falls back to the deterministic per-move default. See
-      // services/media/camera-choreography.ts.
-      const { beats, fromPlanner } = resolveChoreography(camera.move, intent.shot);
-      const journey = renderChoreography({
-        beats,
-        subject: intent.subject,
-        environment: intent.environment,
-        durationSeconds: this.config.media.durationSeconds,
-        move: camera.move,
-      });
-      // …EXCEPT when the author described the shot themselves. A composed journey
-      // is a good generic film and a poor transcription: "starts outside the car
-      // and moves into the cabin" selects `fly-through`, whose beats are written
-      // for architecture, and the model rendered a sweep PAST the car. The
-      // planner's own motionPrompt is the brief's shot in the model's language,
-      // so prefer it and only guarantee the no-cuts property.
-      const explicitMotion = camera.explicit ? withNoCuts(intent.motionPrompt) : '';
-      // `journey` is empty only when the beats resolved to nothing, which
-      // resolveChoreography cannot currently produce — the per-move default is
-      // never empty. Falling back to the single-move fragment rather than
-      // shipping an empty motion prompt keeps that a style regression instead of
-      // a fal call on an empty string.
-      const composed = journey !== '' ? journey : camera.motionPrompt;
-      const motionPrompt = explicitMotion !== '' ? explicitMotion : composed;
-      this.log.info(
-        {
-          ...ctx,
-          move: camera.move,
-          rationale: camera.rationale,
-          beats,
-          beatSource: fromPlanner ? 'planner' : 'default',
-          environment: intent.environment,
-          motionSource: explicitMotion !== '' ? 'brief' : 'choreography',
-        },
-        'scroll_video_camera_move',
-      );
-
-      // Hand the temp dir to the background job and stop owning it here, so the
-      // `finally` below cannot delete a directory the job is still writing into.
-      const job = this.runScrollVideoJob({
-        ...ctx,
-        containerId: spec.containerId,
-        webOutputDir: spec.webOutputDir,
-        workDir: dir,
-        imageUrl: sourced.imageUrl,
-        motionPrompt,
-        ...(spec.abortSignal ? { abortSignal: spec.abortSignal } : {}),
-        ...(spec.mediaSpend ? { mediaSpend: spec.mediaSpend } : {}),
-        ...(spec.onMediaClipGenerated
-          ? { onMediaClipGenerated: spec.onMediaClipGenerated }
-          : {}),
-        ...(spec.onChunk ? { onChunk: spec.onChunk } : {}),
-      }).catch((err: unknown) => {
-        // Belt AND braces: runScrollVideoJob already has a total error boundary,
-        // so reaching here would be a bug — but an unhandled rejection on a
-        // fire-and-forget promise takes the whole worker down, and no media
-        // feature is worth that.
-        this.log.error({ err, ...ctx }, 'scroll_video_job_unhandled');
-      });
-      workDir = null;
-
-      return {
-        // hasVideo:false — the frames are still being produced. The block's
-        // poster-only wording tells the model exactly that, and the component
-        // already handles the arriving-late case.
-        promptBlock: renderScrollVideoPrompt(SCROLL_VIDEO_PUBLIC_PATH, {
-          frameCount: this.config.media.frameCount,
-          hasVideo: false,
-        }),
-        job,
-      };
-    } catch (err) {
-      this.log.warn({ err, ...ctx }, 'scroll_video_prepare_failed_continuing');
-      return NONE;
-    } finally {
-      if (workDir) {
-        await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
-      }
-    }
+    return await prepareScrollVideoHero(this, spec);
   }
 
   /**
@@ -6426,165 +5497,7 @@ export class SandboxPipelineService {
     /** Unsplash credit line for the chosen photo; absent for the other sources. */
     attribution?: string;
   } | null> {
-    const ctx = { projectId: spec.projectId, generationId: spec.generationId };
-
-    // ── 1. The user's own image ──────────────────────────────────────────────
-    // Explicitly image-typed: today every allowed attachment content type is an
-    // image, but fal's `image_url` would simply fail on anything else, and this
-    // is the one place that assumption would be expensive to have wrong.
-    const attachment = spec.attachments?.find((a) => a.contentType.startsWith('image/'));
-    if (attachment) {
-      if (attachment.bytes > SCROLL_VIDEO_MAX_ATTACHMENT_BYTES) {
-        this.log.info(
-          { ...ctx, bytes: attachment.bytes, cap: SCROLL_VIDEO_MAX_ATTACHMENT_BYTES },
-          'scroll_video_attachment_too_large_falling_back_to_search',
-        );
-      } else {
-        try {
-          const buffer = await this.storage.downloadAssetBuffer(attachment.storageKey);
-          if (buffer.length > 0 && buffer.length <= SCROLL_VIDEO_MAX_ATTACHMENT_BYTES) {
-            spec.onChunk?.('[media] using your attached image for the scroll-video hero\n');
-            return {
-              imageUrl: `data:${attachment.contentType};base64,${buffer.toString('base64')}`,
-              // Staged as `poster.webp` even though these are PNG/JPEG bytes:
-              // the component hard-codes that filename, and `<img>` decoding is
-              // content-sniffed, not MIME-driven. It is also transient — the real
-              // WebP poster overwrites it the moment the clip lands.
-              posterBytes: buffer,
-              source: 'attachment',
-            };
-          }
-        } catch (err) {
-          this.log.warn({ err, ...ctx }, 'scroll_video_attachment_read_failed_falling_back');
-        }
-      }
-    }
-
-    // Reaching here means (1) produced nothing — no attachment, one over the
-    // size cap, or an unreadable download — so the remaining order is decided by
-    // the pure helper rather than by the shape of this function.
-    let plan = planHeroImageSource({
-      hasUsableAttachment: false,
-      imageGenEnabled: this.config.media.imageEnabled,
-      imagePrompt: intent.imagePrompt,
-    });
-
-    // ── 2. Generated hero keyframe (A1) ──────────────────────────────────────
-    if (plan.source === 'generated') {
-      // A SECOND paid fal call. The abort gates on either side of this function
-      // bracket the clip, not this — so re-check here, or a Stop pressed during
-      // the (network-bound) intent call still buys an image.
-      if (spec.abortSignal?.aborted) {
-        this.log.info({ ...ctx }, 'scroll_video_abandoned_cancelled_pre_image_gen');
-        return null;
-      }
-      const generated = await generateHeroImage(
-        // Both sizing dialects are sent: `image_size` suits the flux-pro enum
-        // models, `aspect_ratio` the ultra/Seedream/Imagen family (which is
-        // where the high-resolution stills come from). fal ignores whichever
-        // field a given model does not declare, so this stays swap-safe.
-        { prompt: intent.imagePrompt, aspectRatio: '16:9' },
-        {
-          apiKey: this.config.media.falApiKey,
-          model: this.config.media.imageModel,
-          timeoutMs: this.config.media.timeoutMs,
-          pollIntervalMs: this.config.media.pollIntervalMs,
-          imageSize: this.config.media.imageSize,
-          log: this.log,
-        },
-      );
-      // Counted on PRODUCTION, not on use: fal has already charged for the
-      // image by the time it hands back a URL, so a download that later fails
-      // must still show up in what this generation cost.
-      if (generated && spec.mediaSpend) spec.mediaSpend.generatedImages += 1;
-      const heroFile = generated ? nodePath.join(workDir, 'generated-hero') : '';
-      if (
-        generated &&
-        (await downloadToFile(generated.imageUrl, heroFile, {
-          timeoutMs: HERO_IMAGE_DOWNLOAD_TIMEOUT_MS,
-          log: this.log,
-        }))
-      ) {
-        spec.onChunk?.('[media] generated hero keyframe\n');
-        return {
-          imageUrl: generated.imageUrl,
-          posterBytes: await readFile(heroFile),
-          source: 'generated',
-        };
-      }
-      // DEGRADED, never dead: re-plan with generation off, which restores the
-      // full stock path INCLUDING its image-choice question.
-      this.log.warn(
-        // `generated` separates the two failure modes: fal never produced an
-        // image (false) vs it did and the CDN download failed (true).
-        { ...ctx, model: this.config.media.imageModel, generated: generated !== null },
-        'scroll_video_hero_image_gen_failed_falling_back_to_search',
-      );
-      plan = planHeroImageSource({
-        hasUsableAttachment: false,
-        imageGenEnabled: false,
-        imagePrompt: '',
-      });
-    }
-
-    // ── 3. Unsplash candidates (+ the user's pick) ───────────────────────────
-    const unsplashCfg = {
-      accessKey: this.config.unsplash.accessKey,
-      timeoutMs: this.config.unsplash.timeoutMs,
-      log: this.log,
-    };
-    const candidates = await searchImageCandidates(intent.imageQuery, 4, unsplashCfg);
-    if (candidates.length === 0) return null;
-
-    let chosen: UnsplashPhoto = candidates[0]!;
-    if (plan.askImageChoice && candidates.length >= 2 && spec.questionEmitter) {
-      // BLOCKS for up to 5 minutes by contract, and fails open: a timeout,
-      // a cancel, or an unpersistable set all resolve to the recommended
-      // (top-relevance) candidate rather than dropping the feature.
-      const picked = await askImageChoice({
-        projectId: spec.projectId,
-        generationId: spec.generationId,
-        candidates,
-        subject: intent.subject,
-        redis: this.redis,
-        log: this.log,
-        emitter: spec.questionEmitter,
-        isCancelled: () => spec.abortSignal?.aborted === true,
-      });
-      if (picked) chosen = picked.chosen;
-    }
-
-    // Unsplash ToS: trigger the download endpoint for the ONE photo actually
-    // used, never for the rejected candidates. Fire-and-forget — it must not
-    // gate the build, and it already swallows its own errors.
-    void triggerChosenDownload(chosen, unsplashCfg).catch(() => undefined);
-
-    const posterFile = nodePath.join(workDir, 'source-image');
-    const ok = await downloadToFile(chosen.url, posterFile, {
-      timeoutMs: this.config.unsplash.timeoutMs,
-      log: this.log,
-    });
-    if (!ok) {
-      this.log.warn({ ...ctx, photoId: chosen.id }, 'scroll_video_source_download_failed');
-      return null;
-    }
-    const posterBytes = await readFile(posterFile);
-    return {
-      // The SHARPEST variant, not the display one. fal's clip can only be as
-      // detailed as the still it animates, and the result is now scrubbed across
-      // a full-page background where a 1080px source is visibly soft. `fullUrl`
-      // is urls.full/raw capped at 1920 (unsplash.client.MAX_FULL_WIDTH) and
-      // degrades to `url`, so the `??` is belt-and-braces for a photo built by
-      // an older code path or a hand-made test double.
-      imageUrl: chosen.fullUrl ?? chosen.url,
-      // …the poster staged for the page stays the 1080px display URL that was
-      // just downloaded above: it is a transient placeholder the real WebP
-      // poster overwrites, and shipping a 1920px still for it would cost the
-      // visitor bytes for nothing.
-      posterBytes,
-      source: 'unsplash',
-      ...(chosen.attribution ? { attribution: chosen.attribution } : {}),
-    };
+    return await sourceScrollVideoImage(this, intent, workDir, spec);
   }
 
   /**
@@ -6613,32 +5526,7 @@ export class SandboxPipelineService {
     onMediaClipGenerated?: (() => void) | undefined;
     onChunk?: ((text: string) => void) | undefined;
   }): Promise<void> {
-    const ctx = { projectId: spec.projectId, generationId: spec.generationId };
-    const startedAt = Date.now();
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      const deadline = new Promise<'deadline'>((resolve) => {
-        timer = setTimeout(() => resolve('deadline'), SCROLL_VIDEO_JOB_DEADLINE_MS);
-        // Never hold the process open for a media job.
-        timer.unref?.();
-      });
-      const outcome = await Promise.race([this.produceAndStageScrollVideo(spec, ctx), deadline]);
-      this.log.info(
-        { ...ctx, outcome, latency_ms: Date.now() - startedAt },
-        'scroll_video_job_finished',
-      );
-      if (outcome === 'failed' || outcome === 'deadline') {
-        spec.onChunk?.(posterOnlyBanner(outcome, Date.now() - startedAt));
-      }
-    } catch (err) {
-      this.log.warn({ err, ...ctx }, 'scroll_video_job_failed');
-      spec.onChunk?.(posterOnlyBanner('threw', Date.now() - startedAt, (err as Error).message));
-    } finally {
-      if (timer) clearTimeout(timer);
-      // Unconditional: staged, skipped, failed or abandoned past the deadline,
-      // the clip + frames are tens of MB of host temp files.
-      await rm(spec.workDir, { recursive: true, force: true }).catch(() => undefined);
-    }
+    return await runScrollVideoJob(this, spec);
   }
 
   /** The actual produce → guard → stage sequence. See runScrollVideoJob. */
@@ -6660,111 +5548,7 @@ export class SandboxPipelineService {
     },
     ctx: { projectId: string; generationId: string },
   ): Promise<'staged' | 'skipped' | 'failed'> {
-    this.log.info(
-      { ...ctx, kind: 'scroll_video', count: 1, provider: 'fal', model: this.config.media.falModel },
-      'scroll_video_fal_call_started',
-    );
-    const asset = await resolveScrollVideo(
-      {
-        imageUrl: spec.imageUrl,
-        motionPrompt: spec.motionPrompt,
-        workDir: spec.workDir,
-      },
-      {
-        enabled: this.config.media.enabled,
-        apiKey: this.config.media.falApiKey,
-        model: this.config.media.falModel,
-        timeoutMs: this.config.media.timeoutMs,
-        pollIntervalMs: this.config.media.pollIntervalMs,
-        durationSeconds: this.config.media.durationSeconds,
-        frameCount: this.config.media.frameCount,
-        frameWidth: this.config.media.frameWidth,
-        mobileFrameWidth: this.config.media.mobileFrameWidth,
-        ffmpegPath: this.config.media.ffmpegPath || undefined,
-        log: this.log,
-      },
-    );
-    if (!asset) return 'failed';
-
-    // THE METERING POINT, and the only one: past this line fal has been paid,
-    // and every earlier return (not wanted, no source image, cancelled, fal
-    // failed) must leave the user's wallet untouched. Billing itself belongs to
-    // the route — this service knows the clip exists, not what it costs.
-    const metered = meterScrollVideoClip(spec.onMediaClipGenerated);
-    // Same line, the other ledger: the wallet is charged in credits above, and
-    // this is the USD tally that makes the reported generation cost the whole
-    // bill instead of just its OpenRouter half.
-    if (spec.mediaSpend) spec.mediaSpend.videoClips += 1;
-    const clipLog = {
-      ...ctx,
-      kind: 'scroll_video',
-      count: 1,
-      frames: asset.frameCount,
-      provider: 'fal',
-      model: this.config.media.falModel,
-      credit_cost: this.config.media.creditCost,
-    };
-    if (metered) {
-      this.log.info({ ...clipLog, metered: true }, '[media] clip generated (metered)');
-    } else {
-      // No hook wired (or it threw): the clip was produced and nothing was
-      // billed. Keep this a WARN — it is real spend leaving no ledger row.
-      this.log.warn(
-        { ...clipLog, unmetered: true },
-        '[media] clip generated (unmetered — no billing hook)',
-      );
-    }
-
-    if (spec.abortSignal?.aborted) {
-      this.log.info({ ...ctx }, 'scroll_video_staging_abandoned_cancelled');
-      return 'skipped';
-    }
-    if (!(await this.mediaContainerIsLive(spec.projectId, spec.containerId))) {
-      this.log.info({ ...ctx, containerId: spec.containerId }, 'scroll_video_staging_abandoned_container_gone');
-      return 'skipped';
-    }
-
-    // EXPLICIT per-file patterns, never a blanket directory copy: the workDir
-    // also holds `video.mp4`, the tens-of-MB intermediate the frames were decoded
-    // from, which nothing in the generated site ever loads.
-    const plan = planScrollVideoStaging(asset, spec.webOutputDir);
-    const manifest = plan[plan.length - 1];
-    if (!manifest) return 'failed';
-    const body = plan.slice(0, -1);
-
-    const payload: Array<{ containerPath: string; content: Buffer }> = [];
-    let framesStaged = 0;
-    for (const file of body) {
-      try {
-        payload.push({ containerPath: file.containerPath, content: await readFile(file.hostPath) });
-        if (file.containerPath.includes('/frame-')) framesStaged += 1;
-      } catch {
-        // A missing frame is survivable — the component paints whatever decoded
-        // and treats a 404 as a partial drop. A missing poster is too (the
-        // pre-staged source image is already sitting at that path).
-      }
-    }
-    if (framesStaged === 0) {
-      // No frames means no scrubbing, and publishing a manifest for a sequence
-      // that isn't there would put the component into a 404 loop.
-      this.log.warn({ ...ctx, planned: body.length }, 'scroll_video_no_frames_readable');
-      return 'failed';
-    }
-    await this.stageMediaFiles(spec.containerId, payload);
-
-    // Re-check immediately before the READY-SIGNAL: the frame copy above can take
-    // seconds, and publishing a manifest into a container that just died (or was
-    // reclaimed by another project) is the one write that actively misleads.
-    if (spec.abortSignal?.aborted) return 'skipped';
-    if (!(await this.mediaContainerIsLive(spec.projectId, spec.containerId))) return 'skipped';
-
-    // manifest.json LAST — its presence is what tells the component the sequence
-    // is complete and it may start requesting frames.
-    await this.stageMediaFiles(spec.containerId, [
-      { containerPath: manifest.containerPath, content: await readFile(manifest.hostPath) },
-    ]);
-    spec.onChunk?.(`[media] scroll video ready — ${framesStaged} frames staged\n`);
-    return 'staged';
+    return await produceAndStageScrollVideo(this, spec, ctx);
   }
 
   /**
@@ -6777,7 +5561,7 @@ export class SandboxPipelineService {
    * workspace). A missing row is treated as "no contradicting evidence" — the row
    * is written at claim time, but a DB hiccup must not disable staging on its own.
    */
-  private async mediaContainerIsLive(projectId: string, containerId: string): Promise<boolean> {
+  async mediaContainerIsLive(projectId: string, containerId: string): Promise<boolean> {
     return await mediaContainerIsLive(this, projectId, containerId);
   }
 
@@ -6794,7 +5578,7 @@ export class SandboxPipelineService {
    * so files land root-owned and mode 644. That is correct here — Next.js only
    * needs to READ them out of `public/`, and the model never edits them.
    */
-  private async stageMediaFiles(
+  async stageMediaFiles(
     containerId: string,
     files: Array<{ containerPath: string; content: Buffer }>,
   ): Promise<void> {
@@ -7177,7 +5961,7 @@ export class SandboxPipelineService {
    * a plain optional-spread and keeps this from being a reason a generation
    * fails. Rows are flushed once, by `flushPipelineSideCalls`.
    */
-  private sideCallSink(
+  sideCallSink(
     ctx: { generationId: string; projectId: string; userId: string; isRefinement?: boolean },
     stage: SpendStage,
   ): ((u: RecordedUsage) => void) | undefined {
@@ -7728,7 +6512,7 @@ export class SandboxPipelineService {
   }
 
   /** Idempotent — a no-op when no watcher is running for this project. */
-  private cancelMobileLaneWatcher(projectId: string): void {
+  cancelMobileLaneWatcher(projectId: string): void {
     const ac = this.mobileLaneWatchers.get(projectId);
     if (ac) {
       ac.abort();
@@ -8012,228 +6796,7 @@ export class SandboxPipelineService {
      */
     envInjected: boolean | null;
   }> {
-    // Only a DB-backed app has a real Drizzle schema. The web-crud-db template
-    // puts it at lib/db/schema.ts; tolerate the src/db/schema.ts convention too.
-    // A static site has neither (or no pgTable), so skip the Neon round-trip.
-    const hasSchema =
-      (
-        await exec(
-          `if grep -qs 'pgTable' ${workDir}/lib/db/schema.ts ${workDir}/src/db/schema.ts; then echo y; else echo n; fi`,
-        )
-      ).trim() === 'y';
-    if (!hasSchema) return { seedPending: false, dbProvisioned: false, envInjected: null };
-
-    // RESUME: skip the whole Neon round-trip when the schema is unchanged since the
-    // last VERIFIED apply AND the branch DSN is already in .env.local (both persist
-    // in the project volume). `drizzle-kit push` over Postgres/TLS is a 10-40s
-    // network round-trip even when it is a no-op "No changes" diff; a schema hash
-    // makes a pure resume free, while a refine that edited the schema (different
-    // hash) still re-pushes.
-    //
-    // The marker is `.vessel-schema-applied`, NOT the old `.vessel-schema-hash`. Every
-    // existing `.vessel-schema-hash` was written under the "push exited 0, therefore
-    // it applied" rule that this fix exists to kill — production has at least one
-    // app whose hash matches its schema while its database has no tables at all, and
-    // that file is exactly what makes the condition permanent. Switching the
-    // filename makes every already-affected app re-push and re-verify ONCE, then
-    // resume free again. See schema-apply.ts.
-    //
-    // THIS GUARD IS ALSO THE HEAL PATH for every app the sticky-`mv` bug shipped
-    // broken (see the env-write block below). Its second condition is
-    // `grep -qs '^DATABASE_URL=' .env.local` — so an app whose `.env.local` never
-    // received the DSN cannot take the SKIP branch however fresh its schema
-    // marker is: the guard says RUN, and the full injection below rewrites the
-    // file, now as root and now verified. Nothing needs to be done to those
-    // projects by hand; the next resume of each one repairs it. Do not "optimise"
-    // this condition away — a marker-only guard would make the damage permanent
-    // for exactly the projects that need the repair.
-    if (resume) {
-      const guard = (
-        await exec(
-          buildAppliedGuardCmd(
-            workDir,
-            ['lib/db/schema.ts', 'src/db/schema.ts'],
-            `grep -qs '^DATABASE_URL=' .env.local`,
-          ),
-        )
-      ).trim();
-      if (guard.endsWith('SKIP')) {
-        // TRAIN #22 — Kilnhouse (71466fbe): a marker-hash match proves schema.ts
-        // is unchanged; it does NOT prove the live DB ever caught up to it (some
-        // historical run stamped the marker without a push that actually landed —
-        // see schema-apply.ts's verifyMarkerAgainstLiveDb header). Probe the live
-        // DB for the tables/columns schema.ts declares before trusting the skip.
-        // Once per resume, only on this fast path, and read-only.
-        const dsn = await this.readDsnFromEnvFile(exec, workDir);
-        let freshness: Awaited<ReturnType<typeof verifyMarkerAgainstLiveDb>> | null = null;
-        if (dsn) {
-          try {
-            const source = await exec(
-              buildSchemaReadCmd(workDir, ['lib/db/schema.ts', 'src/db/schema.ts']),
-            ).catch(() => '');
-            freshness = await verifyMarkerAgainstLiveDb(dsn, source, this.schemaDb);
-          } catch (err) {
-            this.log.warn({ err, projectId }, 'schema_marker_freshness_probe_failed');
-          }
-        }
-
-        if (freshness?.fresh) {
-          this.log.info({ projectId }, 'resume_db_provision_skipped_unchanged_schema');
-          // The schema is unchanged, but a refine that only rewrote content/site.json
-          // still changed the app's editable SHAPE — so the admin manifest must be
-          // reconciled even on this fast path, or new sections would never appear in
-          // the panel. The DSN is already on disk (the guard just proved it), so this
-          // costs no Neon API round-trip.
-          await this.provisionAdminContentFromEnvFile(exec, projectId, workDir);
-          // Already-applied schemas can still have an unseeded database (the seed
-          // marker is separate), so let the post-ready seed probe decide.
-          // envInjected: true — not a no-op claim. The resume guard above only
-          // reaches this branch when `grep -qs '^DATABASE_URL=' .env.local`
-          // passed, so the DSN is provably on disk and re-writing it would be
-          // pure cost. That grep is also the HEAL for every app broken by the
-          // sticky-`mv` bug: without a DATABASE_URL the guard says RUN, and the
-          // full (now root-run, now verified) injection below repairs the file.
-          return { seedPending: true, dbProvisioned: true, envInjected: true };
-        }
-
-        // The marker lied — either the probe found tables/columns genuinely
-        // missing, or the probe itself could not run (no DSN on disk, a query
-        // that threw). Both fail toward a re-apply, the same "assume changed"
-        // convention reapplySchemaIfChanged already uses for its own guard-probe
-        // failures: a redundant re-apply is idempotent and cheap; a silent skip
-        // of a stale marker is the exact bug this fixes. Falls through below.
-        if (freshness && !freshness.fresh) {
-          this.log.warn(
-            { projectId, missingTables: freshness.missingTables, missingColumns: freshness.missingColumns },
-            'schema_marker_stale_reapplied',
-          );
-        }
-      }
-    }
-
-    // Reuse the app's existing Neon branch (branchCreateForApp is idempotent —
-    // it lists and returns the matching `app-<projectId>` branch's DSN).
-    let neonUrl: string | null = null;
-    try {
-      neonUrl = await this.neon.provisionForApp(projectId);
-    } catch (err) {
-      this.log.warn({ err, projectId }, 'db_provision_branch_lookup_failed');
-      return { seedPending: false, dbProvisioned: false, envInjected: null };
-    }
-    if (!neonUrl || neonUrl.includes('neon-stub')) {
-      // Neon unconfigured (dev/test): the app can't reach a real DB, so there's
-      // nothing to push and no DSN worth writing. The scaffold's empty
-      // DATABASE_URL stands.
-      this.log.info({ projectId }, 'db_provision_skipped_no_real_branch');
-      return { seedPending: false, dbProvisioned: false, envInjected: null };
-    }
-
-    // Make the branch DSN available to the running dev server. next dev auto-loads
-    // .env.local from its cwd; merge (drop any stale DATABASE_URL/NEON_URL first)
-    // so a resume with a rotated DSN refreshes cleanly rather than duplicating.
-    // Also inject a stable per-app AUTH_SECRET so the template's lib/auth.ts
-    // (HMAC-signed session cookie) works at runtime — it throws without it.
-    //
-    // ONE OWNER, AND PROVE IT LANDED. Both halves are load bearing, and neither
-    // used to be true.
-    //
-    // The incident: `/app` was mode 1777 — STICKY — and the app-credentials swap
-    // (root, at the start of every web build) created `.env.local` root-owned.
-    // In a sticky directory `rename(2)` over a file you do not own, in a
-    // directory you do not own, is EPERM without CAP_FOWNER, and the sandbox was
-    // CapDrop:ALL. This `mv` failed on EVERY DB-backed web generation for three
-    // days, silently, leaving `.env.local.next` beside an unchanged
-    // `.env.local`: the app rendered, and every database read 500'd.
-    //
-    // The first fix escalated this one write to root — the only identity that
-    // could satisfy the sticky check. T042 removed the condition instead: the
-    // agent and the dev server are the SAME uid, `/app` is theirs and is 0755,
-    // and no root writer creates files here. There is nothing to rename over and
-    // nothing to escalate. Do not reintroduce a root exec in this path.
-    //
-    // And it is now VERIFIED. `makeExec` discards exit codes, so the old
-    // `.catch()` could not fire for a shell failure: `db_provision_envwrite_failed`
-    // was unloggable by construction and the step went on to report ok:true.
-    // The command re-reads the live file and echoes a marker; no marker means the
-    // DSN is not in the app's environment, which is a provisioning FAILURE.
-    const authSecret = randomBytes(32).toString('hex');
-    const envWrite = buildEnvMergeCommand({
-      workDir,
-      tempTag: 'dsn',
-      set: [
-        ['DATABASE_URL', neonUrl],
-        ['NEON_URL', neonUrl],
-      ],
-      // PRESERVE, never rotate: AUTH_SECRET signs the template's session cookie,
-      // so a fresh one on each resume logs every user out of their own app.
-      preserve: [['AUTH_SECRET', authSecret]],
-    });
-    const envOut = await exec(envWrite).catch((err: unknown) => {
-      this.log.warn({ err, projectId }, 'db_provision_envwrite_failed');
-      return '';
-    });
-    const envInjected = envWriteVerified(envOut);
-    if (!envInjected) {
-      // ERROR, not warn: the app has a database it cannot reach. Carrying the
-      // command's stderr means the next occurrence names its own errno rather
-      // than needing a container to be caught alive.
-      this.log.error(
-        { projectId, workDir, out: envOut.slice(-400) },
-        'db_provision_envwrite_unverified',
-      );
-    }
-
-    // Apply the schema to the branch, then PROVE it landed before recording
-    // anything. drizzle-kit reads DATABASE_URL from the process env
-    // (drizzle.config.ts → process.env.DATABASE_URL), so it is passed inline
-    // (drizzle-kit does not load .env.local); --force skips the confirmation the
-    // TTY-less exec cannot answer; --no-install keeps npx offline (drizzle-kit
-    // ships in the baked template devDeps).
-    //
-    // Everything past the push — host-side verification against information_schema
-    // and, when the push did not actually apply, offline DDL generation + a
-    // host-side apply — lives in schema-apply.ts. Read its header for why exit 0
-    // was never proof and why the fallback does NOT re-use the in-container path.
-    const applied = await applySchemaWithVerification(
-      {
-        projectId,
-        dsn: neonUrl,
-        workDir,
-        schemaFiles: ['lib/db/schema.ts', 'src/db/schema.ts'],
-        migrationsOut: 'lib/db/migrations',
-        pushLogPath: '/tmp/db-push.log',
-      },
-      { exec, db: this.schemaDb, log: this.log },
-    );
-
-    // ADMIN PANEL (P5 slice 1) — create `md_admin` and seed the app's editable
-    // copy into it. Independent of the public-schema outcome above (content lives
-    // in its own schema and needs none of the app's tables), gated on the feature
-    // flag, and best-effort: a failure means "no admin panel for this app", never a
-    // failed generation. The seed is once-only — see admin-content-provision.ts for
-    // why re-seeding on a refine would be the worst bug in the feature.
-    await provisionAdminContent(
-      {
-        enabled: this.config.adminScaffold.enabled,
-        projectId,
-        dsn: neonUrl,
-        workDir,
-      },
-      { exec, db: this.adminContentDb, log: this.log },
-    ).catch((err: unknown) => {
-      this.log.warn({ err, projectId }, 'admin_content_provision_threw');
-      return undefined;
-    });
-
-    // A verified apply is the precondition for seeding: seeding an app whose tables
-    // do not exist just produces a confusing 500 in the seed route.
-    // BOTH conditions, not just the apply. A verified schema whose DSN never
-    // reached `.env.local` is a database the app cannot open: seeding it would
-    // 500 in the seed route, and reporting it as provisioned is what let the
-    // post-generation summary congratulate a build whose every data page was
-    // broken. See the env-write block above.
-    const provisioned = applied.status === 'verified' && envInjected;
-    return { seedPending: provisioned, dbProvisioned: provisioned, envInjected };
+    return await provisionAppDatabase(this, exec, projectId, workDir, resume);
   }
 
   /**
@@ -8266,44 +6829,7 @@ export class SandboxPipelineService {
     projectId: string,
     workDir: string,
   ): Promise<void> {
-    try {
-      const user = await this.detectWorkspaceUser(containerId);
-      const exec = this.makeExec(containerId, user);
-      const hasSchema =
-        (
-          await exec(
-            `if grep -qs 'pgTable' ${workDir}/lib/db/schema.ts ${workDir}/src/db/schema.ts; then echo y; else echo n; fi`,
-          )
-        ).trim() === 'y';
-      if (!hasSchema) return;
-
-      const dsn = (
-        await exec(
-          `grep -m1 '^DATABASE_URL=' ${workDir}/.env.local 2>/dev/null | ` +
-            `sed "s/^DATABASE_URL=//; s/^'//; s/'$//" || true`,
-        )
-      ).trim();
-      if (!dsn.startsWith('postgres')) {
-        this.log.warn({ projectId, containerId, workDir }, 'schema_reapply_skipped_no_dsn');
-        return;
-      }
-
-      await reapplySchemaIfChanged(
-        {
-          projectId,
-          dsn,
-          workDir,
-          schemaFiles: ['lib/db/schema.ts', 'src/db/schema.ts'],
-          migrationsOut: 'lib/db/migrations',
-          pushLogPath: '/tmp/db-push-refine.log',
-        },
-        { exec, db: this.schemaDb, log: this.log },
-      );
-    } catch (err) {
-      // Belt-and-braces: reapplySchemaIfChanged already fails open internally, but
-      // this wraps the DSN/hasSchema probes too, which can throw on a broken exec.
-      this.log.error({ err, projectId, containerId, workDir }, 'schema_reapply_post_refine_failed_open');
-    }
+    return await reapplySchemaAfterModelEdit(this, containerId, projectId, workDir);
   }
 
   /**
@@ -8316,13 +6842,7 @@ export class SandboxPipelineService {
     exec: (cmd: string) => Promise<string>,
     workDir: string,
   ): Promise<string | null> {
-    const dsn = (
-      await exec(
-        `grep -m1 '^DATABASE_URL=' ${workDir}/.env.local 2>/dev/null | ` +
-          `sed "s/^DATABASE_URL=//; s/^'//; s/'$//" || true`,
-      ).catch(() => '')
-    ).trim();
-    return dsn.startsWith('postgres') ? dsn : null;
+    return await readDsnFromEnvFile(this, exec, workDir);
   }
 
   /**
@@ -8335,16 +6855,7 @@ export class SandboxPipelineService {
     projectId: string,
     workDir: string,
   ): Promise<void> {
-    if (!this.config.adminScaffold.enabled) return;
-    const dsn = await this.readDsnFromEnvFile(exec, workDir);
-    if (!dsn) return;
-    await provisionAdminContent(
-      { enabled: true, projectId, dsn, workDir },
-      { exec, db: this.adminContentDb, log: this.log },
-    ).catch((err: unknown) => {
-      this.log.warn({ err, projectId }, 'admin_content_provision_threw');
-      return undefined;
-    });
+    return await provisionAdminContentFromEnvFile(this, exec, projectId, workDir);
   }
 
   /**
@@ -8466,27 +6977,7 @@ export class SandboxPipelineService {
     backendPort: number | undefined,
     gateOnServerDir?: string,
   ): Promise<void> {
-    if (gateOnServerDir) {
-      const present = (
-        await exec(`test -f ${gateOnServerDir}/server/package.json && echo y || echo n`).catch(
-          () => 'n',
-        )
-      ).trim();
-      if (present !== 'y') return;
-    }
-    const apiUrl = buildBackendUrl(projectId, backendPort ?? 5000, {
-      hostSuffix: this.config.preview.hostSuffix,
-      publicScheme: this.config.preview.publicScheme,
-      previewBaseUrl: this.config.docker.previewBaseUrl,
-      previewHost: this.config.docker.previewHost,
-    });
-    await exec(
-      `cd ${workDir} && ` +
-        `{ grep -vE '^(NEXT|EXPO)_PUBLIC_API_URL=' .env 2>/dev/null || true; } > .env.next && ` +
-        `printf 'EXPO_PUBLIC_API_URL=%s\\nNEXT_PUBLIC_API_URL=%s\\n' '${apiUrl}' '${apiUrl}' >> .env.next && ` +
-        `mv .env.next .env`,
-    ).catch((err: unknown) => this.log.warn({ err, projectId }, 'mobile_backend_app_envwrite_failed'));
-    this.log.info({ projectId, apiUrl, workDir }, 'mobile_backend_api_url_set');
+    return await writeCompanionApiEnv(this, exec, projectId, workDir, backendPort, gateOnServerDir);
   }
 
   async bootMobileBackendBestEffort(
@@ -8502,109 +6993,7 @@ export class SandboxPipelineService {
     // about.
     liveBackendTier = false,
   ): Promise<void> {
-    try {
-      const serverDir = `${workDir}/server`;
-      const hasBackend =
-        (await exec(`test -f ${serverDir}/package.json && echo y || echo n`)).trim() === 'y';
-      if (!hasBackend) return;
-
-      // 1. Write the app's API base URL into <workDir>/.env BEFORE the bundler runs.
-      // BOTH names: Expo inlines EXPO_PUBLIC_*, Next.js inlines NEXT_PUBLIC_*, and
-      // a partial run stages the same `server/` into either kind of repo. Note this
-      // file is gitignored in most repos — the PR gets its URL from the committed
-      // client module instead (see stagePartialApiClient).
-      await this.writeCompanionApiEnv(exec, projectId, workDir, backendPort);
-
-      // Publish the host-published backend port into the container state so the
-      // preview proxy's OPEN `api-<projectId>` lane can route to it (only a mobile
-      // app with a backend writes backendPort; the later running-state flip merges,
-      // preserving it). Skipped in local dev where there's no api- subdomain anyway.
-      if (backendPort !== undefined) {
-        await this.container
-          .setState(projectId, { backendPort, backendLane: 'starting' })
-          .catch((err: unknown) => this.log.warn({ err, projectId }, 'mobile_backend_state_write_failed'));
-      }
-
-      // D6 — arm the longer-lived tier. Done HERE (not at finalize) because this is
-      // the point at which we know a backend exists and has been launched, so an
-      // extend run that produced nothing never buys a container days of life. Marked
-      // before the readiness probe on purpose: the probe is fire-and-forget below,
-      // and the idle reaper's clock starts now.
-      if (liveBackendTier) {
-        await this.container.markLiveBackend(projectId);
-      }
-
-      // 2. Ensure the backend's node_modules resolves. On resume, /app/server is
-      // restored WITHOUT node_modules (dehydrate excludes it), so re-link the baked
-      // template — same trick stageMobileBackendTemplate uses at generation.
-      await exec(
-        `test -e ${serverDir}/node_modules || ` +
-          `ln -sfn /opt/resources/templates/mobile-backend/node_modules ${serverDir}/node_modules 2>/dev/null || true`,
-      ).catch(() => undefined);
-
-      // 3. Provision the backend DB (Neon) + write server/.env; get the runtime env.
-      const dbEnv = await this.provisionMobileBackend(exec, projectId, serverDir, resume);
-
-      // 4. Boot the backend on :5000 under the supervisor. Run tsx DIRECTLY (not
-      // `npm run dev`) so the app's own missing-module heal — which does
-      // `pkill -f 'npm run dev'` — can't kill the backend. Inject the DB env inline;
-      // single-quoted values keep the DSN's ?/&/= intact.
-      //
-      // FREE THE PORT FIRST, by socket ownership rather than by argv. The old
-      // `pkill -9 -f 'tsx src/index.ts'` here provably could not match the process
-      // holding :5000 — tsx re-execs the server as a child with a completely
-      // different argv — so a leftover (typically one the model started during a
-      // repair turn) survived, and every launch below then EADDRINUSE-looped while
-      // the leftover answered the health probe. See buildBackendPortFreeScript.
-      const freed = await exec(buildBackendPortFreeScript(BACKEND_INTERNAL_PORT)).catch(() => '');
-      const freedPids = parseFreedPids(freed);
-      if (freedPids.length > 0) {
-        this.log.info({ projectId, serverDir, freedPids }, 'mobile_backend_port_freed');
-      }
-      const envPrefix =
-        `PORT=${BACKEND_INTERNAL_PORT} ` +
-        (dbEnv
-          ? `DATABASE_URL='${dbEnv.databaseUrl}' NEON_URL='${dbEnv.databaseUrl}' AUTH_SECRET='${dbEnv.authSecret}' `
-          : '');
-      const backendStrategy: DevServerStrategy = {
-        command: `${envPrefix}CI=1 nohup node_modules/.bin/tsx src/index.ts > ${serverDir}/.backend.log 2>&1 &`,
-        cwd: serverDir,
-        expectedPort: BACKEND_INTERNAL_PORT,
-        label: 'npm-dev',
-      };
-      await this.launchSupervisedDevServer(exec, backendStrategy);
-
-      // 5. Confirm it answers on its host-published port (GET / <500), but do NOT
-      // block the app preview on it. The backend was already launched (step 4) and
-      // the app's EXPO_PUBLIC_API_URL is written (step 1), so Metro can bundle +
-      // serve while the backend finishes coming up (the app's apiFetch retries
-      // transient unavailability). Awaiting the up-to-90s readiness here needlessly
-      // delayed the app preview — worst on resume, where the app waited on the
-      // backend before Metro even started.
-      //
-      // THIS PROBE IS DIAGNOSTIC ONLY, and its `catch` is no longer the last word.
-      // It used to be: a backend that never came up produced exactly the warn line
-      // below and nothing else, while the generation reported success. The verdict
-      // now belongs to `enforceBackendReady`, which runs before Phase 3, repairs
-      // what it can, and tells the USER when it cannot. Keep this one for the early
-      // timeline in the logs; do not add user-facing behaviour here.
-      if (backendPort !== undefined) {
-        void this.waitForDevServer(await this.reachableHost(containerId), backendPort, {
-          maxWaitMs: 90_000,
-          checkProcess: async () => exec("ps aux | grep -E '[t]sx|[n]ode' | head -20 || true"),
-        })
-          .then(() => this.log.info({ projectId, backendPort }, 'mobile_backend_ready'))
-          .catch(async (err: unknown) => {
-            const tail = await exec(`tail -30 ${serverDir}/.backend.log 2>/dev/null || true`).catch(() => '');
-            this.log.warn(
-              { err, projectId, backendPort, backendLog: tail.slice(-1500) },
-              'mobile_backend_not_ready_continuing',
-            );
-          });
-      }
-    } catch (err) {
-      this.log.warn({ err, projectId, workDir }, 'mobile_backend_boot_failed_continuing');
-    }
+    return await bootMobileBackendBestEffort(this, exec, containerId, projectId, workDir, backendPort, resume, liveBackendTier);
   }
 
   /**
@@ -8623,94 +7012,7 @@ export class SandboxPipelineService {
     serverDir: string,
     resume: boolean,
   ): Promise<{ databaseUrl: string; authSecret: string } | null> {
-    // A backend the model left as the empty scaffold (no pgTable) still boots and
-    // serves /health — skip the Neon round-trip for it.
-    const hasSchema =
-      (await exec(`if grep -qs 'pgTable' ${serverDir}/src/db/schema.ts; then echo y; else echo n; fi`)).trim() === 'y';
-    if (!hasSchema) {
-      this.log.info({ projectId }, 'mobile_backend_no_schema_skip_provision');
-      return null;
-    }
-
-    // RESUME: skip the Neon round-trip + drizzle push when the schema is unchanged
-    // since the last boot AND server/.env already carries the branch DSN (both
-    // persist in the project volume). drizzle-kit push over Postgres/TLS is a
-    // 10-40s round-trip even for a no-op diff; reuse the persisted DSN + stable
-    // AUTH_SECRET so the backend still boots with a working DB. Mirrors the web
-    // provisionAppDatabase resume guard.
-    // The marker is `.vessel-schema-applied` (written only after a host-side
-    // verification proves the tables exist) — NOT the old `.vessel-schema-hash`,
-    // which recorded nothing more than "push exited 0". See schema-apply.ts.
-    if (resume) {
-      const persisted = (
-        await exec(
-          `cd ${serverDir} && ` +
-            `H=$( { cat src/db/schema.ts 2>/dev/null; } | sha256sum | cut -d' ' -f1 ); ` +
-            `PREV=$(cat ${SCHEMA_APPLIED_MARKER} 2>/dev/null || echo none); ` +
-            `DSN=$(grep -m1 '^DATABASE_URL=' .env 2>/dev/null | sed "s/^DATABASE_URL=//; s/'//g"); ` +
-            `SEC=$(grep -m1 '^AUTH_SECRET=' .env 2>/dev/null | sed "s/^AUTH_SECRET=//; s/'//g"); ` +
-            `if [ "$H" = "$PREV" ] && [ -n "$DSN" ]; then printf 'SKIP\\n%s\\n%s\\n' "$DSN" "$SEC"; else echo RUN; fi`,
-        )
-      ).trim();
-      if (persisted.startsWith('SKIP')) {
-        const lines = persisted.split('\n');
-        const databaseUrl = lines[1]?.trim() ?? '';
-        const authSecret = lines[2]?.trim() ?? '';
-        if (databaseUrl) {
-          this.log.info({ projectId }, 'mobile_backend_provision_skipped_unchanged_schema');
-          return { databaseUrl, authSecret };
-        }
-      }
-    }
-
-    let neonUrl: string | null = null;
-    try {
-      neonUrl = await this.neon.provisionForApp(projectId);
-    } catch (err) {
-      this.log.warn({ err, projectId }, 'mobile_backend_provision_lookup_failed');
-      return null;
-    }
-    if (!neonUrl || neonUrl.includes('neon-stub')) {
-      this.log.info({ projectId }, 'mobile_backend_provision_skipped_no_real_branch');
-      return null;
-    }
-
-    // Reuse a STABLE per-app AUTH_SECRET across restarts (a rotating one would
-    // invalidate every issued Bearer token). Read the existing value from
-    // server/.env, else generate one.
-    const prevSecret = (
-      await exec(
-        `grep -m1 '^AUTH_SECRET=' ${serverDir}/.env 2>/dev/null | sed "s/^AUTH_SECRET=//; s/'//g" || true`,
-      )
-    ).trim();
-    const authSecret = /^[0-9a-f]{16,}$/.test(prevSecret) ? prevSecret : randomBytes(32).toString('hex');
-
-    // Write server/.env (single-quoted values so the DSN's ?/&/= survive a later
-    // shell source; Neon DSNs never contain a single quote).
-    await exec(
-      `cd ${serverDir} && ` +
-        `printf "DATABASE_URL='%s'\\nNEON_URL='%s'\\nAUTH_SECRET='%s'\\nPORT=5000\\n" ` +
-        `'${neonUrl}' '${neonUrl}' '${authSecret}' > .env`,
-    ).catch((err: unknown) => this.log.warn({ err, projectId }, 'mobile_backend_envwrite_failed'));
-
-    // Apply the schema to the branch and VERIFY it landed before recording the
-    // resume marker — the companion backend's tables were applied by exactly the
-    // same trust-the-exit-code push that left a converted web app with an empty
-    // database, so it gets the same host-side verification + offline-DDL fallback.
-    // The backend still boots either way (its routes just 500 on a missing table),
-    // so this stays best-effort.
-    await applySchemaWithVerification(
-      {
-        projectId,
-        dsn: neonUrl,
-        workDir: serverDir,
-        schemaFiles: ['src/db/schema.ts'],
-        migrationsOut: 'src/db/migrations',
-        pushLogPath: '/tmp/mobile-backend-dbpush.log',
-      },
-      { exec, db: this.schemaDb, log: this.log },
-    );
-    return { databaseUrl: neonUrl, authSecret };
+    return await provisionMobileBackend(this, exec, projectId, serverDir, resume);
   }
 
   /**
@@ -9305,7 +7607,7 @@ export class SandboxPipelineService {
    * process is up and routing. Only a 5xx or a refused connection means it is
    * not. Never throws.
    */
-  private async probeBackendHealthy(host: string, backendPort: number): Promise<boolean> {
+  async probeBackendHealthy(host: string, backendPort: number): Promise<boolean> {
     try {
       const res = await fetch(`http://${host}:${backendPort}/`, {
         signal: AbortSignal.timeout(8_000),
@@ -9664,12 +7966,7 @@ export class SandboxPipelineService {
    * Idempotent: a no-op when there is no project_containers row.
    */
   async releaseProjectContainer(projectId: string): Promise<void> {
-    // Belt-and-suspenders: the watcher's own staleness check would notice this
-    // within one poll interval anyway (getState no longer matches once the row
-    // is destroyed), but cancel it immediately here rather than leaving it to
-    // poll a container we already know is gone.
-    this.cancelMobileLaneWatcher(projectId);
-    await this.container.deleteProjectContainer(projectId);
+    return await releaseProjectContainer(this, projectId);
   }
 
   /**
@@ -9707,83 +8004,7 @@ export class SandboxPipelineService {
     generationId: string,
     opts?: { preservePreview?: boolean },
   ): Promise<void> {
-    // TTL mirrors the gen:<id>:project binding (GENERATION_PROJECT_BINDING_TTL_SECONDS,
-    // defined above) — both keys are bound to the same generationId's lifecycle.
-    // Fall back to the container TTL config in the (currently hypothetical)
-    // case that constant goes away.
-    const cancelMarkerTtlSeconds =
-      GENERATION_PROJECT_BINDING_TTL_SECONDS || this.config.docker.containerTtlMinutes * 60;
-
-    // STOP THE ENGINE FIRST, before any await that can fail.
-    //
-    // This is the step web run-4 never got: the project-keyed cancel route
-    // lives in a different file from the generation route's AbortController
-    // map, so it wrote the markers below and nothing else — opencode ran on for
-    // 14 more minutes and $0.50. Aborting the registered controller is what
-    // reaches `runAstraOverHttp`, which turns it into `client.abort(sessionId)`
-    // (the opencode session-abort endpoint) plus an abort of the blocking
-    // prompt POST, and is what every gate/repair loop's `abortSignal?.aborted`
-    // check reads between iterations.
-    //
-    // Returns false when this process does not own the run (PM2 cluster: the
-    // cancel landed on another worker). The `gen:<id>:cancelled` marker written
-    // below is the cross-process path — the owning worker's registry poll picks
-    // it up within one poll period.
-    const signalled = this.cancelRegistry.abortLocal(generationId);
-    this.log.info({ projectId, generationId, signalled }, 'cancel_engine_abort_signalled');
-
-    try {
-      await this.redis.setex(`gen:${generationId}:cancelled`, cancelMarkerTtlSeconds, '1');
-      // ENGINE-READABLE cooperative-cancel flag. The in-container react_agent
-      // polls `engine:cancel:{projectId}` each loop iteration (same Redis — the
-      // container's REDIS_URL is injected by core-services) and stops before the
-      // next LLM call. Project-keyed because the engine agent has project_id, not
-      // generationId. It's cleared at generation start (runGenerationInWarmContainer)
-      // so a stale flag can't cancel a fresh run; the TTL is a backstop.
-      await this.redis.setex(`engine:cancel:${projectId}`, cancelMarkerTtlSeconds, '1');
-    } catch (err) {
-      // Non-fatal — the container-status cache write below (or its
-      // preservePreview skip) is the primary signal; this marker is a backstop
-      // for finalizeAfterGeneration when preview was preserved.
-      this.log.warn({ err, projectId, generationId }, 'cancel_marker_write_failed');
-    }
-
-    try {
-      let previewPreserved = false;
-      if (opts?.preservePreview) {
-        const current = await this.container.getState(projectId);
-        if (current?.status === 'running' && current.port) {
-          previewPreserved = true;
-        }
-      }
-      if (previewPreserved) {
-        // The container is genuinely up and serving — do NOT downgrade the
-        // status cache (that's what 503s a healthy preview). The marker
-        // above already recorded the cancellation for finalizeAfterGeneration.
-        this.log.info({ projectId, generationId }, 'generation_cancelled_preview_preserved');
-      } else {
-        await this.container.setState(projectId, {
-          status: 'cancelled',
-          stoppedAt: Date.now(),
-        });
-        this.log.info({ projectId, generationId }, 'generation_cancelled');
-      }
-    } catch (err) {
-      // Non-fatal — TTL-based expiry will clean up state eventually
-      this.log.warn({ err, projectId, generationId }, 'cancel_state_update_failed');
-    }
-    // Clear the project→active-generation binding so a subsequent project-keyed
-    // cancel reports no_active_generation instead of re-resolving this dead
-    // generationId. Only clear when it still points at THIS generation — a newer
-    // generation may already have overwritten it. Best-effort.
-    try {
-      const active = await this.redis.get(`project:${projectId}:active_gen`);
-      if (active === generationId) {
-        await this.redis.del(`project:${projectId}:active_gen`);
-      }
-    } catch (err) {
-      this.log.warn({ err, projectId, generationId }, 'project_active_gen_clear_failed');
-    }
+    return await cancelGeneration(this, projectId, generationId, opts);
   }
 
   /**
@@ -9793,7 +8014,7 @@ export class SandboxPipelineService {
    * generation is in flight for the project.
    */
   async getActiveGenerationForProject(projectId: string): Promise<string | null> {
-    return this.redis.get(`project:${projectId}:active_gen`);
+    return await getActiveGenerationForProject(this, projectId);
   }
 
   /**
@@ -9806,39 +8027,7 @@ export class SandboxPipelineService {
    * grace-then-escalate backstop is the insurance behind it.
    */
   async cancelEnginePipeline(projectId: string, generationId: string): Promise<void> {
-    await this.cancelGeneration(projectId, generationId);
-
-    // Persist the terminal project status as a user-abort. The live streaming
-    // handler also writes this when its abort fires (warm path), but a
-    // project-keyed cancel can't reach that handler's in-process AbortController,
-    // so the engine run may end as a premature stream-close (→ failed_pipeline)
-    // instead. Setting it here makes the cancel authoritative regardless of how
-    // the stream observes the kill. Best-effort; projectsRepo is optional.
-    if (this.projectsRepo) {
-      await this.projectsRepo
-        .updateOnTermination(projectId, { status: 'ready', termination_reason: 'aborted_by_user' })
-        .catch((err: unknown) => {
-          this.log.warn({ err, projectId, generationId }, 'cancel_project_status_update_failed');
-        });
-    }
-
-    // There used to be a POST to a separate engine HTTP service here. That
-    // service no longer exists — its image was deleted in P4 and its client in
-    // T009 — so the call could only ever fail, and the `engine_unreachable`
-    // note it produced made a SUCCESSFUL cancel look like a failed one to the
-    // caller. What actually stops a run is the container-state flip above plus
-    // the escalation backstop below, which needs a containerId and nothing else.
-    const containerState = await this.container.getState(projectId).catch((err: unknown) => {
-      this.log.warn({ err, projectId, generationId }, 'cancel_container_state_lookup_failed');
-      return null;
-    });
-    const containerId = containerState?.containerId ?? null;
-
-    // Tell the agent to stop. Everything above is bookkeeping on OUR side — it
-    // makes the run look cancelled without the model ever hearing about it.
-    if (containerId) await this.abortAgentSessions(projectId, generationId, containerId);
-
-    this.scheduleCancelEscalation(containerId, projectId, generationId);
+    return await cancelEnginePipeline(this, projectId, generationId);
   }
 
   /**
@@ -9862,55 +8051,7 @@ export class SandboxPipelineService {
     generationId: string,
     containerId: string,
   ): Promise<number> {
-    const endpoints = await this.container.getContainerEndpoints(containerId).catch((err: unknown) => {
-      this.log.warn({ err, projectId, generationId, containerId }, 'cancel_agent_endpoint_failed');
-      return null;
-    });
-    if (!endpoints) {
-      this.log.warn({ projectId, generationId, containerId }, 'cancel_agent_endpoint_unresolved');
-      return 0;
-    }
-
-    const record = this.projectsRepo
-      ? await this.projectsRepo.getAstraSession(projectId).catch((err: unknown) => {
-          this.log.warn({ err, projectId, generationId }, 'cancel_agent_session_lookup_failed');
-          return null;
-        })
-      : null;
-
-    const sessionIds = new Set<string>();
-    if (record?.astraSessionId) sessionIds.add(record.astraSessionId);
-    for (const id of Object.values(record?.sessions ?? {})) {
-      if (id) sessionIds.add(id);
-    }
-    if (sessionIds.size === 0) {
-      // Nothing to abort: a run cancelled before the agent opened a session.
-      this.log.info({ projectId, generationId, containerId }, 'cancel_agent_no_session');
-      return 0;
-    }
-
-    let aborted = 0;
-    for (const sessionId of sessionIds) {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 5000);
-      try {
-        const res = await fetch(
-          `http://${endpoints.host}:${endpoints.ports.agent}/session/${encodeURIComponent(sessionId)}/abort`,
-          { method: 'POST', signal: ctrl.signal },
-        );
-        if (res.ok) {
-          aborted += 1;
-          this.log.info({ projectId, generationId, sessionId }, 'cancel_agent_session_aborted');
-        } else {
-          this.log.warn({ projectId, generationId, sessionId, status: res.status }, 'cancel_agent_session_abort_rejected');
-        }
-      } catch (err) {
-        this.log.warn({ err, projectId, generationId, sessionId }, 'cancel_agent_session_abort_failed');
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    return aborted;
+    return await abortAgentSessions(this, projectId, generationId, containerId);
   }
 
   /**
@@ -9929,10 +8070,7 @@ export class SandboxPipelineService {
     projectId: string,
     generationId: string,
   ): void {
-    if (!containerId) return;
-    void this.escalateCancelIfStillRunning(containerId, projectId, generationId).catch((err: unknown) => {
-      this.log.warn({ err, projectId, generationId, containerId }, 'cancel_escalation_unexpected_failure');
-    });
+    return scheduleCancelEscalation(this, containerId, projectId, generationId);
   }
 
   /**
@@ -9957,32 +8095,13 @@ export class SandboxPipelineService {
     projectId: string,
     generationId: string,
   ): Promise<void> {
-    // Grace window before escalating — the cancel above is normally enough, and
-    // hard-killing a workspace that is still mid-write is worse than waiting.
-    await new Promise((resolve) => setTimeout(resolve, 15_000));
-
-    this.log.warn({ projectId, generationId, containerId }, 'cancel_escalation_grace_expired');
-    // NO DEHYDRATE (ADR-0002 / T106b) — see the doc comment above. The partial
-    // /app is the volume, so it is already inspectable after the kill.
-    this.log.info({ projectId, generationId, containerId }, 'cancel_escalation_work_already_on_volume');
-    // Second abort attempt. `POST /session/:id/abort` is idempotent, and the
-    // first one can legitimately miss: the agent may not have registered the
-    // session yet when Stop was clicked. Until T009 this branch called
-    // reapStrayEngineProcesses — which that task deleted, leaving a bare
-    // `pkill_done` log that killed nothing while reporting success.
-    const aborted = await this.abortAgentSessions(projectId, generationId, containerId).catch(
-      (err: unknown) => {
-        this.log.warn({ err, projectId, generationId, containerId }, 'cancel_escalation_abort_failed');
-        return 0;
-      },
-    );
-    this.log.warn({ projectId, generationId, containerId, aborted }, 'cancel_escalation_complete');
+    return await escalateCancelIfStillRunning(this, containerId, projectId, generationId);
   }
 
 
   /** Resolve projectId for a given generationId (stored during provisioning). */
   async getProjectIdForGeneration(generationId: string): Promise<string | null> {
-    return this.redis.get(`gen:${generationId}:project`);
+    return await getProjectIdForGeneration(this, generationId);
   }
 
 
@@ -10070,7 +8189,7 @@ export class SandboxPipelineService {
     return { files, packageJson };
   }
 
-  private async waitForDevServer(
+  async waitForDevServer(
     host: string,
     port: number,
     options: { maxWaitMs?: number; checkProcess?: () => Promise<string> } = {},
