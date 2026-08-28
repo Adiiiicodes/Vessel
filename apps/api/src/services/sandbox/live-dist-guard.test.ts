@@ -141,15 +141,18 @@ describe('layer 3 — the healer acts on it', () => {
 });
 
 describe('layer 1 — the prompt rule', () => {
-  const pipeline = read('src/services/sandbox/pipeline.service.ts');
+  // T100 moved the prompt policy out of pipeline.service.ts and into
+  // run/policy*.ts. The rule is unchanged; the file holding it is not.
+  const policy =
+    read('src/services/run/policy-rules.ts') + read('src/services/run/policy-scaffolds.ts');
 
   it('states the prohibition for ANY point in the turn, not just the end', () => {
-    expect(pipeline).toContain('BUILD_ISOLATION_RULE');
-    expect(pipeline).toContain('applies at ANY point in the turn');
+    expect(policy).toContain('BUILD_ISOLATION_RULE');
+    expect(policy).toContain('applies at ANY point in the turn');
   });
 
   it('reaches every scaffold tier', () => {
-    const uses = pipeline.split('BUILD_ISOLATION_RULE +').length - 1;
+    const uses = policy.split('BUILD_ISOLATION_RULE +').length - 1;
     expect(uses).toBeGreaterThanOrEqual(3);
   });
 });

@@ -92,19 +92,22 @@ describe.each(WEB_TEMPLATES)('%s template honours NEXT_DIST_DIR', (template) => 
 });
 
 describe('the engine prompts route every build through the isolated dist dir', () => {
-  const pipeline = read('src/services/sandbox/pipeline.service.ts');
+  // T100 moved the prompt policy out of pipeline.service.ts and into
+  // run/policy*.ts. The rule is unchanged; the file holding it is not.
+  const policy =
+    read('src/services/run/policy-rules.ts') + read('src/services/run/policy-scaffolds.ts');
 
   it('no scaffold prompt still asks for a bare npm run build', () => {
-    expect(pipeline).not.toContain('run `npm run build`, fix any real errors');
+    expect(policy).not.toContain('run `npm run build`, fix any real errors');
   });
 
   it('the scaffold prompts and the audit prompt both embed the instruction', () => {
-    const uses = pipeline.split('${VERIFY_BUILD_INSTRUCTION}').length - 1;
+    const uses = policy.split('${VERIFY_BUILD_INSTRUCTION}').length - 1;
     expect(uses).toBeGreaterThanOrEqual(4); // 3 scaffolds + the functionality audit
   });
 
   it('the audit prompt no longer says "run the project\'s build"', () => {
-    expect(pipeline).not.toContain("Then run the project's ");
+    expect(policy).not.toContain("Then run the project's ");
   });
 });
 
