@@ -195,7 +195,7 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
       <div
         data-testid="editor-tabs"
         data-group={groupId}
-        className="flex h-9 shrink-0 items-center border-b border-white/[0.06] bg-[#0a0d12] px-3 text-[11px] text-[#7d8590]"
+        className="flex h-9 shrink-0 items-center border-b border-white/[0.06] bg-vessel-bg-deep px-3 text-[11px] text-vessel-muted"
         onDragOver={(event) => event.preventDefault()}
         onDrop={(event) => drop(event)}
       >
@@ -211,7 +211,7 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
       data-group-active={activeGroupId === groupId ? 'true' : 'false'}
       role="tablist"
       aria-label={`Open editors (${groupId} group)`}
-      className="flex h-9 shrink-0 items-stretch border-b border-white/[0.06] bg-[#0a0d12]"
+      className="flex h-9 shrink-0 items-stretch border-b border-white/[0.06] bg-vessel-bg-deep"
       onDragOver={(event) => event.preventDefault()}
       onDrop={(event) => drop(event)}
     >
@@ -271,15 +271,15 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
                 `group relative flex min-w-[120px] max-w-[220px] shrink-0 cursor-pointer items-center gap-x-2
                  border-r border-t-2 border-r-white/[0.06] px-3 text-[12px] transition-colors`,
                 active
-                  ? 'border-t-[#00e5ff] bg-[#0d1117] text-[#e6edf3]'
-                  : 'border-t-transparent text-[#7d8590] hover:bg-[#0d1117]/60 hover:text-[#e6edf3]',
+                  ? 'border-t-vessel-accent bg-vessel-surface text-vessel-text'
+                  : 'border-t-transparent text-vessel-muted hover:bg-vessel-surface/60 hover:text-vessel-text',
               )}
             >
               {dropIndex === index && (
                 <span
                   aria-hidden="true"
                   data-testid={`tab-drop-marker-${groupId}`}
-                  className="absolute inset-y-0 left-0 w-0.5 bg-[#00e5ff]"
+                  className="absolute inset-y-0 left-0 w-0.5 bg-vessel-accent"
                 />
               )}
               {file.lockedBy && (
@@ -296,7 +296,7 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
                     data-testid={`tab-dirty-${path}`}
                     data-group={groupId}
                     aria-label="Unsaved changes"
-                    className="size-2 rounded-full bg-[#00e5ff] group-hover:hidden"
+                    className="size-2 rounded-full bg-vessel-accent group-hover:hidden"
                   />
                 )}
                 <button
@@ -309,7 +309,7 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
                     closeFile(path, groupId);
                   }}
                   className={cn(
-                    'rounded p-0.5 text-[#7d8590] hover:bg-white/[0.08] hover:text-[#e6edf3]',
+                    'rounded p-0.5 text-vessel-muted hover:bg-white/[0.08] hover:text-vessel-text',
                     file.dirty ? 'hidden group-hover:block' : 'opacity-0 group-hover:opacity-100',
                   )}
                 >
@@ -331,7 +331,7 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
             useWorkspaceStore.getState().setActiveGroup(groupId);
             split(groupActivePath ?? undefined);
           }}
-          className="shrink-0 px-2 text-[#7d8590] transition-colors hover:bg-white/[0.06] hover:text-[#e6edf3]"
+          className="shrink-0 px-2 text-vessel-muted transition-colors hover:bg-white/[0.06] hover:text-vessel-text"
         >
           <Columns2 className="size-4" aria-hidden="true" />
         </button>
@@ -343,7 +343,7 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
           role="menu"
           data-testid="tab-context-menu"
           style={{ left: menu.x, top: menu.y }}
-          className="fixed z-50 min-w-[180px] rounded-md border border-white/[0.08] bg-[#161b22] py-1 text-[12px] shadow-xl"
+          className="fixed z-50 min-w-[180px] rounded-md border border-white/[0.08] bg-vessel-elevated py-1 text-[12px] shadow-xl"
         >
           {[
             { label: 'Close', testid: 'tab-menu-close', run: () => closeFile(menu.path, groupId) },
@@ -371,7 +371,7 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
                 item.run();
                 setMenu(null);
               }}
-              className="block w-full px-3 py-1.5 text-left text-[#e6edf3] hover:bg-white/[0.06]"
+              className="block w-full px-3 py-1.5 text-left text-vessel-text hover:bg-white/[0.06]"
             >
               {item.label}
             </button>

@@ -63,7 +63,7 @@ function ActiveView({ workspaceId }: { workspaceId: string }) {
       return (
         <PlaceholderView title="Source Control" Icon={GitBranch}>
           Git lives inside the workspace container. Until the hub exposes status
-          and diff events, <code className="font-mono text-[#7d8590]">git</code>{' '}
+          and diff events, <code className="font-mono text-vessel-muted">git</code>{' '}
           in the terminal is the whole of source control here.
         </PlaceholderView>
       );
@@ -126,7 +126,7 @@ export function SideBar({ workspaceId }: { workspaceId: string }) {
       ref={asideRef}
       data-testid="side-bar"
       aria-label="Side bar"
-      className="flex h-full shrink-0 border-r border-white/[0.06] bg-[#0d1117]"
+      className="flex h-full shrink-0 border-r border-white/[0.06] bg-vessel-surface"
       style={{ width }}
     >
       <div className="min-w-0 flex-1 overflow-hidden">
@@ -147,7 +147,7 @@ export function SideBar({ workspaceId }: { workspaceId: string }) {
         onKeyDown={onKeyDown}
         className={cn(
           'w-1 cursor-col-resize bg-transparent transition-colors',
-          'hover:bg-[#00e5ff]/40 focus-visible:bg-[#00e5ff]/60 focus-visible:outline-none',
+          'hover:bg-vessel-accent/40 focus-visible:bg-vessel-accent/60 focus-visible:outline-none',
         )}
       />
     </aside>

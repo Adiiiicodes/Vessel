@@ -22,8 +22,8 @@ describe('the origin', () => {
 
 describe('the full url', () => {
   it('carries the token in the query, because the cookie is for another domain', () => {
-    // `GET /sandbox/preview-token/:id` sets its cookie for `.microdolphin.com`,
-    // hard-coded. That does not cover this deployment's preview host, so the
+    // `GET /sandbox/preview-token/:id` sets its cookie for the source
+    // platform's own domain, hard-coded. That does not cover this host, so the
     // query form is the one that gets through the gate.
     expect(previewUrl(WS, 3000, '/', 'tok.en')).toBe(
       'https://3000-ws-abc123.live.vessel.localhost/?preview_token=tok.en',

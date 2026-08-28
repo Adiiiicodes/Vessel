@@ -63,7 +63,7 @@ function containerColor(status?: string): string {
     case 'error':
       return 'text-red-400';
     default:
-      return 'text-[#7d8590]';
+      return 'text-vessel-muted';
   }
 }
 
@@ -100,7 +100,7 @@ const CONNECTION_LABEL: Record<ConnectionState, string> = {
 function connectionColor(state: ConnectionState): string {
   switch (state) {
     case 'connected':
-      return 'text-[#00e5ff]';
+      return 'text-vessel-accent';
     case 'connecting':
     case 'reconnecting':
       return 'text-amber-400';
@@ -123,13 +123,13 @@ const StatusBar = memo(function StatusBar({
     <section
       className={cn(
         `flex h-7 shrink-0 items-center border-t border-white/[0.06]
-         bg-[#0d1117]/95 backdrop-blur-md`,
+         bg-vessel-surface/95 backdrop-blur-md`,
         className,
       )}
       role="status"
       aria-label="Editor status bar"
     >
-      <div className="flex h-full w-full items-center justify-between gap-x-2 px-3 font-mono text-[11px] text-[#7d8590]">
+      <div className="flex h-full w-full items-center justify-between gap-x-2 px-3 font-mono text-[11px] text-vessel-muted">
         {/* Left: the two things that can be down. */}
         <div className="flex items-center gap-x-3">
           <div
@@ -170,8 +170,8 @@ const StatusBar = memo(function StatusBar({
             <>
               <div className="h-3 w-px bg-white/[0.08]" />
               <div className="flex items-center gap-x-1.5" data-testid="status-file">
-                <FileCode className="size-3 text-[#00e5ff]/60" aria-hidden="true" />
-                <span className="max-w-[280px] truncate text-[#7d8590]/80">
+                <FileCode className="size-3 text-vessel-accent/60" aria-hidden="true" />
+                <span className="max-w-[280px] truncate text-vessel-muted/80">
                   {currentFile}
                 </span>
               </div>
@@ -182,7 +182,7 @@ const StatusBar = memo(function StatusBar({
         {/* Right: the language, WITH ITS VALUE, and the caret. */}
         <div className="flex items-center gap-x-3">
           <div
-            className="flex items-center gap-x-1 text-[#7d8590]/70"
+            className="flex items-center gap-x-1 text-vessel-muted/70"
             data-testid="status-language"
           >
             <Languages className="size-3.5" aria-hidden="true" />
@@ -191,7 +191,7 @@ const StatusBar = memo(function StatusBar({
           </div>
           <div className="h-3 w-px bg-white/[0.08]" />
           <div
-            className="flex items-center text-[#7d8590]/70"
+            className="flex items-center text-vessel-muted/70"
             data-testid="status-cursor"
             aria-live="polite"
             aria-atomic="true"

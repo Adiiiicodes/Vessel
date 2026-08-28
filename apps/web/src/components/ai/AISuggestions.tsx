@@ -194,14 +194,14 @@ export function AISuggestions({ socket, editor, currentFile, language }: AISugge
   if (!isLoading && !suggestion && !aiError) return null;
 
   return (
-    <div className="pointer-events-none absolute bottom-8 right-4 flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#0d1117]/90 px-2.5 py-1.5 text-[11px] text-[#7d8590] backdrop-blur-md shadow-[0_0_20px_rgba(0,0,0,0.3)]">
+    <div className="pointer-events-none absolute bottom-8 right-4 flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-vessel-surface/90 px-2.5 py-1.5 text-[11px] text-vessel-muted backdrop-blur-md shadow-[0_0_20px_rgba(0,0,0,0.3)]">
       {isLoading && (
-        <span className="size-1.5 animate-pulse rounded-full bg-[#00e5ff] shadow-[0_0_6px_rgba(0,229,255,0.5)]" />
+        <span className="size-1.5 animate-pulse rounded-full bg-vessel-accent shadow-[0_0_6px_rgba(0,229,255,0.5)]" />
       )}
       {aiError
         ? <span className="text-red-400">{aiError}</span>
         : suggestion
-          ? <span><kbd className="rounded bg-white/[0.08] px-1 py-0.5 font-mono text-[10px] text-[#00e5ff]/80">Tab</kbd> accept · <kbd className="rounded bg-white/[0.08] px-1 py-0.5 font-mono text-[10px] text-[#7d8590]/80">Esc</kbd> dismiss</span>
+          ? <span><kbd className="rounded bg-white/[0.08] px-1 py-0.5 font-mono text-[10px] text-vessel-accent/80">Tab</kbd> accept · <kbd className="rounded bg-white/[0.08] px-1 py-0.5 font-mono text-[10px] text-vessel-muted/80">Esc</kbd> dismiss</span>
           : 'AI thinking…'}
     </div>
   );

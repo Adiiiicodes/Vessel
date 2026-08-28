@@ -342,10 +342,10 @@ const FileTree = memo(function FileTree({
   const menuTarget = menu?.path ?? null;
 
   return (
-    <div className="flex h-full flex-col bg-[#0d1117]">
+    <div className="flex h-full flex-col bg-vessel-surface">
       <div className="ide-panel-header flex items-center justify-between px-3 py-2.5">
-        <span className="flex items-center gap-x-1.5 text-[11px] font-semibold uppercase tracking-widest text-[#7d8590]">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-[#00e5ff]/70">
+        <span className="flex items-center gap-x-1.5 text-[11px] font-semibold uppercase tracking-widest text-vessel-muted">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-vessel-accent/70">
             <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/>
           </svg>
           Explorer
@@ -354,7 +354,7 @@ const FileTree = memo(function FileTree({
           <button
             onClick={() => startCreate('file', focused)}
             data-testid="tree-new-file"
-            className="rounded-md p-1.5 text-[#7d8590] transition-all hover:bg-white/[0.06] hover:text-[#e6edf3]"
+            className="rounded-md p-1.5 text-vessel-muted transition-all hover:bg-white/[0.06] hover:text-vessel-text"
             aria-label="New file"
             title="New File"
           >
@@ -363,7 +363,7 @@ const FileTree = memo(function FileTree({
           <button
             onClick={() => startCreate('directory', focused)}
             data-testid="tree-new-folder"
-            className="rounded-md p-1.5 text-[#7d8590] transition-all hover:bg-white/[0.06] hover:text-[#e6edf3]"
+            className="rounded-md p-1.5 text-vessel-muted transition-all hover:bg-white/[0.06] hover:text-vessel-text"
             aria-label="New folder"
             title="New Folder"
           >
@@ -372,7 +372,7 @@ const FileTree = memo(function FileTree({
           <button
             onClick={refresh}
             data-testid="tree-refresh"
-            className="rounded-md p-1.5 text-[#7d8590] transition-all hover:bg-white/[0.06] hover:text-[#e6edf3]"
+            className="rounded-md p-1.5 text-vessel-muted transition-all hover:bg-white/[0.06] hover:text-vessel-text"
             aria-label="Refresh file tree"
             title="Re-read the whole tree (for changes made outside the editor)"
           >
@@ -405,33 +405,33 @@ const FileTree = memo(function FileTree({
             event.preventDefault();
             setMenu({ x: event.clientX, y: event.clientY, path: null });
           }}
-          className="min-h-[200px] py-1 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[#00e5ff]/40"
+          className="min-h-[200px] py-1 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-vessel-accent/40"
         >
           {!loaded ? (
-            <div className="px-3 py-4 text-xs text-[#7d8590]/60">
+            <div className="px-3 py-4 text-xs text-vessel-muted/60">
               <div className="flex items-center gap-2">
-                <div className="size-3 animate-spin rounded-full border border-[#00e5ff]/30 border-t-[#00e5ff]" />
+                <div className="size-3 animate-spin rounded-full border border-vessel-accent/30 border-t-vessel-accent" />
                 Loading files...
               </div>
             </div>
           ) : rows.length === 0 && !editor ? (
             <div className="flex flex-col items-center justify-center px-3 py-8 text-center">
               <div className="mb-3 rounded-xl bg-white/[0.03] p-3">
-                <FilePlus className="size-6 text-[#7d8590]/40" />
+                <FilePlus className="size-6 text-vessel-muted/40" />
               </div>
-              <p className="mb-1 text-xs font-medium text-[#7d8590]/80">No files yet</p>
-              <p className="mb-4 text-[11px] text-[#7d8590]/50">Create a file to get started</p>
+              <p className="mb-1 text-xs font-medium text-vessel-muted/80">No files yet</p>
+              <p className="mb-4 text-[11px] text-vessel-muted/50">Create a file to get started</p>
               <div className="flex gap-2">
                 <button
                   onClick={() => startCreate('file', null)}
-                  className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] px-3 py-1.5 text-[11px] text-[#e6edf3] transition-all hover:border-[#00e5ff]/20 hover:bg-[#00e5ff]/10 hover:text-[#00e5ff]"
+                  className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] px-3 py-1.5 text-[11px] text-vessel-text transition-all hover:border-vessel-accent/20 hover:bg-vessel-accent/10 hover:text-vessel-accent"
                 >
                   <FilePlus className="size-3" />
                   New File
                 </button>
                 <button
                   onClick={() => startCreate('directory', null)}
-                  className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] px-3 py-1.5 text-[11px] text-[#e6edf3] transition-all hover:border-[#00e5ff]/20 hover:bg-[#00e5ff]/10 hover:text-[#00e5ff]"
+                  className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] px-3 py-1.5 text-[11px] text-vessel-text transition-all hover:border-vessel-accent/20 hover:bg-vessel-accent/10 hover:text-vessel-accent"
                 >
                   <FolderPlus className="size-3" />
                   New Folder
@@ -506,7 +506,7 @@ const FileTree = memo(function FileTree({
           role="menu"
           data-testid="tree-context-menu"
           style={{ left: menu.x, top: menu.y }}
-          className="fixed z-50 min-w-[170px] rounded-md border border-white/[0.08] bg-[#161b22] py-1 text-[12px] shadow-xl"
+          className="fixed z-50 min-w-[170px] rounded-md border border-white/[0.08] bg-vessel-elevated py-1 text-[12px] shadow-xl"
         >
           {[
             {
@@ -550,7 +550,7 @@ const FileTree = memo(function FileTree({
                 item.run();
                 setMenu(null);
               }}
-              className="block w-full px-3 py-1.5 text-left text-[#e6edf3] hover:bg-white/[0.06]"
+              className="block w-full px-3 py-1.5 text-left text-vessel-text hover:bg-white/[0.06]"
             >
               {item.label}
             </button>

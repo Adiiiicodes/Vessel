@@ -91,7 +91,7 @@ const LeaveDialog = forwardRef<LeaveDialogRef>((props, ref) => {
       >
         <DialogContent
           className="w-[92vw] max-w-[420px] !h-auto !min-h-0 !max-h-[260px] gap-3 overflow-hidden rounded-xl p-5"
-          style={{ background: '#0f1318', borderColor: 'rgba(255,255,255,0.07)' }}
+          style={{ background: 'var(--vessel-raised)', borderColor: 'rgba(255,255,255,0.07)' }}
         >
           <DialogHeader className="space-y-2">
             <DialogTitle className="text-base leading-6">{DEFAULT_TITLE}</DialogTitle>

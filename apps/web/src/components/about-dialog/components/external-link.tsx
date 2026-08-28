@@ -18,6 +18,7 @@ import {
   GITHUB_URL,
   PORTFOLIO_URL,
   REPO_URL,
+  SITE_NAME,
 } from '@/lib/constants';
 import { Button } from '@/components/ui/button';
 
@@ -38,8 +39,8 @@ const ExternalLink = ({ forceDark = false }: ExternalLinkProps) => {
           aria-label="Visit portfolio website (opens in new tab)"
         >
           <Image
-            src="/images/codex-logo.svg"
-            alt="Mirai logo"
+            src="/images/vessel-mark.svg"
+            alt={SITE_NAME}
             className="mr-2"
             width={16}
             height={16}
@@ -69,7 +70,7 @@ const ExternalLink = ({ forceDark = false }: ExternalLinkProps) => {
           href={REPO_URL}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label="Visit CodeX GitHub repository (opens in new tab)"
+          aria-label={`Visit the ${SITE_NAME} repository on GitHub (opens in new tab)`}
         >
           <Image
             src={`/images/${resolvedTheme === 'light' && !forceDark ? 'octocat' : 'octocat-white'}.svg`}
@@ -78,7 +79,7 @@ const ExternalLink = ({ forceDark = false }: ExternalLinkProps) => {
             width={16}
             height={16}
           />
-          CodeX GitHub
+          {SITE_NAME} on GitHub
         </a>
       </Button>
       <Button variant="outline" size="sm" asChild>

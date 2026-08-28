@@ -41,14 +41,14 @@ Stack: ${error.stack || 'No stack trace available'}`;
   const outlineBtn = {
     background: 'transparent',
     border: '1px solid rgba(255,255,255,0.07)',
-    color: '#e6edf3',
+    color: 'var(--vessel-text)',
     fontFamily: 'var(--font-syne)',
   };
 
   return (
     <div
       className="flex min-h-screen flex-col items-center justify-center p-4"
-      style={{ background: '#090c10' }}
+      style={{ background: 'var(--vessel-bg)' }}
     >
       {/* Subtle grid */}
       <div
@@ -63,7 +63,7 @@ Stack: ${error.stack || 'No stack trace available'}`;
       <div
         className="relative w-full max-w-lg rounded-2xl p-8"
         style={{
-          background: '#0f1318',
+          background: 'var(--vessel-raised)',
           border: '1px solid rgba(239,68,68,0.2)',
           boxShadow: '0 0 60px rgba(0,0,0,0.5)',
         }}
@@ -75,13 +75,13 @@ Stack: ${error.stack || 'No stack trace available'}`;
           Runtime Error
         </p>
         <h1
-          className="mb-3 text-3xl font-bold text-[#e6edf3]"
+          className="mb-3 text-3xl font-bold text-vessel-text"
           style={{ fontFamily: 'var(--font-syne)' }}
         >
           Something went wrong!
         </h1>
         <div
-          className="mb-6 text-sm text-[#7d8590]"
+          className="mb-6 text-sm text-vessel-muted"
           style={{ fontFamily: 'var(--font-dm-sans)' }}
         >
           <p>
@@ -94,7 +94,7 @@ Stack: ${error.stack || 'No stack trace available'}`;
               style={{ fontFamily: 'var(--font-dm-mono)' }}
             >
               Error ID:{' '}
-              <span className="text-[#00e5ff]">{error.digest}</span>
+              <span className="text-vessel-accent">{error.digest}</span>
             </p>
           )}
         </div>
@@ -123,8 +123,8 @@ Stack: ${error.stack || 'No stack trace available'}`;
             className="inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5
               text-sm font-bold transition-all hover:brightness-110 hover:-translate-y-0.5"
             style={{
-              background: '#00e5ff',
-              color: '#090c10',
+              background: 'var(--vessel-accent)',
+              color: 'var(--vessel-bg)',
               fontFamily: 'var(--font-syne)',
               boxShadow: '0 0 20px rgba(0,229,255,0.2)',
             }}

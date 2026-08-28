@@ -1,7 +1,8 @@
 /**
  * The workspace socket client.
  *
- * The v1 frontend ran Socket.io; the Vessel hub is Go with `coder/websocket` and speaks
+ * The source platform ran Socket.io; the Vessel hub is Go with
+ * `coder/websocket` and speaks
  * plain WebSocket JSON frames — `{ v, event, payload, ts }`, one object per text
  * frame, per `docs/specs/socket-contract.md` § 1. This module is the whole of
  * that difference: it keeps Socket.io's *call shape* (`on` / `off` / `emit`,

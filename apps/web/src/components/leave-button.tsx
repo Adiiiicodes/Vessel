@@ -45,7 +45,7 @@ const LeaveButton = ({ className }: LeaveButtonProps) => {
             size="icon"
             variant="ghost"
             className={cn(
-              'animate-fade-in-top size-7 rounded-md p-0 text-[#7d8590] transition-all hover:bg-red-500/10 hover:text-red-400',
+              'animate-fade-in-top size-7 rounded-md p-0 text-vessel-muted transition-all hover:bg-red-500/10 hover:text-red-400',
               className,
             )}
             onClick={handleButtonClick}

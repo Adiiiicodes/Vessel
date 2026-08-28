@@ -57,10 +57,10 @@ const MobileMenu = ({
       ref={menubarRef}
     >
       <MenubarMenu>
-        <MenubarTrigger className="rounded-md px-2 py-1 text-[#b1bac4] transition-all hover:bg-white/[0.06]" aria-label="Open menu">
+        <MenubarTrigger className="rounded-md px-2 py-1 text-vessel-dim transition-all hover:bg-white/[0.06]" aria-label="Open menu">
           <Menu className="size-5" />
         </MenubarTrigger>
-        <MenubarContent className="ml-1 border-white/[0.08] bg-[#161b22]/95 backdrop-blur-xl">
+        <MenubarContent className="ml-1 border-white/[0.08] bg-vessel-elevated/95 backdrop-blur-xl">
           {menuConfig.map((group) => (
             <MenubarSub key={group.label}>
               <MenubarSubTrigger className="px-2 py-1 font-normal">

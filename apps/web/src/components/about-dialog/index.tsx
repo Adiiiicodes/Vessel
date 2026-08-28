@@ -18,7 +18,7 @@ import {
 } from 'react';
 import Image from 'next/image';
 
-import { SITE_NAME } from '@/lib/constants';
+import { SITE_DESCRIPTION, SITE_NAME } from '@/lib/constants';
 import { cn } from '@/lib/utils';
 import { useMediaQuery } from '@/hooks/use-media-query';
 import { Button } from '@/components/ui/button';
@@ -82,24 +82,23 @@ const AboutDialog = forwardRef<AboutDialogRef, AboutDialogProps>(
 
     if (isDesktop) {
       return (
-        <Dialog open={isOpen} onOpenChange={setIsOpen} aria-label="About CodeX">
+        <Dialog open={isOpen} onOpenChange={setIsOpen} aria-label={`About ${SITE_NAME}`}>
           <DialogContent className={cn('max-w-2xl', forceDark && 'dark')}>
             <DialogHeader className="text-foreground text-left">
               <DialogTitle>{SITE_NAME}</DialogTitle>
               <DialogDescription className="pt-2 text-base">
-                This project is part of the course &quot;COMPSCI4025P Level 4
-                Individual Project&quot; at the University of Glasgow.
+                {SITE_DESCRIPTION}
               </DialogDescription>
             </DialogHeader>
 
             <div
               className="relative aspect-[600/315]"
-              aria-label="CodeX application preview"
+              aria-label={`${SITE_NAME} wordmark`}
             >
               <Image
-                src="/images/cover.png"
-                alt="CodeX application interface preview"
-                className="absolute rounded-md object-cover"
+                src="/images/vessel-wordmark.svg"
+                alt={SITE_NAME}
+                className="absolute rounded-md bg-vessel-surface object-contain p-10"
                 fill
                 sizes="1200px"
                 quality={100}
@@ -142,22 +141,21 @@ const AboutDialog = forwardRef<AboutDialogRef, AboutDialogProps>(
     }
 
     return (
-      <Drawer open={isOpen} onOpenChange={setIsOpen} aria-label="About CodeX">
+      <Drawer open={isOpen} onOpenChange={setIsOpen} aria-label={`About ${SITE_NAME}`}>
         <DrawerContent>
           <DrawerHeader>
             <DrawerTitle className="text-left">{SITE_NAME}</DrawerTitle>
             <DrawerDescription className="pt-2 text-left text-base">
-              This project is part of the course &quot;COMPSCI4025P Level 4
-              Individual Project&quot; at the University of Glasgow.
+              {SITE_DESCRIPTION}
             </DrawerDescription>
           </DrawerHeader>
 
-          <div className="w-full px-4" aria-label="CodeX application preview">
+          <div className="w-full px-4" aria-label={`${SITE_NAME} wordmark`}>
             <div className="relative aspect-[600/315] w-full max-w-full">
               <Image
-                src="/images/cover.png"
-                alt="CodeX application interface preview"
-                className="rounded-md object-cover"
+                src="/images/vessel-wordmark.svg"
+                alt={SITE_NAME}
+                className="rounded-md bg-vessel-surface object-contain p-8"
                 fill
                 sizes="(max-width: 768px) 100vw, 600px"
                 quality={100}

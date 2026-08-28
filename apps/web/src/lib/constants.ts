@@ -1,3 +1,5 @@
+import { BRAND_NAME } from './brand';
+
 /**
  * Configuration constants for environment, URLs and application settings.
  * Features:
@@ -19,8 +21,8 @@ export const BASE_CLIENT_URL =
  * There is no `/api` prefix any more: Caddy routes `api.vessel.localhost` to the
  * API directly, so the paths written at each call site (`/auth/login`,
  * `/projects`, `/teams/:id`, `/workspaces/:id/heartbeat`) are the API's own
- * routes rather than routes-behind-a-prefix. Codex pointed this at
- * `http://localhost:2000/api`.
+ * routes rather than routes-behind-a-prefix. The source platform pointed this
+ * at `http://localhost:2000/api`.
  */
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL || 'https://api.vessel.localhost';
@@ -64,18 +66,33 @@ export const PREVIEW_HOST_SUFFIX =
 
 export const NAME_MAX_LENGTH = 64;
 
-export const SITE_NAME = 'CodeX - Code Collaboration Platform';
+/**
+ * THE NAME, IN ONE PLACE.
+ *
+ * `SITE_NAME` is the bare product name and not a tagline, because it is what the
+ * browser tab shows and what the metadata template appends to every other title.
+ * The old value was a nine-word tagline, which every page in the application then
+ * carried in its tab. `.agent/logs.md` under T093 has it verbatim.
+ */
+export const SITE_NAME = BRAND_NAME;
 export const SITE_DESCRIPTION =
-  'Your collaborative coding space, reimagined. Code together now on CodeX.';
+  'A web IDE with a coding agent in the workspace: a VS Code-style workbench, ' +
+  'real terminals, a live preview and your team, all in a browser tab.';
 export const INVITED_DESCRIPTION =
-  'You have been invited to a project. Happy coding!';
+  'You have been invited to a workspace. Happy coding!';
 export const LATENCY_TEST_TITLE = 'Server Latency Test';
 export const LATENCY_TEST_DESCRIPTION =
-  'Test your latency to the CodeX server.';
-export const NAME = 'CodeX';
+  `Test your latency to the ${BRAND_NAME} server.`;
+export const NAME = BRAND_NAME;
 export const PORTFOLIO_URL = 'https://nextechdigital.in';
 export const CONTACT_URL = 'https://nextechdigital.in/contact';
-export const REPO_URL = 'https://github.com/Adiiiicodes/codex';
+/**
+ * UNVERIFIED. This checkout has no configured git remote (`git remote -v` is
+ * empty), so there is nothing to derive the repository URL from and this is the
+ * name the project goes by beside the account that owns it. Correct it the first
+ * time a remote is added.
+ */
+export const REPO_URL = 'https://github.com/Adiiiicodes/vessel';
 export const GITHUB_URL = 'https://github.com/Adiiiicodes';
 
 export const EDITOR_SETTINGS_KEY = 'editor-settings';

@@ -138,7 +138,7 @@ const VoiceChat = memo(function VoiceChat({
                 onClick={joinVoiceChat}
                 disabled={isJoining || !socket}
                 className={cn(
-                  'flex items-center gap-x-1 rounded-md px-2 text-[#7d8590] transition-all hover:bg-white/[0.06] hover:text-[#e6edf3]',
+                  'flex items-center gap-x-1 rounded-md px-2 text-vessel-muted transition-all hover:bg-white/[0.06] hover:text-vessel-text',
                   isJoining && 'animate-pulse'
                 )}
                 aria-label="Join voice chat"

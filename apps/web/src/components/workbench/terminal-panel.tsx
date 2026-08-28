@@ -106,7 +106,7 @@ function TerminalTab({
           if (event.key === 'Enter') event.currentTarget.blur();
           if (event.key === 'Escape') setRenaming(false);
         }}
-        className="my-1 w-28 rounded border border-[#00e5ff]/40 bg-[#0d1117] px-2 text-[11px] text-[#e6edf3] outline-none"
+        className="my-1 w-28 rounded border border-vessel-accent/40 bg-vessel-surface px-2 text-[11px] text-vessel-text outline-none"
       />
     );
   }
@@ -136,8 +136,8 @@ function TerminalTab({
       className={cn(
         'group flex shrink-0 cursor-pointer items-center gap-x-2 border-b-2 px-3 py-1.5 text-[11px] transition-colors',
         active
-          ? 'border-[#00e5ff] text-[#e6edf3]'
-          : 'border-transparent text-[#7d8590] hover:text-[#e6edf3]',
+          ? 'border-vessel-accent text-vessel-text'
+          : 'border-transparent text-vessel-muted hover:text-vessel-text',
       )}
     >
       <span className="max-w-[140px] truncate">{name}</span>
@@ -149,7 +149,7 @@ function TerminalTab({
           event.stopPropagation();
           onClose(id);
         }}
-        className="rounded p-0.5 text-[#7d8590] opacity-0 transition-opacity hover:bg-white/[0.08] hover:text-[#e6edf3] group-hover:opacity-100"
+        className="rounded p-0.5 text-vessel-muted opacity-0 transition-opacity hover:bg-white/[0.08] hover:text-vessel-text group-hover:opacity-100"
       >
         <X className="size-3" aria-hidden="true" />
       </button>
@@ -236,7 +236,7 @@ export function TerminalPanel({
     : null;
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[#0d1117]">
+    <div className="flex h-full min-h-0 flex-col bg-vessel-surface">
       <div className="ide-panel-header flex items-center justify-between pr-1">
         <div
           role="tablist"
@@ -260,7 +260,7 @@ export function TerminalPanel({
             title="New terminal"
             data-testid="terminal-new"
             onClick={addTerminal}
-            className="rounded p-1 text-[#7d8590] transition-colors hover:bg-white/[0.06] hover:text-[#e6edf3]"
+            className="rounded p-1 text-vessel-muted transition-colors hover:bg-white/[0.06] hover:text-vessel-text"
           >
             <Plus className="size-3.5" aria-hidden="true" />
           </button>
@@ -270,7 +270,7 @@ export function TerminalPanel({
             title="Download output"
             data-testid="terminal-download"
             onClick={download}
-            className="rounded p-1 text-[#7d8590] transition-colors hover:bg-white/[0.06] hover:text-[#e6edf3]"
+            className="rounded p-1 text-vessel-muted transition-colors hover:bg-white/[0.06] hover:text-vessel-text"
           >
             <Download className="size-3.5" aria-hidden="true" />
           </button>
@@ -280,7 +280,7 @@ export function TerminalPanel({
             title="Clear"
             data-testid="terminal-clear"
             onClick={clear}
-            className="rounded p-1 text-[#7d8590] transition-colors hover:bg-white/[0.06] hover:text-[#e6edf3]"
+            className="rounded p-1 text-vessel-muted transition-colors hover:bg-white/[0.06] hover:text-vessel-text"
           >
             <Trash2 className="size-3.5" aria-hidden="true" />
           </button>

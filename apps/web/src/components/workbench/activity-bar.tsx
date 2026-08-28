@@ -53,16 +53,16 @@ function ActivityButton({ item }: { item: ActivityItem }) {
       title={item.label}
       onClick={() => selectView(item.view)}
       className={cn(
-        `relative flex size-12 items-center justify-center text-[#7d8590]
-         transition-colors hover:text-[#e6edf3]`,
-        showing && 'text-[#e6edf3]',
+        `relative flex size-12 items-center justify-center text-vessel-muted
+         transition-colors hover:text-vessel-text`,
+        showing && 'text-vessel-text',
       )}
     >
       {/* The active marker is the left rule, as in the editors this apes. */}
       <span
         aria-hidden="true"
         className={cn(
-          'absolute inset-y-2 left-0 w-0.5 rounded-r bg-[#00e5ff]',
+          'absolute inset-y-2 left-0 w-0.5 rounded-r bg-vessel-accent',
           showing ? 'opacity-100' : 'opacity-0',
         )}
       />
@@ -94,15 +94,15 @@ function PreviewButton() {
       title="Preview"
       onClick={togglePreview}
       className={cn(
-        `relative flex size-12 items-center justify-center text-[#7d8590]
-         transition-colors hover:text-[#e6edf3]`,
-        open && 'text-[#e6edf3]',
+        `relative flex size-12 items-center justify-center text-vessel-muted
+         transition-colors hover:text-vessel-text`,
+        open && 'text-vessel-text',
       )}
     >
       <span
         aria-hidden="true"
         className={cn(
-          'absolute inset-y-2 left-0 w-0.5 rounded-r bg-[#00e5ff]',
+          'absolute inset-y-2 left-0 w-0.5 rounded-r bg-vessel-accent',
           open ? 'opacity-100' : 'opacity-0',
         )}
       />
@@ -118,7 +118,7 @@ export function ActivityBar() {
     <nav
       aria-label="Views"
       data-testid="activity-bar"
-      className="flex w-12 shrink-0 flex-col justify-between border-r border-white/[0.06] bg-[#0a0d12]"
+      className="flex w-12 shrink-0 flex-col justify-between border-r border-white/[0.06] bg-vessel-bg-deep"
     >
       <div className="flex flex-col">
         {PRIMARY.map((item) => (

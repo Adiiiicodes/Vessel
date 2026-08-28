@@ -41,13 +41,13 @@ export function WorkspaceGate({
       aria-live="polite"
       data-testid="workspace-gate"
     >
-      <Alert className="flex max-w-md gap-x-3 border border-white/[0.08] bg-[#0d1117]/80 shadow-[0_0_60px_rgba(0,229,255,0.08)] backdrop-blur-xl">
-        {!failed && <Spinner className="size-6 text-[#00e5ff]" />}
+      <Alert className="flex max-w-md gap-x-3 border border-white/[0.08] bg-vessel-surface/80 shadow-[0_0_60px_rgba(0,229,255,0.08)] backdrop-blur-xl">
+        {!failed && <Spinner className="size-6 text-vessel-accent" />}
         <div>
-          <AlertTitle className="font-medium text-[#e6edf3]">
+          <AlertTitle className="font-medium text-vessel-text">
             {failed ? 'Could not open the workspace' : 'Loading workspace'}
           </AlertTitle>
-          <AlertDescription className="text-[#7d8590]">
+          <AlertDescription className="text-vessel-muted">
             {error ?? 'Connecting to your workspace. Please wait…'}
           </AlertDescription>
         </div>

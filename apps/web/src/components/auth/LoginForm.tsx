@@ -49,7 +49,7 @@ export function LoginForm() {
     <div
       className="w-full rounded-2xl p-6"
       style={{
-        background: '#0f1318',
+        background: 'var(--vessel-raised)',
         border: '1px solid rgba(255,255,255,0.07)',
         boxShadow: '0 0 40px rgba(0,229,255,0.04)',
       }}
@@ -82,7 +82,7 @@ export function LoginForm() {
         <div className="space-y-1.5">
           <label
             htmlFor="email"
-            className="block text-xs tracking-widest uppercase text-[#7d8590]"
+            className="block text-xs tracking-widest uppercase text-vessel-muted"
             style={{ fontFamily: 'var(--font-dm-mono)' }}
           >
             Email
@@ -94,10 +94,10 @@ export function LoginForm() {
             onChange={(e) => setEmail(e.target.value)}
             required
             disabled={isLoading}
-            className="w-full rounded-lg px-3 py-2.5 text-sm text-[#e6edf3] outline-none transition-all
-              placeholder:text-[#7d8590]/50 disabled:opacity-50"
+            className="w-full rounded-lg px-3 py-2.5 text-sm text-vessel-text outline-none transition-all
+              placeholder:text-vessel-muted/50 disabled:opacity-50"
             style={{
-              background: '#161b22',
+              background: 'var(--vessel-elevated)',
               border: '1px solid rgba(255,255,255,0.07)',
               fontFamily: 'var(--font-dm-sans)',
             }}
@@ -115,7 +115,7 @@ export function LoginForm() {
         <div className="space-y-1.5">
           <label
             htmlFor="password"
-            className="block text-xs tracking-widest uppercase text-[#7d8590]"
+            className="block text-xs tracking-widest uppercase text-vessel-muted"
             style={{ fontFamily: 'var(--font-dm-mono)' }}
           >
             Password
@@ -127,10 +127,10 @@ export function LoginForm() {
             onChange={(e) => setPassword(e.target.value)}
             required
             disabled={isLoading}
-            className="w-full rounded-lg px-3 py-2.5 text-sm text-[#e6edf3] outline-none transition-all
-              placeholder:text-[#7d8590]/50 disabled:opacity-50"
+            className="w-full rounded-lg px-3 py-2.5 text-sm text-vessel-text outline-none transition-all
+              placeholder:text-vessel-muted/50 disabled:opacity-50"
             style={{
-              background: '#161b22',
+              background: 'var(--vessel-elevated)',
               border: '1px solid rgba(255,255,255,0.07)',
               fontFamily: 'var(--font-dm-sans)',
             }}
@@ -152,8 +152,8 @@ export function LoginForm() {
             hover:brightness-110 hover:-translate-y-0.5 active:translate-y-0 disabled:opacity-50
             disabled:cursor-not-allowed"
           style={{
-            background: '#00e5ff',
-            color: '#090c10',
+            background: 'var(--vessel-accent)',
+            color: 'var(--vessel-bg)',
             fontFamily: 'var(--font-syne)',
             boxShadow: '0 0 20px rgba(0,229,255,0.2)',
           }}

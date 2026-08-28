@@ -11,7 +11,7 @@
 import { Skeleton } from '@/components/ui/skeleton';
 
 const EditorSkeleton = () => (
-  <div className="flex size-full flex-col bg-[#0d1117]">
+  <div className="flex size-full flex-col bg-vessel-surface">
     {/* Top toolbar skeleton */}
     <div className="ide-panel-header flex items-center justify-between p-2">
       <div className="flex items-center gap-2">

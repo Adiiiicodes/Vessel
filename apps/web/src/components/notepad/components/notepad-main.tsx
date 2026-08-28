@@ -81,8 +81,9 @@ const MarkdownEditorMain = ({
   const markdownEditorRef = useRef<MDXEditorMethods>(null);
   const contentRef = useRef(markdown);
   const isRemoteUpdateRef = useRef(false);
-  // The version this client believes the note is at. codex's `note-update`
-  // carried a bare content string in both directions, so two people typing was
+  // The version this client believes the note is at. The source platform's
+  // `note-update` carried a bare content string in both directions, so two
+  // people typing was
   // last-writer-wins and the loser could not tell. The version is what lets an
   // older update be rejected instead of silently applied.
   const versionRef = useRef(version);
@@ -194,7 +195,7 @@ const MarkdownEditorMain = ({
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-[color:var(--codex-border)] bg-[#0d1117] shadow-[0_10px_40px_rgba(0,0,0,0.35)]">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-[color:var(--vessel-border)] bg-vessel-surface shadow-[0_10px_40px_rgba(0,0,0,0.35)]">
       <MDXEditor
         key={key}
         ref={markdownEditorRef}
@@ -218,7 +219,7 @@ const MarkdownEditorMain = ({
           gap: 6px;
           padding: 10px;
           background: rgba(13, 17, 23, 0.9);
-          border-bottom: 1px solid var(--codex-border);
+          border-bottom: 1px solid var(--vessel-border);
           box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
         }
 
@@ -233,25 +234,25 @@ const MarkdownEditorMain = ({
           min-height: 0;
           overflow: auto;
           padding: 18px 18px 22px;
-          background: radial-gradient(120% 120% at 10% 10%, rgba(0, 229, 255, 0.06), transparent 45%), #0d1117;
+          background: radial-gradient(120% 120% at 10% 10%, rgba(0, 229, 255, 0.06), transparent 45%), var(--vessel-surface);
         }
 
         /* Force note text to stay bright and visible */
         .notepad-surface [contenteditable="true"],
         .notepad-surface [contenteditable="true"] * {
-          color: #f8fbff !important;
+          color: var(--vessel-text) !important;
         }
 
         .notepad-surface [data-placeholder]::before {
-          color: #9fb2d0 !important;
+          color: var(--vessel-muted) !important;
         }
 
         .notepad-surface [role="toolbar"] button,
         .notepad-surface [role="toolbar"] [role="button"],
         .notepad-surface [role="toolbar"] select {
-          color: #e6edf3;
-          background: #111824;
-          border: 1px solid var(--codex-border);
+          color: var(--vessel-text);
+          background: var(--vessel-surface);
+          border: 1px solid var(--vessel-border);
           border-radius: 6px;
           height: 34px;
           min-width: 34px;
@@ -262,20 +263,20 @@ const MarkdownEditorMain = ({
         .notepad-surface [role="toolbar"] button:hover,
         .notepad-surface [role="toolbar"] [role="button"]:hover,
         .notepad-surface [role="toolbar"] select:hover {
-          background: #152033;
+          background: var(--vessel-elevated);
           border-color: rgba(0, 229, 255, 0.35);
         }
 
         .notepad-surface [role="toolbar"] svg,
         .notepad-surface [role="toolbar"] svg * {
-          color: #f5f7fb;
+          color: var(--vessel-text);
           fill: currentColor;
           stroke: currentColor;
           opacity: 1;
         }
 
         .notepad-surface [data-placeholder]::before {
-          color: #7d8590 !important;
+          color: var(--vessel-muted) !important;
         }
       `}</style>
     </div>

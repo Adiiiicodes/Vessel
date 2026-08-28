@@ -152,17 +152,17 @@ export function AIErrorDetective({
             {!isStreaming && diagnosis && ` — ${diagnosis}`}
           </span>
           {isStreaming && (
-            <span className="size-1.5 animate-pulse rounded-full bg-[#00e5ff]" />
+            <span className="size-1.5 animate-pulse rounded-full bg-vessel-accent" />
           )}
         </div>
         <div className="flex items-center gap-2">
           {expanded ? (
-            <ChevronUp className="size-3 text-[#7d8590]" />
+            <ChevronUp className="size-3 text-vessel-muted" />
           ) : (
-            <ChevronDown className="size-3 text-[#7d8590]" />
+            <ChevronDown className="size-3 text-vessel-muted" />
           )}
           <X
-            className="size-3 text-[#7d8590] hover:text-red-300"
+            className="size-3 text-vessel-muted hover:text-red-300"
             onClick={(e) => {
               e.stopPropagation();
               cancelRef.current?.();
@@ -177,12 +177,12 @@ export function AIErrorDetective({
         <div className="space-y-2 px-3 pb-3">
           {/* FIX explanation line */}
           {fix && (
-            <p className="text-xs text-[#e6edf3]">{fix}</p>
+            <p className="text-xs text-vessel-text">{fix}</p>
           )}
 
           {/* Streaming preview (before patch/command is parsed) */}
           {isStreaming && !patch && !correctedCommand && fullText && (
-            <p className="text-xs italic text-[#7d8590]">
+            <p className="text-xs italic text-vessel-muted">
               {fullText.slice(0, 220)}{fullText.length > 220 ? '…' : ''}
             </p>
           )}
@@ -217,14 +217,14 @@ export function AIErrorDetective({
           {patch && (
             <div>
               <div className="mb-1 flex items-center gap-1.5">
-                <span className="text-[10px] font-medium uppercase tracking-wider text-[#7d8590]">
+                <span className="text-[10px] font-medium uppercase tracking-wider text-vessel-muted">
                   Code Fix
                 </span>
               </div>
               <pre
                 className={cn(
                   'max-h-40 overflow-auto rounded bg-black/40 p-2 font-mono text-xs whitespace-pre-wrap',
-                  patch === 'NO_FILE_FIX' ? 'text-[#7d8590]' : 'text-[#e6edf3]',
+                  patch === 'NO_FILE_FIX' ? 'text-vessel-muted' : 'text-vessel-text',
                 )}
               >
                 {patch === 'NO_FILE_FIX'
@@ -238,7 +238,7 @@ export function AIErrorDetective({
                     onApplyFix(patch);
                     onDismiss();
                   }}
-                  className="mt-2 flex items-center gap-1.5 rounded border border-[#00e5ff]/30 bg-[#00e5ff]/20 px-3 py-1.5 text-xs text-[#00e5ff] transition-colors hover:bg-[#00e5ff]/30"
+                  className="mt-2 flex items-center gap-1.5 rounded border border-vessel-accent/30 bg-vessel-accent/20 px-3 py-1.5 text-xs text-vessel-accent transition-colors hover:bg-vessel-accent/30"
                 >
                   <Zap className="size-3" />
                   Apply Fix

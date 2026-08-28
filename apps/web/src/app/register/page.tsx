@@ -5,7 +5,7 @@ export default function RegisterPage() {
   return (
     <div
       className="relative min-h-screen flex items-center justify-center px-4 py-10"
-      style={{ background: '#090c10' }}
+      style={{ background: 'var(--vessel-bg)' }}
     >
       {/* Subtle grid */}
       <div
@@ -29,19 +29,19 @@ export default function RegisterPage() {
       <div className="relative z-10 w-full max-w-md space-y-6">
         <div className="text-center">
           <h2
-            className="text-3xl font-bold text-[#e6edf3]"
+            className="text-3xl font-bold text-vessel-text"
             style={{ fontFamily: 'var(--font-syne)' }}
           >
             Create your account
           </h2>
           <p
-            className="mt-2 text-sm text-[#7d8590]"
+            className="mt-2 text-sm text-vessel-muted"
             style={{ fontFamily: 'var(--font-dm-sans)' }}
           >
             Already have one?{' '}
             <Link
               href="/login"
-              className="font-medium text-[#00e5ff] hover:text-[#00e5ff]/80 transition-colors"
+              className="font-medium text-vessel-accent hover:text-vessel-accent/80 transition-colors"
             >
               Sign in here
             </Link>

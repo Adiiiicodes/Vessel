@@ -48,7 +48,7 @@ const SettingsButton = ({ monaco, editor }: SettingsButtonProps) => {
             variant="ghost"
             size="icon"
             className="animate-fade-in-top size-7 rounded-md p-0
-              text-[#7d8590] transition-all hover:bg-white/[0.06] hover:text-[#e6edf3]"
+              text-vessel-muted transition-all hover:bg-white/[0.06] hover:text-vessel-text"
             onClick={handleButtonClick}
           >
             <Settings className="size-4" aria-hidden="true" />

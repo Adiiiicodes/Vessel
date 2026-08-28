@@ -77,7 +77,7 @@ export function Workbench({ workspaceId }: { workspaceId: string }) {
 
   return (
     <main
-      className="flex h-full min-w-[821px] flex-col bg-[#090c10]"
+      className="flex h-full min-w-[821px] flex-col bg-vessel-bg"
       aria-label="Code Editor Workspace"
       data-connection={connection}
     >

@@ -115,8 +115,8 @@ export function usePreview(workspaceId: string, enabled: boolean): PreviewStatus
 
     /**
      * The token is minted by `GET /sandbox/preview-token/:id`, which also SETS a
-     * cookie — for `.microdolphin.com`, hard-coded in the route. That domain
-     * does not cover this deployment's preview host, so the cookie never
+     * cookie — for the SOURCE PLATFORM's own domain, hard-coded in the
+     * route. It does not cover this deployment's preview host, so it never
      * arrives and the body's token is the one that works. See `lib/preview-url.ts`.
      */
     const ensureToken = async () => {

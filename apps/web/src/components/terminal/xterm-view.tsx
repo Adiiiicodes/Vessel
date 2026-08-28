@@ -53,6 +53,8 @@ import { useWorkspaceStore, type TerminalLine } from '@/stores/workspace';
 
 import { registerTerminal, screenText, unregisterTerminal } from './registry';
 
+import { BRAND_COLORS } from '@/lib/brand';
+
 /** How long to wait after the last resize before telling the pty. */
 const RESIZE_DEBOUNCE_MS = 120;
 
@@ -139,11 +141,15 @@ export function XtermView({
       fontFamily: "GeistMono, Consolas, 'Courier New', monospace",
       fontSize: 13,
       lineHeight: 1.2,
+      // LITERALS, AND THEY HAVE TO BE. xterm parses this object and paints a
+      // canvas with the result; it does not resolve `var(--vessel-surface)`.
+      // `lib/brand.ts` is the one module that holds the palette's raw values and
+      // says why — everything else in this application uses a token.
       theme: {
-        background: '#0d1117',
-        foreground: '#e6edf3',
-        cursor: '#00e5ff',
-        cursorAccent: '#0d1117',
+        background: BRAND_COLORS.surface,
+        foreground: BRAND_COLORS.text,
+        cursor: BRAND_COLORS.accent,
+        cursorAccent: BRAND_COLORS.surface,
         selectionBackground: 'rgba(0, 229, 255, 0.25)',
       },
     });
@@ -262,7 +268,7 @@ export function XtermView({
   }, [exitCode, onDiagnose, terminalId, lastCommand, cwd, diagnoseContext]);
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col bg-[#0d1117]">
+    <div className="relative flex h-full min-h-0 flex-col bg-vessel-surface">
       <div
         ref={hostRef}
         data-testid={`xterm-${terminalId}`}
@@ -272,7 +278,7 @@ export function XtermView({
       {empty && (
         <p
           data-testid={`xterm-waiting-${terminalId}`}
-          className="pointer-events-none absolute left-3 top-2 font-mono text-[12px] text-[#7d8590]/60"
+          className="pointer-events-none absolute left-3 top-2 font-mono text-[12px] text-vessel-muted/60"
         >
           Waiting for the shell…
         </p>
@@ -283,7 +289,7 @@ export function XtermView({
           data-testid={`terminal-exit-${terminalId}`}
           className={cn(
             'flex shrink-0 items-center gap-x-3 border-t border-white/[0.06] px-3 py-1.5 font-mono text-[11px]',
-            failed ? 'text-red-400' : 'text-[#7d8590]',
+            failed ? 'text-red-400' : 'text-vessel-muted',
           )}
         >
           <span data-testid={`terminal-exit-code-${terminalId}`}>exit {exitCode}</span>

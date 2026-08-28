@@ -324,8 +324,9 @@ const CodeEditor = memo(function CodeEditor({
       const model = getModel(data.path);
       if (!model) return;
 
-      // The contract sends EDITS, not the whole file. codex broadcast the
-      // entire content on every keystroke plus an untyped `diff` nothing read,
+      // The contract sends EDITS, not the whole file. The source platform
+      // broadcast the whole content on every keystroke plus an untyped `diff`
+      // nothing read,
       // which is what made two people typing overwrite each other.
       skipUpdateRef.current = true;
       model.pushEditOperations(
@@ -394,7 +395,8 @@ const CodeEditor = memo(function CodeEditor({
       drawRemoteCursor(data.userId, data.position);
     };
 
-    // Selection is its own event now — codex packed it into the cursor frame,
+    // Selection is its own event now — the source platform packed it into the
+    // cursor frame,
     // which meant a highlight could never be cleared without moving the caret.
     const handleUserSelection = (data: SelectionUpdateBroadcastPayload) => {
       if (data.path !== currentFileRef.current) return;

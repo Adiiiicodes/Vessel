@@ -73,7 +73,7 @@ const Toolbar = ({ monaco, editor, onOpenLocal }: ToolbarProps) => {
    * a Blob, an anchor element and a click, i.e. a DOWNLOAD into the user's
    * Downloads folder. Monaco's own `save-file` action answers the same chord by
    * writing the file to the workspace over `file:write`. Both fired. Pressing
-   * Ctrl+S in the editor saved the file AND dropped `codex-28-08-2026-01-42.ts`
+   * Ctrl+S in the editor saved the file AND dropped `vessel-28-08-2026-01-42.ts`
    * on the desktop, every time, and neither handler knew about the other.
    *
    * Saving to the workspace is what Ctrl+S means, so that is the one that

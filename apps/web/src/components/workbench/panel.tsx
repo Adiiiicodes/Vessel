@@ -49,8 +49,8 @@ function PanelTabs() {
               `border-b-2 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-widest
                transition-colors`,
               panelTab === tab.id
-                ? 'border-[#00e5ff] text-[#e6edf3]'
-                : 'border-transparent text-[#7d8590] hover:text-[#e6edf3]',
+                ? 'border-vessel-accent text-vessel-text'
+                : 'border-transparent text-vessel-muted hover:text-vessel-text',
             )}
           >
             {tab.label}
@@ -63,7 +63,7 @@ function PanelTabs() {
         title="Hide panel (Ctrl+J)"
         data-testid="panel-hide"
         onClick={togglePanel}
-        className="rounded p-1 text-[#7d8590] transition-colors hover:bg-white/[0.06] hover:text-[#e6edf3]"
+        className="rounded p-1 text-vessel-muted transition-colors hover:bg-white/[0.06] hover:text-vessel-text"
       >
         <ChevronDown className="size-4" aria-hidden="true" />
       </button>
@@ -80,7 +80,7 @@ export function Panel() {
     <section
       aria-label="Panel"
       data-testid="panel"
-      className="flex h-full min-h-0 flex-col border-t border-white/[0.06] bg-[#0d1117]"
+      className="flex h-full min-h-0 flex-col border-t border-white/[0.06] bg-vessel-surface"
     >
       <PanelTabs />
 

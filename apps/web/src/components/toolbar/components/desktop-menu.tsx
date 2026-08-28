@@ -55,13 +55,13 @@ const DesktopMenu = ({
       {menuConfig.map((group) => (
         <MenubarMenu key={group.label}>
           <MenubarTrigger
-            className="rounded-md px-2.5 py-1 text-[13px] font-normal text-[#b1bac4]
-              transition-all hover:bg-white/[0.06] hover:text-[#e6edf3]
-              data-[state=open]:bg-white/[0.08] data-[state=open]:text-[#e6edf3]"
+            className="rounded-md px-2.5 py-1 text-[13px] font-normal text-vessel-dim
+              transition-all hover:bg-white/[0.06] hover:text-vessel-text
+              data-[state=open]:bg-white/[0.08] data-[state=open]:text-vessel-text"
           >
             {group.label}
           </MenubarTrigger>
-          <MenubarContent className="ml-1 border-white/[0.08] bg-[#161b22]/95 backdrop-blur-xl" loop>
+          <MenubarContent className="ml-1 border-white/[0.08] bg-vessel-elevated/95 backdrop-blur-xl" loop>
             {group.items.map((item, index) => (
               <SharedMenuItem
                 key={typeof item === 'string' ? `sep-${index}` : item.label}

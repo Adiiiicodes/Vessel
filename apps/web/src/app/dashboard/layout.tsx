@@ -1,10 +1,19 @@
 'use client';
 
+/**
+ * The chrome around the dashboard: the wordmark, who you are signed in as, and
+ * the way out.
+ *
+ * The mark is the inline `VesselWordmark` rather than `<Image src="/images/…">`.
+ * The previous header fetched an SVG file for a nine-element logo, which cost a
+ * round trip and rendered after the header it belongs to.
+ */
+
 import { useEffect } from 'react';
-import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 
 import { useAuth } from '@/contexts/AuthContext';
+import { VesselWordmark } from '@/components/brand/wordmark';
 import { Spinner } from '@/components/spinner';
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
@@ -19,10 +28,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   if (isLoading) {
     return (
-      <div
-        className="flex h-dvh items-center justify-center"
-        style={{ background: '#090c10' }}
-      >
+      <div className="flex h-dvh items-center justify-center bg-vessel-bg">
         <Spinner className="size-8" />
       </div>
     );
@@ -31,62 +37,27 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   if (!isAuthenticated) return null;
 
   return (
-    <div className="flex h-dvh flex-col" style={{ background: '#090c10' }}>
-      {/* ── Header ──────────────────────────────────────────────── */}
-      <header
-        className="flex shrink-0 items-center justify-between border-b px-6 py-3"
-        style={{
-          background: '#0f1318',
-          borderColor: 'rgba(255,255,255,0.07)',
-        }}
-      >
-        <div className="flex items-center gap-3">
-          <Image
-            src="/images/codex-logo.svg"
-            alt="CodeX"
-            width={32}
-            height={32}
-            className="size-8"
-          />
-          <span
-            className="text-lg font-bold text-[#e6edf3]"
-            style={{ fontFamily: 'var(--font-syne)' }}
-          >
-            CodeX
-          </span>
-        </div>
+    <div className="flex h-dvh flex-col bg-vessel-bg">
+      <header className="flex shrink-0 items-center justify-between gap-4 border-b border-vessel-line bg-vessel-raised px-6 py-3">
+        <VesselWordmark gradientId="vessel-dashboard-hull" />
 
         <div className="flex items-center gap-4">
           <div className="text-right">
-            <p
-              className="text-sm font-medium text-[#e6edf3]"
-              style={{ fontFamily: 'var(--font-dm-sans)' }}
-            >
+            <p className="font-dm-sans text-sm font-medium text-vessel-text">
               {user?.username}
             </p>
-            <p
-              className="text-xs text-[#7d8590]"
-              style={{ fontFamily: 'var(--font-dm-mono)' }}
-            >
-              {user?.email}
-            </p>
+            <p className="font-dm-mono text-xs text-vessel-muted">{user?.email}</p>
           </div>
           <button
             type="button"
             onClick={logout}
-            className="rounded-lg px-3 py-1.5 text-sm font-medium text-[#7d8590] transition-colors hover:text-[#e6edf3]"
-            style={{
-              background: '#161b22',
-              border: '1px solid rgba(255,255,255,0.07)',
-              fontFamily: 'var(--font-dm-sans)',
-            }}
+            className="rounded-lg border border-vessel-line bg-vessel-elevated px-3 py-1.5 font-dm-sans text-sm font-medium text-vessel-muted transition-colors hover:text-vessel-text"
           >
             Sign out
           </button>
         </div>
       </header>
 
-      {/* ── Main content ────────────────────────────────────────── */}
       <main className="flex-1 overflow-y-auto">{children}</main>
     </div>
   );

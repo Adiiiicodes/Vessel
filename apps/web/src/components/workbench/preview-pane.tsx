@@ -189,15 +189,15 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
         }}
         className={cn(
           'w-1 shrink-0 cursor-col-resize bg-transparent transition-colors',
-          'hover:bg-[#00e5ff]/40 focus-visible:bg-[#00e5ff]/60 focus-visible:outline-none',
+          'hover:bg-vessel-accent/40 focus-visible:bg-vessel-accent/60 focus-visible:outline-none',
         )}
       />
 
     <section
       aria-label="Preview"
-      className="flex h-full min-w-0 flex-1 flex-col border-l border-white/[0.06] bg-[#0d1117]"
+      className="flex h-full min-w-0 flex-1 flex-col border-l border-white/[0.06] bg-vessel-surface"
     >
-      <header className="flex shrink-0 items-center gap-x-1.5 border-b border-white/[0.06] bg-[#0a0d12] px-2 py-1.5">
+      <header className="flex shrink-0 items-center gap-x-1.5 border-b border-white/[0.06] bg-vessel-bg-deep px-2 py-1.5">
         <label className="sr-only" htmlFor="preview-port">
           Port
         </label>
@@ -216,7 +216,7 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
               ? `The workspace declared port ${declared}`
               : 'The API has not reported a declared port'
           }
-          className="w-14 shrink-0 rounded border border-white/[0.08] bg-[#0d1117] px-1.5 py-0.5 text-center font-mono text-[11px] text-[#e6edf3] outline-none focus:border-[#00e5ff]/50"
+          className="w-14 shrink-0 rounded border border-white/[0.08] bg-vessel-surface px-1.5 py-0.5 text-center font-mono text-[11px] text-vessel-text outline-none focus:border-vessel-accent/50"
         />
         {declared !== null && declared !== port && (
           <button
@@ -224,7 +224,7 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
             data-testid="preview-declared-port"
             onClick={() => setPort(declared, true)}
             title={`Switch to the workspace's declared port (${declared})`}
-            className="shrink-0 rounded border border-[#00e5ff]/30 px-1.5 py-0.5 font-mono text-[10px] text-[#00e5ff]/80 hover:bg-[#00e5ff]/10"
+            className="shrink-0 rounded border border-vessel-accent/30 px-1.5 py-0.5 font-mono text-[10px] text-vessel-accent/80 hover:bg-vessel-accent/10"
           >
             {declared}
           </button>
@@ -244,7 +244,7 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
             if (event.key === 'Escape') setDraftPath(path);
           }}
           spellCheck={false}
-          className="min-w-0 flex-1 rounded border border-white/[0.08] bg-[#0d1117] px-2 py-0.5 font-mono text-[11px] text-[#e6edf3] outline-none focus:border-[#00e5ff]/50"
+          className="min-w-0 flex-1 rounded border border-white/[0.08] bg-vessel-surface px-2 py-0.5 font-mono text-[11px] text-vessel-text outline-none focus:border-vessel-accent/50"
         />
 
         <button
@@ -253,7 +253,7 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
           title="Reload"
           data-testid="preview-reload"
           onClick={reload}
-          className="shrink-0 rounded p-1 text-[#7d8590] transition-colors hover:bg-white/[0.06] hover:text-[#e6edf3]"
+          className="shrink-0 rounded p-1 text-vessel-muted transition-colors hover:bg-white/[0.06] hover:text-vessel-text"
         >
           <RotateCw className="size-3.5" aria-hidden="true" />
         </button>
@@ -264,7 +264,7 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
           aria-label="Open preview in a new tab"
           title="Open in a new tab"
           data-testid="preview-open"
-          className="shrink-0 rounded p-1 text-[#7d8590] transition-colors hover:bg-white/[0.06] hover:text-[#e6edf3]"
+          className="shrink-0 rounded p-1 text-vessel-muted transition-colors hover:bg-white/[0.06] hover:text-vessel-text"
         >
           <ExternalLink className="size-3.5" aria-hidden="true" />
         </a>
@@ -274,7 +274,7 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
           title="Close preview"
           data-testid="preview-close"
           onClick={togglePreview}
-          className="shrink-0 rounded p-1 text-[#7d8590] transition-colors hover:bg-white/[0.06] hover:text-[#e6edf3]"
+          className="shrink-0 rounded p-1 text-vessel-muted transition-colors hover:bg-white/[0.06] hover:text-vessel-text"
         >
           <X className="size-3.5" aria-hidden="true" />
         </button>
@@ -301,7 +301,7 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
         )}
       </div>
 
-      <footer className="flex shrink-0 items-center gap-x-2 border-t border-white/[0.06] px-2 py-1 font-mono text-[10px] text-[#7d8590]">
+      <footer className="flex shrink-0 items-center gap-x-2 border-t border-white/[0.06] px-2 py-1 font-mono text-[10px] text-vessel-muted">
         <span
           data-testid="preview-state"
           className={cn('size-1.5 rounded-full', status.ready ? 'bg-emerald-400' : 'bg-amber-400')}
@@ -332,28 +332,28 @@ function Interstitial({
   return (
     <div
       data-testid="preview-interstitial"
-      className="flex h-full flex-col items-center justify-center gap-y-3 bg-[#0d1117] px-6 text-center"
+      className="flex h-full flex-col items-center justify-center gap-y-3 bg-vessel-surface px-6 text-center"
     >
       {fatal ? (
         <TriangleAlert className="size-6 text-amber-400" aria-hidden="true" />
       ) : (
-        <Loader2 className="size-6 animate-spin text-[#00e5ff]" aria-hidden="true" />
+        <Loader2 className="size-6 animate-spin text-vessel-accent" aria-hidden="true" />
       )}
 
-      <p className="text-[13px] font-medium text-[#e6edf3]">
+      <p className="text-[13px] font-medium text-vessel-text">
         {status.loading ? 'Asking the workspace…' : fatal ? 'No preview to show' : 'Starting the preview…'}
       </p>
 
       {/* The REAL reason, from the API. An unmapped reason is shown verbatim
           rather than replaced by a friendlier lie. */}
-      <p data-testid="preview-reason" className="max-w-sm text-[12px] text-[#7d8590]">
+      <p data-testid="preview-reason" className="max-w-sm text-[12px] text-vessel-muted">
         {status.error ??
           (status.reason ? (REASONS[status.reason] ?? status.reason) : 'Waiting for a reply…')}
       </p>
 
       <dl
         data-testid="preview-detail"
-        className="grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5 font-mono text-[10px] text-[#7d8590]/70"
+        className="grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5 font-mono text-[10px] text-vessel-muted/70"
       >
         <dt>container</dt>
         <dd data-testid="preview-container-status">{status.containerStatus ?? '—'}</dd>
@@ -375,7 +375,7 @@ function Interstitial({
         type="button"
         data-testid="preview-retry"
         onClick={onRetry}
-        className="rounded border border-white/[0.12] px-2.5 py-1 text-[11px] text-[#e6edf3] transition-colors hover:bg-white/[0.06]"
+        className="rounded border border-white/[0.12] px-2.5 py-1 text-[11px] text-vessel-text transition-colors hover:bg-white/[0.06]"
       >
         Check again
       </button>

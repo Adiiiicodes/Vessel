@@ -120,7 +120,7 @@ export const getTextColor = (backgroundColor: string): string => {
 /**
  * Helper function to check contrast ratio between colors
  */
-export const getContrastRatio = (color1: string, color2: string): number => {
+export const contrastBetween = (color1: string, color2: string): number => {
   const l1 = getLuminance(color1);
   const l2 = getLuminance(color2);
   const lighter = Math.max(l1, l2);

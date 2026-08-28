@@ -95,7 +95,8 @@ export const handleOnMount = (
     });
 
     // Emit cursor position to the hub. Two frames, not one: the contract split
-    // codex's `cursor-position` into `cursor:update` and `selection:update`,
+    // the source platform's `cursor-position` into `cursor:update` and
+    // `selection:update`,
     // and a null selection is how a stale remote highlight gets cleared.
     if (socket?.connected && currentFileRef?.current) {
       const path = currentFileRef.current;
@@ -193,7 +194,8 @@ export const handleOnChange = (
   if (skipUpdateRef.current) return;
 
   // Emit the edits themselves, ordered by the revision they were made against.
-  // codex sent the whole file plus an untyped `diff` field nothing ever read;
+  // The source platform sent the whole file plus an untyped `diff` field
+  // nothing ever read;
   // `file:change` sends only the ranges, and the server rejects a frame whose
   // revision is already behind.
   if (socket?.connected && currentFileRef?.current && value !== undefined) {

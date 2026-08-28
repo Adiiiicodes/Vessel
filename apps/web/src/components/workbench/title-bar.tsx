@@ -56,9 +56,9 @@ export function TitleBar({ workspaceId }: { workspaceId: string }) {
         aria-label="Editor Toolbar"
       >
         <div className="flex items-center gap-x-1.5 border-r border-white/[0.06] pr-2">
-          <div className="size-2 rounded-full bg-[#00e5ff] shadow-[0_0_8px_rgba(0,229,255,0.5)]" />
-          <span className="font-syne hidden text-xs font-semibold tracking-wide text-[#00e5ff]/90 sm:inline">
-            CodeX
+          <div className="size-2 rounded-full bg-vessel-accent shadow-[0_0_8px_rgba(0,229,255,0.5)]" />
+          <span className="font-syne hidden text-xs font-semibold tracking-wide text-vessel-accent/90 sm:inline">
+            Vessel
           </span>
         </div>
         {monaco && editor && (

@@ -116,10 +116,10 @@ export function FileTreeItem({
         'group flex cursor-pointer select-none items-center gap-1.5 py-[5px] pr-2 text-[13px] transition-colors',
         'hover:bg-white/[0.04]',
         selected && 'bg-white/[0.06]',
-        active && 'bg-[#00e5ff]/[0.08] text-[#e6edf3]',
-        !active && !selected && 'text-[#b1bac4]',
-        focused && 'ring-1 ring-inset ring-[#00e5ff]/50',
-        active && 'border-r-2 border-[#00e5ff]',
+        active && 'bg-vessel-accent/[0.08] text-vessel-text',
+        !active && !selected && 'text-vessel-dim',
+        focused && 'ring-1 ring-inset ring-vessel-accent/50',
+        active && 'border-r-2 border-vessel-accent',
       )}
     >
       {isFolder ? (
@@ -233,7 +233,7 @@ export function InlineEditor({
         }}
         spellCheck={false}
         autoComplete="off"
-        className="min-w-0 flex-1 rounded border border-[#00e5ff]/40 bg-[#0d1117] px-1.5 py-0.5 text-[13px] text-[#e6edf3] outline-none"
+        className="min-w-0 flex-1 rounded border border-vessel-accent/40 bg-vessel-surface px-1.5 py-0.5 text-[13px] text-vessel-text outline-none"
       />
     </div>
   );

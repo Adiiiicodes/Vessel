@@ -56,11 +56,11 @@ const SettingsSheet = forwardRef<SettingsSheetRef, SettingsSheetProps>(
           role="dialog"
           aria-label="Editor Settings"
           aria-modal="true"
-          className="w-[calc(100%-10%)] overflow-y-auto border-l border-white/[0.06] bg-[#0d1117]/95 backdrop-blur-xl sm:min-w-[540px]"
+          className="w-[calc(100%-10%)] overflow-y-auto border-l border-white/[0.06] bg-vessel-surface/95 backdrop-blur-xl sm:min-w-[540px]"
         >
           <SheetHeader className="text-left">
-            <SheetTitle className="font-syne text-[#e6edf3]">Settings</SheetTitle>
-            <SheetDescription className="text-[#7d8590]">
+            <SheetTitle className="font-syne text-vessel-text">Settings</SheetTitle>
+            <SheetDescription className="text-vessel-muted">
               Configure your editor preferences.
             </SheetDescription>
           </SheetHeader>

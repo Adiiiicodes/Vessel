@@ -20,13 +20,13 @@ export function VoiceView() {
 
   return (
     <div className="flex h-full flex-col">
-      <header className="ide-panel-header flex items-center gap-x-1.5 px-3 py-2 text-[11px] font-semibold uppercase tracking-widest text-[#7d8590]">
+      <header className="ide-panel-header flex items-center gap-x-1.5 px-3 py-2 text-[11px] font-semibold uppercase tracking-widest text-vessel-muted">
         Voice
       </header>
 
       <div className="flex-1 overflow-y-auto px-2 py-2" data-testid="voice-roster">
         {participants.length === 0 ? (
-          <p className="px-2 py-6 text-center text-[12px] text-[#7d8590]">
+          <p className="px-2 py-6 text-center text-[12px] text-vessel-muted">
             Nobody is connected yet.
           </p>
         ) : (
@@ -34,7 +34,7 @@ export function VoiceView() {
             {participants.map((entry) => (
               <li
                 key={entry.connectionId}
-                className="flex items-center gap-x-2 rounded px-2 py-1.5 text-[12px] text-[#e6edf3]"
+                className="flex items-center gap-x-2 rounded px-2 py-1.5 text-[12px] text-vessel-text"
               >
                 <Avatar
                   user={{ id: entry.userId, username: entry.username }}
@@ -44,7 +44,7 @@ export function VoiceView() {
                 />
                 <span className="truncate">{entry.username}</span>
                 {entry.userId === selfId && (
-                  <span className="text-[10px] text-[#7d8590]">(you)</span>
+                  <span className="text-[10px] text-vessel-muted">(you)</span>
                 )}
               </li>
             ))}
@@ -52,7 +52,7 @@ export function VoiceView() {
         )}
       </div>
 
-      <footer className="flex items-center gap-x-2 border-t border-white/[0.06] px-3 py-2 text-[11px] text-[#7d8590]">
+      <footer className="flex items-center gap-x-2 border-t border-white/[0.06] px-3 py-2 text-[11px] text-vessel-muted">
         <Mic className="size-3.5 shrink-0" aria-hidden="true" />
         <span>Mute and join are on the toolbar, top right.</span>
       </footer>

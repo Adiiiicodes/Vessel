@@ -1,6 +1,12 @@
 /**
- * Tailwind CSS Configuration File
- * code by Tailwind CSS CLI and shadcn/ui CLI.
+ * Tailwind's view of the Vessel design system.
+ *
+ * Two colour vocabularies live here on purpose. The shadcn set (`background`,
+ * `card`, `primary`, `border`, …) is what the `components/ui/*` primitives are
+ * written against and reads HSL channels; the `vessel` set is the product
+ * palette and reads RGB channels. Both resolve to variables in `globals.css`,
+ * and the shadcn HSL block there is derived from the same colours — so the two
+ * agree by construction rather than by anybody remembering to update both.
  */
 
 import typography from '@tailwindcss/typography';
@@ -25,6 +31,35 @@ const config: Config = {
         sm: 'calc(var(--radius) - 4px)',
       },
       colors: {
+        /**
+         * THE VESSEL SCALE. Every one of these is a CSS variable defined in
+         * `src/app/globals.css`; none of them is a colour. That indirection is
+         * the whole point — `bg-vessel-surface` follows the theme, `bg-[#0d1117]`
+         * does not, and before T093 there were 423 of the latter.
+         *
+         * The `<alpha-value>` placeholder is what makes `text-vessel-muted/60`
+         * work: Tailwind substitutes the modifier into it, which it cannot do
+         * for a bare `var(--x)`. That is why the variables are RGB CHANNELS.
+         */
+        vessel: {
+          bg: 'rgb(var(--vessel-bg-rgb) / <alpha-value>)',
+          'bg-deep': 'rgb(var(--vessel-bg-deep-rgb) / <alpha-value>)',
+          surface: 'rgb(var(--vessel-surface-rgb) / <alpha-value>)',
+          raised: 'rgb(var(--vessel-raised-rgb) / <alpha-value>)',
+          elevated: 'rgb(var(--vessel-elevated-rgb) / <alpha-value>)',
+          text: 'rgb(var(--vessel-text-rgb) / <alpha-value>)',
+          dim: 'rgb(var(--vessel-dim-rgb) / <alpha-value>)',
+          muted: 'rgb(var(--vessel-muted-rgb) / <alpha-value>)',
+          accent: 'rgb(var(--vessel-accent-rgb) / <alpha-value>)',
+          'accent-2': 'rgb(var(--vessel-accent-2-rgb) / <alpha-value>)',
+          'on-accent': 'rgb(var(--vessel-on-accent-rgb) / <alpha-value>)',
+          ok: 'rgb(var(--vessel-ok-rgb) / <alpha-value>)',
+          warn: 'rgb(var(--vessel-warn-rgb) / <alpha-value>)',
+          danger: 'rgb(var(--vessel-danger-rgb) / <alpha-value>)',
+          /* Whole colours: the alpha IS the meaning. A hairline is 7% white. */
+          line: 'var(--vessel-border)',
+          'line-strong': 'var(--vessel-border-strong)',
+        },
         primary: {
           DEFAULT: 'hsl(var(--primary))',
           foreground: 'hsl(var(--primary-foreground))',
@@ -143,8 +178,8 @@ const config: Config = {
           '100%': { opacity: '0' },
         },
         'glow-pulse': {
-          '0%, 100%': { boxShadow: '0 0 12px rgba(0, 229, 255, 0.08)' },
-          '50%': { boxShadow: '0 0 24px rgba(0, 229, 255, 0.2)' },
+          '0%, 100%': { boxShadow: '0 0 12px var(--vessel-glow-soft)' },
+          '50%': { boxShadow: '0 0 24px var(--vessel-glow)' },
         },
       },
     },

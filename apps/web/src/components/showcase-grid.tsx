@@ -71,7 +71,7 @@ const ShowcaseCard = ({ image }: { image: ShowcaseImage }) => (
     className="group relative min-h-[300px] w-full overflow-hidden rounded-2xl
       transition-all duration-300 hover:-translate-y-1"
     style={{
-      background: '#0f1318',
+      background: 'var(--vessel-raised)',
       border: '1px solid rgba(255,255,255,0.07)',
       boxShadow: '0 4px 24px rgba(0,0,0,0.3)',
     }}
@@ -99,20 +99,20 @@ const ShowcaseCard = ({ image }: { image: ShowcaseImage }) => (
     <div className="min-h-28 p-4">
       <div className="mb-2 flex items-center gap-2">
         <span
-          className="rounded-full p-1.5 text-[#00e5ff]"
+          className="rounded-full p-1.5 text-vessel-accent"
           style={{ background: 'rgba(0,229,255,0.1)' }}
         >
           {image.icon}
         </span>
         <h1
-          className="text-base font-semibold tracking-tight text-[#e6edf3]"
+          className="text-base font-semibold tracking-tight text-vessel-text"
           style={{ fontFamily: 'var(--font-syne)' }}
         >
           {image.title}
         </h1>
       </div>
       <p
-        className="text-sm text-[#7d8590]"
+        className="text-sm text-vessel-muted"
         style={{ fontFamily: 'var(--font-dm-sans)' }}
       >
         {image.description}
