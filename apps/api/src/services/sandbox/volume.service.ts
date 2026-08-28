@@ -29,6 +29,30 @@ import type { FastifyBaseLogger } from 'fastify';
 const HELPER_IMAGE = 'busybox:latest';
 
 /**
+ * Where a workspace container carries its volume. Since ADR-0002 `/app` IS the
+ * `vsl-ws-<id>` volume, bound at container creation — not a container layer that
+ * a copy has to rescue before the container dies.
+ */
+export const WORKSPACE_MOUNT_DESTINATION = '/app';
+
+/**
+ * Does this container's mount table say `/app` IS `volume`?
+ *
+ * Pure, and exported, so the T106b refusal can be tested against a `docker
+ * inspect` Mounts listing rather than a live container — the same shape
+ * `motion-gates.ts` and `scene-baseline.ts` use. A bind mount has no `Name`, so
+ * only a NAMED volume whose name matches can match here.
+ */
+export function isLiveWorkspaceVolumeMount(
+  mounts: ReadonlyArray<{ Destination?: string; Name?: string }> | undefined,
+  volume: string,
+): boolean {
+  return (mounts ?? []).some(
+    (m) => m?.Destination === WORKSPACE_MOUNT_DESTINATION && m?.Name === volume,
+  );
+}
+
+/**
  * FIX-DD — every workspace root a dehydrate can encounter.
  *
  * A single-engine project puts its app at `/app` (`.`). A DUAL project (engine
@@ -185,9 +209,10 @@ export function buildMetroCachePreserveScript(snapDir: string, capMb = MAX_PRESE
  * `--exclude` pattern is matched against the whole member name, so a root
  * `./node_modules` pattern never matches `./website/node_modules`).
  *
- * SINCE ADR-0002 THIS LIST GOVERNS BACKUPS ONLY. `/app` is the workspace volume,
- * so everything below — `node_modules` included — persists across stop, resume
- * and container death regardless of what this list says. Waking a workspace has
+ * SINCE ADR-0002 THIS LIST GOVERNS BACKUPS ONLY — and since T106b there is no
+ * generation, refine, cancel or stop caller left for it to govern. `/app` is the
+ * workspace volume, so everything below — `node_modules` included — persists
+ * across stop, resume and container death regardless of what this list says. Waking a workspace has
  * not reinstalled dependencies since T038, and nothing here can change that.
  *
  * `.git` was removed from this list: a repository's history is the one thing
@@ -717,16 +742,34 @@ export class VolumeService {
   }
 
   /**
-   * Persist the container's /app into the project volume before the container is
-   * removed, so a future warm container can resume the SAME code.
+   * Copy a container's /app INTO the project volume — the explicit BACKUP
+   * primitive (ADR-0002), not a step in generation, refine, cancel or stop.
+   *
+   * > [!warning] NOT ON THE GENERATION PATH SINCE T106b, and it must not go
+   * > back. `/app` IS the workspace volume (ADR-0002), so on a normally-bound
+   * > container this copies the volume ONTO ITSELF — and the swap below parks
+   * > every top-level entry of the volume into `/vol/.old` and promotes a staged
+   * > tree that deliberately EXCLUDES `.next`. On a LIVE workspace that deletes
+   * > `.next/static` out from under the running `next dev`, which then keeps
+   * > answering `GET /` with a 200 whose every client chunk 404s — no hydration,
+   * > no 3D, and every host-side probe still reporting the preview healthy.
+   * > Measured on the first real generation: `workspace_dehydrated` 21:40:10,
+   * > `/app/.next` re-created 21:40:20, `main-app.js` 404 forever after (see
+   * > `.agent/logs.md` `## T106`). `assertNotLiveWorkspaceVolume` now REFUSES
+   * > that shape, so the next missed call site throws instead of quietly
+   * > breaking the preview it just finished building.
+   *
+   * Still the right primitive where `/app` is NOT the workspace volume: an
+   * explicit backup onto a fresh volume, or a rebuild. The exclude list and the
+   * sentinel machinery below govern BACKUPS only.
    *
    * NON-DESTRUCTIVE ON FAILURE (the core fix). The OLD path cleared the volume
    * (`rm -rf /vol/*`) and THEN untarred /app in one shot, with tar stderr piped
    * to /dev/null and all errors swallowed. So a FAILED generation — or a tar
    * stream that broke mid-pipe — would wipe a previously-good volume and leave
-   * it empty/half-written; resume then hydrated that garbage. The caller must
-   * also only invoke this on a SUCCESSFUL generation (pipeline gates it on
-   * `ok`), but we defend in depth here regardless:
+   * it empty/half-written; resume then hydrated that garbage. No caller gates
+   * this on a successful generation any more, because no generation calls it,
+   * but we defend in depth here regardless:
    *
    *   1. Untar the incoming /app stream into a FRESH STAGING DIR (`/vol/.staging`)
    *      — the live volume contents are NOT touched yet.
@@ -745,9 +788,9 @@ export class VolumeService {
    * design context is generation-scoped and must never survive: the pipeline
    * removes /app/.figma before dehydrating, and we also exclude it here.
    *
-   * THROWS on failure (it no longer silently swallows). The caller logs at error
-   * level and must not report the generation as cleanly persisted — but the
-   * existing volume is intact, which is the property that matters.
+   * THROWS on failure (it no longer silently swallows) — including the T106b
+   * refusal above. The caller must not report the backup as taken; the existing
+   * volume is intact either way, which is the property that matters.
    */
   async dehydrateWorkspace(
     containerId: string,
@@ -758,6 +801,10 @@ export class VolumeService {
     const volume = await this.ensureProjectVolume(projectId);
     let helper: Dockerode.Container | null = null;
     try {
+      // T106b — refuse a self-copy before touching anything. Inside the try on
+      // purpose: the catch below logs `dehydrate_workspace_failed` at error level
+      // and re-throws, which is exactly the loudness this guard exists for.
+      await this.assertNotLiveWorkspaceVolume(containerId, projectId, volume);
       // Snapshot /app to a static tree first so the read-side tar never races the
       // running dev server (the dehydrate_pipe_error root cause). Falls back to
       // '/app/.' if the snapshot couldn't be built.
@@ -896,6 +943,59 @@ export class VolumeService {
     } finally {
       if (helper) await helper.remove({ force: true }).catch(() => undefined);
     }
+  }
+
+  /**
+   * Refuse a dehydrate whose target container's `/app` IS the volume we are
+   * about to write. The T106b guard.
+   *
+   * `dehydrateWorkspace` is a copy INTO `vsl-ws-<projectId>`. If that volume is
+   * also the SOURCE, the copy is a self-copy, and its staging swap transiently
+   * empties the directory a live `next dev` is serving — permanently, for the
+   * chunks the excluded `.next` took with it. Since ADR-0002 that is the shape
+   * of every workspace container, so the only containers this primitive may
+   * legitimately run against are the ones whose `/app` is something else.
+   *
+   * Fails LOUD rather than degrading. This defect survived three separate call-
+   * site removals (T039 removed three paths, T046 the resume and the stop) and
+   * cost the project its first real generation's preview, because the fourth
+   * call site did not fail — it succeeded, and returned a workspace whose page
+   * served 200 with no JavaScript. A missed call site must now throw where it is
+   * written.
+   *
+   * An UNINSPECTABLE container does not block: the same daemon that cannot
+   * answer `inspect` cannot answer the `getArchive` two lines later either, so
+   * nothing proceeds on an unknown container anyway, and turning a transient
+   * daemon hiccup into a hard refusal would break the backup path for a reason
+   * that has nothing to do with this defect.
+   */
+  private async assertNotLiveWorkspaceVolume(
+    containerId: string,
+    projectId: string,
+    volume: string,
+  ): Promise<void> {
+    let mounts: Array<{ Destination?: string; Name?: string }> | undefined;
+    try {
+      const info = (await (
+        await resolveSandboxContainer(this.docker, containerId)
+      ).inspect()) as { Mounts?: Array<{ Destination?: string; Name?: string }> };
+      mounts = info.Mounts;
+    } catch (err) {
+      this.log?.warn(
+        { err, projectId, containerId, volume },
+        'dehydrate_live_volume_check_inconclusive',
+      );
+      return;
+    }
+    if (!isLiveWorkspaceVolumeMount(mounts, volume)) return;
+    throw new Error(
+      `dehydrateWorkspace refused: container ${containerId} has the workspace volume ` +
+        `"${volume}" mounted at ${WORKSPACE_MOUNT_DESTINATION}, so this would copy the ` +
+        `volume onto itself and transiently delete .next from under the live dev server ` +
+        `(ADR-0002, T106b). ${WORKSPACE_MOUNT_DESTINATION} IS the durable store — there ` +
+        `is nothing to persist. Use this primitive only on a container whose ` +
+        `${WORKSPACE_MOUNT_DESTINATION} is NOT the workspace volume.`,
+    );
   }
 
   /** Drain a finished helper container's combined logs (stdout+stderr). */

@@ -4807,15 +4807,13 @@ export class SandboxPipelineService {
       // RE-generation replaces a prior good volume with this partial build —
       // acceptable, since the user explicitly stopped THIS build to look at it.
       await this.makeExec(prep.containerId)('rm -rf /app/.figma').catch(() => {});
-      try {
-        // NO DEHYDRATE (ADR-0002). The partial build is already on the
-        // workspace volume — /app IS the volume — so the code panel reads it
-        // straight after the container recycles. The old copy existed because
-        // /app was a container layer that died with the container.
-        this.log.info({ projectId, generationId }, 'cancel_partial_work_already_on_volume');
-      } catch (err) {
-        this.log.warn({ err, projectId, generationId }, 'dehydrate_on_cancel_failed');
-      }
+      // NO DEHYDRATE (ADR-0002). The partial build is already on the workspace
+      // volume — /app IS the volume — so the code panel reads it straight after
+      // the container recycles. The old copy existed because /app was a container
+      // layer that died with the container. The try/catch that used to wrap this
+      // went with the copy: `dehydrate_on_cancel_failed` had been unreachable
+      // since T046 and there is nothing left here that can fail.
+      this.log.info({ projectId, generationId }, 'cancel_partial_work_already_on_volume');
       // Flush before the early return. A cancelled or wedged run still SPENT
       // whatever it spent before it stopped, and without this those rows sit in
       // a recorder nobody drains — the money is invisible and the map keeps the
@@ -9635,28 +9633,29 @@ export class SandboxPipelineService {
       },
     );
 
-    // Persist /app → project volume so a future warm container can resume it —
-    // but ONLY on a SUCCESSFUL generation. A FAILED run (ok=false: an engine
-    // exited non-zero, was SIGTERM-killed mid-build, etc.) leaves /app in a
-    // broken/half-built state; persisting it would clobber a previously-good
-    // volume with garbage that a later resume would then hydrate. On failure we
-    // leave the existing volume UNTOUCHED. dehydrate now THROWS on a real
-    // persistence failure, but the staging+sentinel swap means the existing
-    // volume is preserved either way; we log at error level and continue (the
-    // S3 zip from extractWorkspace is the durable backstop, and we must not fail
-    // the surrounding finalize over a persistence hiccup).
-    // A Metro-up mobile run is NOT half-built — its app generated and is being
-    // served — so persist it too (so a later resume hydrates a working app),
-    // even if the DAX engine reported a non-fatal pipeline_failed.
-    if (ok || mobilePreviewReady || dualMobileReady) {
-      try {
-        await this.volumes.dehydrateWorkspace(containerId, projectId);
-      } catch (err) {
-        this.log.error({ err, ...logPrefix }, 'dehydrate_failed_volume_preserved');
-      }
-    } else {
-      this.log.warn({ ...logPrefix }, 'dehydrate_skipped_generation_failed');
-    }
+    // NO DEHYDRATE (ADR-0002). `/app` IS the workspace volume — `vsl-ws-<id>`,
+    // bound at container creation — so the generated code reached durable storage
+    // as the model wrote it, continuously, rather than in one copy at the end.
+    // There is nothing to persist here, and nothing a failed run could clobber:
+    // the `ok` gate below is gone with the copy it guarded.
+    //
+    // T106b — WHAT THIS CALL WAS ACTUALLY DOING. It was the last generation-path
+    // caller left standing after T039 and T046 removed the other three, and on a
+    // volume-backed /app `dehydrateWorkspace` is a SELF-copy: its helper binds the
+    // same volume at /vol, stages a tree that deliberately EXCLUDES `.next`, then
+    // parks every top-level entry of /vol into /vol/.old and promotes the staged
+    // ones. So the last act of every successful generation was to delete
+    // `.next/static` out from under the `next dev` server whose preview had just
+    // been declared ready. Measured on the first real generation:
+    // `workspace_dehydrated` at 21:40:10, `/app/.next` re-created at 21:40:20, and
+    // `main-app.js`, `app-pages-internals.js` and `app/page.js` 404 for the rest of
+    // that dev server's life — `next dev` does not re-emit a chunk it believes is
+    // already on disk. `GET /` still answered 200 with the full HTML, so every
+    // host-side probe called the preview healthy while no client JavaScript ran and
+    // no 3D mounted. `dehydrateWorkspace` now REFUSES this shape outright, so a
+    // fifth missed call site throws where it is written instead of silently
+    // shipping a dead preview.
+    this.log.info({ ...logPrefix, ok }, 'generation_work_already_on_volume');
 
     this.log.info(
       { ...logPrefix, ok, zipKey, previewUrl, mobilePreviewUrl, adminDbProvisioned },
@@ -14923,8 +14922,8 @@ export class SandboxPipelineService {
    * quietly become dead code. That is what let a stopped run keep spending: the
    * cancel route returned early and nothing ever killed the run.
    *
-   * The thing worth escalating to is the dehydrate + kill, which needs a
-   * containerId and nothing else.
+   * The thing worth escalating to is the kill, which needs a containerId and
+   * nothing else.
    */
   private scheduleCancelEscalation(
     containerId: string | null,
@@ -14943,12 +14942,16 @@ export class SandboxPipelineService {
    * `task.cancel()` (CancelledError injection) doesn't land. Waits out a short
    * grace window, then escalates.
    *
-   * If the task is STILL live after the grace window, dehydrate and re-issue the
-   * agent abort. dehydrateWorkspace runs FIRST so
-   * the partial /app is persisted to the project volume before the kill — the
-   * user can still inspect the stopped run's files (mirrors the existing
-   * dehydrate-on-user-cancel behavior in runGenerationInWarmContainer's
-   * `cancelled` branch above). Best-effort and fully non-throwing throughout.
+   * If the task is STILL live after the grace window, re-issue the agent abort.
+   *
+   * It used to dehydrate FIRST, so the partial /app reached the project volume
+   * before the kill and a stopped run's files stayed inspectable. Since ADR-0002
+   * that copy buys nothing — /app IS the volume, so the partial work is already
+   * durable — and it does harm: it is a self-copy whose staging swap transiently
+   * removes every top-level entry of the volume, `.next` included, from under a
+   * dev server that is very likely still serving the last good preview (T106b).
+   * Removed, exactly as the `cancelled` branch in runGenerationInWarmContainer
+   * was. Best-effort and fully non-throwing throughout.
    */
   private async escalateCancelIfStillRunning(
     containerId: string,
@@ -14956,16 +14959,13 @@ export class SandboxPipelineService {
     generationId: string,
   ): Promise<void> {
     // Grace window before escalating — the cancel above is normally enough, and
-    // dehydrating a workspace that is still mid-write is worse than waiting.
+    // hard-killing a workspace that is still mid-write is worse than waiting.
     await new Promise((resolve) => setTimeout(resolve, 15_000));
 
     this.log.warn({ projectId, generationId, containerId }, 'cancel_escalation_grace_expired');
-    try {
-      await this.volumes.dehydrateWorkspace(containerId, projectId);
-      this.log.info({ projectId, generationId, containerId }, 'cancel_escalation_dehydrate_done');
-    } catch (err) {
-      this.log.warn({ err, projectId, generationId, containerId }, 'cancel_escalation_dehydrate_failed');
-    }
+    // NO DEHYDRATE (ADR-0002 / T106b) — see the doc comment above. The partial
+    // /app is the volume, so it is already inspectable after the kill.
+    this.log.info({ projectId, generationId, containerId }, 'cancel_escalation_work_already_on_volume');
     // Second abort attempt. `POST /session/:id/abort` is idempotent, and the
     // first one can legitimately miss: the agent may not have registered the
     // session yet when Stop was clicked. Until T009 this branch called

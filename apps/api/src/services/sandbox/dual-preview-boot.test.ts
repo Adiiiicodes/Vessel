@@ -46,6 +46,7 @@ function makePipeline(opts: {
   inspectMobileHostPort: MockInstance;
   recordRunning: MockInstance;
   updateOnTermination: MockInstance;
+  dehydrate: MockInstance;
 } {
   const setState = vi.fn().mockResolvedValue(undefined);
   const inspectMobileHostPort = vi.fn().mockResolvedValue(opts.mobileHostPort);
@@ -95,13 +96,17 @@ function makePipeline(opts: {
         : `https://${projectId}.preview.test/`;
     }) as unknown as MockInstance;
   vi.spyOn(view, 'makeExec').mockReturnValue(async () => '');
-  // dehydrate needs a real Docker daemon — neutralize it.
-  vi.spyOn(
+  // T106b — this used to be here only to neutralize a dehydrate that needed a
+  // real Docker daemon. finalize does not dehydrate any more, so the spy is now
+  // the assertion target: it must never be called (see the describe below). It
+  // still resolves rather than throwing, so a regression fails on the explicit
+  // expectation instead of on an unrelated daemon error.
+  const dehydrate = vi.spyOn(
     (svc as unknown as { volumes: { dehydrateWorkspace: () => Promise<void> } }).volumes,
     'dehydrateWorkspace',
   ).mockResolvedValue(undefined);
 
-  return { svc, setState, boot, inspectMobileHostPort, recordRunning, updateOnTermination };
+  return { svc, setState, boot, inspectMobileHostPort, recordRunning, updateOnTermination, dehydrate };
 }
 
 const DUAL = {
@@ -353,6 +358,56 @@ describe('finalizeGeneration — a dev server that never came up is not register
 
     expect(boot).not.toHaveBeenCalled();
     expect(updateOnTermination).not.toHaveBeenCalled();
+  });
+});
+
+// T106b — THE PRODUCT-BREAKING DEFECT THIS PINS (first real generation,
+// 2026-08-27). finalizeGeneration ended with
+// `volumes.dehydrateWorkspace(containerId, projectId)` on every successful run.
+// Since ADR-0002 `/app` IS the `vsl-ws-<id>` volume, so that call bound the same
+// volume into a busybox helper at /vol, staged a tree that excludes `.next`,
+// parked every top-level entry of /vol into /vol/.old and promoted the staged
+// ones — deleting `.next/static` out from under the `next dev` server whose
+// preview the pipeline had just announced as ready.
+//
+// The measured result: `workspace_dehydrated` at 21:40:10, `/app/.next`
+// re-created at 21:40:20, and `main-app.js`, `app-pages-internals.js` and
+// `app/page.js` 404 for the rest of that dev server's life, because `next dev`
+// does not re-emit a chunk it believes is on disk. `GET /` kept answering 200
+// with the full HTML, so `probePreviewPortHealthy` and every other host-side
+// check called the preview healthy while no client JavaScript ran and no 3D
+// mounted. Every generated preview in the project's history had this.
+//
+// The volume is persisted CONTINUOUSLY now — there is nothing finalize could
+// add — so the only correct number of calls on this path is zero.
+describe('finalizeGeneration — never dehydrates the live workspace volume (T106b)', () => {
+  it('a successful dual run does not dehydrate', async () => {
+    const { svc, dehydrate } = makePipeline({ mobileHostPort: MOBILE_HOST_PORT });
+    await svc.finalizeGeneration(DUAL);
+    expect(dehydrate).not.toHaveBeenCalled();
+  });
+
+  it('a successful single-engine web run does not dehydrate', async () => {
+    const { svc, dehydrate } = makePipeline({ mobileHostPort: null });
+    await svc.finalizeGeneration({ ...DUAL, single: true, hasMobile: false, webDir: '/app' });
+    expect(dehydrate).not.toHaveBeenCalled();
+  });
+
+  // The old call site was gated `if (ok || mobilePreviewReady || dualMobileReady)`.
+  // A Metro-up run with a non-zero engine exit took the TRUE branch — it is the
+  // one shape where a reader might expect the copy to have survived the removal.
+  it('a Metro-up run with ok:false does not dehydrate either', async () => {
+    const { svc, dehydrate } = makePipeline({ mobileHostPort: MOBILE_HOST_PORT });
+    await svc.finalizeGeneration({ ...DUAL, ok: false });
+    expect(dehydrate).not.toHaveBeenCalled();
+  });
+
+  // The FALSE branch only ever logged `dehydrate_skipped_generation_failed`, so
+  // this one was already safe — pinned so the removal is total, not partial.
+  it('a wholly failed run does not dehydrate', async () => {
+    const { svc, dehydrate } = makePipeline({ mobileHostPort: null, webBoot: 'fail' });
+    await svc.finalizeGeneration({ ...DUAL, single: true, hasMobile: false, ok: false, webDir: '/app' });
+    expect(dehydrate).not.toHaveBeenCalled();
   });
 });
 

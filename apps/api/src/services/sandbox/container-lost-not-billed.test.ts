@@ -14,11 +14,13 @@
 //   warm_generation_complete ok:true previewUrl:null
 //
 // A run that verified nothing, produced no app and no preview, reported itself
-// finished. `ok:true` also means `dehydrateWorkspace` would have written that
-// workspace over the project volume, and it is only luck — no preview URL was
-// ever registered, so the route fell to 'completed_no_preview' — that the user
-// was not charged for it. Had the preview registered before the container died,
-// the same run would have billed.
+// finished. At the time `ok:true` ALSO meant `dehydrateWorkspace` would have
+// written that dead workspace over the project volume; that consequence is gone
+// (T106b removed the call — finalize no longer dehydrates at all, because /app
+// IS the volume), but the billing one is not. It is only luck — no preview URL
+// was ever registered, so the route fell to 'completed_no_preview' — that the
+// user was not charged for it. Had the preview registered before the container
+// died, the same run would have billed.
 //
 // Two things are asserted here: the gate NOTICES (and only on proof, never on a
 // docker hiccup), and the pipeline ACTS on it.

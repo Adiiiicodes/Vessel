@@ -263,16 +263,24 @@ describe('SandboxPipelineService.cancelEnginePipeline — grace-then-escalate ba
     vi.useRealTimers();
   });
 
-  it('dehydrates the workspace once the grace window expires', async () => {
+  // ADR-0002 / T106b REGRESSION GUARD. This backstop used to dehydrate BEFORE
+  // the second abort, so the partial /app reached the project volume and a
+  // stopped run's files stayed inspectable. That was correct while /app was a
+  // container layer that died with the container.
+  //
+  // /app IS the volume now, so the partial work is already durable and the copy
+  // is a self-copy: its staging swap parks every top-level entry of the volume
+  // aside and promotes a tree that excludes `.next`, which deletes
+  // `.next/static` from under whatever dev server is still serving the last good
+  // preview. Cancelling is exactly when a user is looking at that preview.
+  it('does NOT dehydrate on escalation — the partial work is already on the volume', async () => {
     const { svc, dehydrateWorkspace } = makeService();
 
     vi.useFakeTimers();
     await svc.cancelEnginePipeline('p1', 'g1');
     await vi.advanceTimersByTimeAsync(20_000);
 
-    // Dehydrate runs BEFORE the second abort so the partial /app is persisted to
-    // the project volume — a stopped run's files stay inspectable.
-    expect(dehydrateWorkspace).toHaveBeenCalledWith('c1', 'p1');
+    expect(dehydrateWorkspace).not.toHaveBeenCalled();
   });
 
   // REGRESSION GUARD for the T009 fallout. This branch used to call
@@ -298,14 +306,18 @@ describe('SandboxPipelineService.cancelEnginePipeline — grace-then-escalate ba
     );
   });
 
-  it('does not touch the workspace before the grace window elapses', async () => {
-    const { svc, dehydrateWorkspace } = makeService();
+  // The grace window is still the load-bearing part of this backstop, so it is
+  // still pinned — via the abort, which is now the only thing the escalation
+  // does. (It used to be pinned via the dehydrate, which no longer happens.)
+  it('does not escalate before the grace window elapses', async () => {
+    const { svc } = makeService();
 
     vi.useFakeTimers();
     await svc.cancelEnginePipeline('p1', 'g1');
+    const immediate = fetchMock.mock.calls.length;
     await vi.advanceTimersByTimeAsync(5_000);
 
-    expect(dehydrateWorkspace).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.length).toBe(immediate);
   });
 
   it('no containerId ⇒ nothing to escalate against, and no crash', async () => {
@@ -316,18 +328,23 @@ describe('SandboxPipelineService.cancelEnginePipeline — grace-then-escalate ba
     await vi.advanceTimersByTimeAsync(20_000);
 
     expect(dehydrateWorkspace).not.toHaveBeenCalled();
+    // Nothing to abort against either — the immediate attempt needs endpoints
+    // it can only get from a container.
+    expect(fetchMock.mock.calls.length).toBe(0);
   });
 
-  it('escalation failure (dehydrate rejects) never throws out of the background task', async () => {
-    const { svc, dehydrateWorkspace } = makeService();
-    dehydrateWorkspace.mockRejectedValue(new Error('volume offline'));
-
-    vi.useFakeTimers();
+  it('an abort failure never throws out of the background task', async () => {
+    const { svc } = makeService();
     // The escalation is deliberately fire-and-forget: the Stop click must not
     // wait ~15s for it, so a rejection here has no caller to surface it to.
-    await expect(svc.cancelEnginePipeline('p1', 'g1')).resolves.toBeUndefined();
-    await vi.advanceTimersByTimeAsync(20_000);
+    fetchMock.mockRejectedValue(new Error('agent unreachable'));
 
-    expect(dehydrateWorkspace).toHaveBeenCalled();
+    vi.useFakeTimers();
+    await expect(svc.cancelEnginePipeline('p1', 'g1')).resolves.toBeUndefined();
+    // Draining the escalation must not reject either — a rejection here would be
+    // an unhandled one, since the escalation is fire-and-forget by design.
+    await vi.advanceTimersByTimeAsync(20_000);
+    // And it still TRIED, twice — a swallowed failure, not a skipped escalation.
+    expect(fetchMock.mock.calls.length).toBe(2);
   });
 });
