@@ -1,269 +1,53 @@
 /**
- * Editor theme utility that manages Monaco editor themes.
- * Features:
- * - Theme initialization and persistence
- * - Theme application to editor and UI
- * - CSS variable handling for consistent theming
- * - System/dark mode synchronization
+ * Put the stored theme on the page as early as possible.
  *
- * 
+ * WHAT THIS FILE USED TO BE. Two hundred lines that hand-wrote six CSS
+ * variables — `--toolbar-bg-primary`, `--panel-background`, and four more — for
+ * each of two hard-coded default themes, then did it a third time for custom
+ * themes, then did the whole thing again in `applyEditorTheme`. The three
+ * copies had drifted. And after T093 replaced the workbench's palette with
+ * `--vessel-*`, EVERY variable it wrote was read by nobody: the file was
+ * carefully maintaining a vocabulary the application no longer spoke.
+ *
+ * It also `require`d theme JSON synchronously in three places, each behind its
+ * own try/catch that logged and carried on with a half-applied theme.
+ *
+ * All of that now lives in `workbench-theme.ts` as one mapping with one
+ * application point. What is left here is the startup question — which theme,
+ * and when — because that genuinely is separate from what a theme means.
  */
 
 import type { Monaco } from '@monaco-editor/react';
-import themeList from 'monaco-themes/themes/themelist.json';
 
-const DEFAULT_THEMES = {
-  'vs-dark': {
-    name: 'Dark (Visual Studio)',
-    variables: {
-      '--toolbar-bg-secondary': '#3c3c3c',
-      '--panel-background': '#1e1e1e',
-      '--toolbar-foreground': '#fff',
-      '--toolbar-bg-primary': '#2678ca',
-      '--toolbar-accent': '#2678ca',
-      '--panel-text-accent': '#fff',
-    },
-  },
-  light: {
-    name: 'Light (Visual Studio)',
-    variables: {
-      '--toolbar-bg-secondary': '#dddddd',
-      '--panel-background': '#fffffe',
-      '--toolbar-foreground': '#000',
-      '--toolbar-bg-primary': '#2678ca',
-      '--toolbar-accent': '#2678ca',
-      '--panel-text-accent': '#fff',
-    },
-  },
-};
+import { preferredThemeKey, selectTheme } from './workbench-theme';
 
-const setCSSVariables = (variables: Record<string, string>) => {
-  if (typeof document === 'undefined') return; // Check for SSR
-
-  const root = document.documentElement;
-  Object.entries(variables).forEach(([key, value]) => {
-    root.style.setProperty(key, value);
-  });
-};
-
-// Global Monaco instance reference
+/**
+ * The Monaco namespace, once it exists.
+ *
+ * Module-level rather than passed around because the theme is chosen in the
+ * settings sheet, applied at startup, and owned by neither — and because there
+ * is exactly one Monaco namespace per page however many editors are on it.
+ */
 let globalMonaco: Monaco | null = null;
 
-// Function to register Monaco
-export const registerMonaco = (monaco: Monaco) => {
+/** Hand the namespace over, and paint the stored theme onto it immediately. */
+export const registerMonaco = (monaco: Monaco): void => {
   globalMonaco = monaco;
-
-  // Apply the current theme to Monaco if it exists
-  const savedTheme =
-    typeof localStorage !== 'undefined'
-      ? localStorage.getItem('editorTheme')
-      : null;
-  if (savedTheme && globalMonaco) {
-    globalMonaco.editor.setTheme(savedTheme);
-  } else if (globalMonaco) {
-    // If no saved theme, check system preference
-    const systemPrefersDark =
-      typeof window !== 'undefined' &&
-      window.matchMedia &&
-      window.matchMedia('(prefers-color-scheme: dark)').matches;
-
-    const defaultTheme = systemPrefersDark ? 'vs-dark' : 'light';
-    globalMonaco.editor.setTheme(defaultTheme);
-  }
+  void selectTheme(preferredThemeKey(), monaco);
 };
 
-// Function to check system preference for dark mode
-const getSystemPreference = (): 'dark' | 'light' => {
-  if (typeof window === 'undefined') return 'dark'; // Default for SSR
-
-  return window.matchMedia &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches
-    ? 'dark'
-    : 'light';
+/**
+ * Apply the stored theme to the workbench.
+ *
+ * Called on workspace join, BEFORE Monaco exists — which is the point. The
+ * shell is painted from the theme's tokens while the editor is still loading,
+ * so the workbench does not flash the default palette and then correct itself.
+ * Monaco picks the same theme up in `registerMonaco` when it arrives.
+ */
+export const initEditorTheme = (): void => {
+  if (typeof window === 'undefined') return;
+  void selectTheme(preferredThemeKey(), globalMonaco);
 };
 
-export const initEditorTheme = () => {
-  if (typeof window === 'undefined') return; // Skip during SSR
-
-  const savedTheme = localStorage.getItem('editorTheme');
-
-  if (savedTheme) {
-    // Apply saved theme variables
-    if (savedTheme in DEFAULT_THEMES) {
-      // For default themes
-      const themeConfig =
-        DEFAULT_THEMES[savedTheme as keyof typeof DEFAULT_THEMES];
-      setCSSVariables(themeConfig.variables);
-      setCSSVariables({ '--status-bar-text': '#fff' });
-
-      // Set document classes for dark mode
-      if (savedTheme === 'vs-dark') {
-        document.documentElement.classList.add('dark');
-        document.documentElement.classList.remove('light');
-      } else {
-        document.documentElement.classList.remove('dark');
-        document.documentElement.classList.add('light');
-      }
-    } else {
-      // For custom themes
-      try {
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const themeData = require(
-          `monaco-themes/themes/${themeList[savedTheme as keyof typeof themeList]}.json`,
-        );
-
-        // Set document classes for dark mode
-        if (themeData.base === 'vs-dark') {
-          document.documentElement.classList.add('dark');
-          document.documentElement.classList.remove('light');
-        } else {
-          document.documentElement.classList.remove('dark');
-          document.documentElement.classList.add('light');
-        }
-
-        setCSSVariables({
-          '--toolbar-bg-primary': themeData.colors[
-            'editor.selectionBackground'
-          ].slice(0, 7),
-          '--toolbar-bg-secondary': themeData.colors[
-            'editor.selectionBackground'
-          ].slice(0, 7),
-          '--toolbar-foreground': themeData.colors['editor.foreground'].slice(
-            0,
-            7,
-          ),
-          '--toolbar-accent': themeData.colors['editorCursor.foreground'].slice(
-            0,
-            7,
-          ),
-          '--panel-text-accent': themeData.colors['editor.background'].slice(
-            0,
-            7,
-          ),
-          '--panel-background': themeData.colors['editor.background'].slice(
-            0,
-            7,
-          ),
-          '--status-bar-text': themeData.base === 'vs-dark' ? 'dark' : 'light',
-        });
-      } catch (error) {
-        console.error('Failed to load theme:', error);
-      }
-    }
-  } else {
-    // No saved theme, check system preference and apply appropriate default theme
-    const systemPreference = getSystemPreference();
-    const defaultTheme = systemPreference === 'dark' ? 'vs-dark' : 'light';
-
-    // Store in localStorage to maintain consistency
-    localStorage.setItem('editorTheme', defaultTheme);
-
-    // Apply default theme based on system preference
-    const themeConfig =
-      DEFAULT_THEMES[defaultTheme as keyof typeof DEFAULT_THEMES];
-    setCSSVariables(themeConfig.variables);
-    setCSSVariables({ '--status-bar-text': '#fff' });
-
-    // Set document classes
-    if (defaultTheme === 'vs-dark') {
-      document.documentElement.classList.add('dark');
-      document.documentElement.classList.remove('light');
-    } else {
-      document.documentElement.classList.remove('dark');
-      document.documentElement.classList.add('light');
-    }
-  }
-
-  // Apply theme to Monaco if it's available
-  if (globalMonaco) {
-    const theme =
-      localStorage.getItem('editorTheme') ||
-      (getSystemPreference() === 'dark' ? 'vs-dark' : 'light');
-    globalMonaco.editor.setTheme(theme);
-  }
-};
-
-// Run initialization immediately
-if (typeof window !== 'undefined') {
-  // Use setTimeout to ensure this runs after the browser has fully loaded
-  setTimeout(initEditorTheme, 0);
-}
-
-// Export a utility function that components can use to apply a theme
-export const applyEditorTheme = (key: string, value: string) => {
-  localStorage.setItem('editorTheme', key);
-
-  if (key in DEFAULT_THEMES) {
-    const themeConfig = DEFAULT_THEMES[key as keyof typeof DEFAULT_THEMES];
-    setCSSVariables(themeConfig.variables);
-    setCSSVariables({ '--status-bar-text': '#fff' });
-
-    // Set document classes
-    if (key === 'vs-dark') {
-      document.documentElement.classList.add('dark');
-      document.documentElement.classList.remove('light');
-    } else {
-      document.documentElement.classList.remove('dark');
-      document.documentElement.classList.add('light');
-    }
-  } else {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const themeData = require(`monaco-themes/themes/${value}.json`);
-
-      // Set document classes
-      if (themeData.base === 'vs-dark') {
-        document.documentElement.classList.add('dark');
-        document.documentElement.classList.remove('light');
-      } else {
-        document.documentElement.classList.remove('dark');
-        document.documentElement.classList.add('light');
-      }
-
-      setCSSVariables({
-        '--toolbar-bg-primary': themeData.colors[
-          'editor.selectionBackground'
-        ].slice(0, 7),
-        '--toolbar-bg-secondary': themeData.colors[
-          'editor.selectionBackground'
-        ].slice(0, 7),
-        '--toolbar-foreground': themeData.colors['editor.foreground'].slice(
-          0,
-          7,
-        ),
-        '--toolbar-accent': themeData.colors['editorCursor.foreground'].slice(
-          0,
-          7,
-        ),
-        '--panel-text-accent': themeData.colors['editor.background'].slice(
-          0,
-          7,
-        ),
-        '--panel-background': themeData.colors['editor.background'].slice(0, 7),
-        '--status-bar-text': themeData.base === 'vs-dark' ? 'dark' : 'light',
-      });
-    } catch (error) {
-      console.error('Failed to load theme:', error);
-    }
-  }
-
-  if (globalMonaco) {
-    globalMonaco.editor.setTheme(key);
-  }
-
-  // Return the appropriate next-themes value
-  if (key === 'vs-dark') {
-    return 'dark';
-  } else if (key in DEFAULT_THEMES) {
-    return 'light';
-  } else {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const themeData = require(`monaco-themes/themes/${value}.json`);
-      return themeData.base === 'vs-dark' ? 'dark' : 'light';
-    } catch (error) {
-      console.error('Failed to determine theme mode:', error);
-      return 'dark';
-    }
-  }
-};
+/** Choose a theme. Returns 'dark' or 'light' for `next-themes`. */
+export const applyEditorTheme = (key: string) => selectTheme(key, globalMonaco);

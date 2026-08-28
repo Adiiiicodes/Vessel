@@ -38,6 +38,39 @@ import { SELECT_OPTIONS } from '../constants';
 import type { EditorOption } from '../types';
 import { exportSettings, formatTitle, importSettings } from '../utils';
 
+/**
+ * Every editor option, as `[name, value]`, through Monaco's PUBLIC API.
+ *
+ * WHAT THIS REPLACES, AND WHY IT WAS WORSE THAN PRIVATE. The old code read
+ * `editor.getOptions()._values` — an internal array — and paired it with
+ * `Object.keys(monaco.editor.EditorOption)` BY POSITION, on the assumption that
+ * the nth non-numeric key of the enum is the nth entry of the private array.
+ * Being private was the smaller problem; the positional pairing is a guess that
+ * silently mislabels every option after the first divergence, so a settings
+ * panel could confidently show "Accessibility Support: 14".
+ *
+ * `EditorOption` is a numeric enum, so its own entries carry the mapping —
+ * name to id — and `editor.getOption(id)` is public and takes exactly that id.
+ * Filtering to numeric values drops TypeScript's reverse-mapped `14 -> 'name'`
+ * entries and leaves one pair per option, correct by construction rather than
+ * by coincidence of ordering.
+ */
+function readOptions(
+  editor: monaco.editor.IStandaloneCodeEditor,
+  monacoNs: Monaco,
+): Array<[string, unknown]> {
+  const pairs: Array<[string, unknown]> = [];
+  for (const [name, id] of Object.entries(monacoNs.editor.EditorOption)) {
+    if (typeof id !== 'number') continue;
+    try {
+      pairs.push([name, editor.getOption(id)]);
+    } catch {
+      // Some ids exist in the enum without a value on every editor build.
+    }
+  }
+  return pairs;
+}
+
 interface EditorConfigProps {
   monaco: Monaco;
   editor: monaco.editor.IStandaloneCodeEditor;
@@ -59,10 +92,6 @@ export function EditorConfig({ monaco, editor, className }: EditorConfigProps) {
   });
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  interface EditorOptionsInternal extends monaco.editor.IEditorOptions {
-    _values: unknown[];
-  }
-
   useEffect(() => {
     // Load saved settings from localStorage and apply them
     const savedSettings = localStorage.getItem(EDITOR_SETTINGS_KEY);
@@ -77,33 +106,19 @@ export function EditorConfig({ monaco, editor, className }: EditorConfigProps) {
       }
     }
 
-    // Get current editor options to fill in any missing settings
-    // @ts-expect-error - Monaco editor internal API
-    const currentValues = (editor.getOptions() as EditorOptionsInternal)
-      ._values;
-    const optionKeys = Object.keys(monaco.editor.EditorOption).filter((key) =>
-      isNaN(Number(key)),
-    );
+    // Fill in anything the stored settings do not mention, from the editor's
+    // own current values — read through the PUBLIC enum. See `readOptions`.
+    const mergedSettings = readOptions(editor, monaco).reduce(
+      (acc, [key, value]) => {
+        if (key in storedSettings) return acc;
+        if (value === null || value === undefined) return acc;
 
-    // Merge stored settings with current editor values
-    const mergedSettings = optionKeys.reduce(
-      (acc, key, index) => {
-        // Skip if we already have this setting
-        if (key in storedSettings) {
-          return acc;
-        }
-
-        const value = currentValues[index];
-
-        // Only include valid values
-        if (value !== null && value !== undefined) {
-          if (typeof value === 'object' && 'enabled' in value) {
-            // @ts-expect-error - Monaco editor internal API
-            acc[key] = { enabled: value.enabled };
-          } else if (typeof value !== 'object') {
-            // @ts-expect-error - Monaco editor internal API
-            acc[key] = value;
-          }
+        if (typeof value === 'object' && 'enabled' in value) {
+          // @ts-expect-error - indexed by an option name Monaco owns
+          acc[key] = { enabled: (value as { enabled: unknown }).enabled };
+        } else if (typeof value !== 'object') {
+          // @ts-expect-error - indexed by an option name Monaco owns
+          acc[key] = value;
         }
 
         return acc;
@@ -112,17 +127,12 @@ export function EditorConfig({ monaco, editor, className }: EditorConfigProps) {
     );
 
     setSettings(mergedSettings);
-  }, [editor, monaco.editor.EditorOption]);
+  }, [editor, monaco]);
 
   const editorOptions = useMemo(() => {
     const options: Record<string, EditorOption> = {};
-    // @ts-expect-error - Monaco editor internal API
-    const values = (editor.getOptions() as EditorOptionsInternal)._values;
 
-    Object.keys(monaco.editor.EditorOption)
-      .filter((key) => isNaN(Number(key)))
-      .forEach((key, index) => {
-        const value = values[index];
+    readOptions(editor, monaco).forEach(([key, value]) => {
         if (value === undefined) return;
 
         // Handle objects with 'enabled' property (like minimap)
@@ -161,10 +171,10 @@ export function EditorConfig({ monaco, editor, className }: EditorConfigProps) {
               ? SELECT_OPTIONS[key] || ['on', 'off']
               : undefined,
         };
-      });
+    });
 
     return options;
-  }, [editor, monaco.editor.EditorOption]);
+  }, [editor, monaco]);
 
   const filteredSettings = useMemo(() => {
     const searchLower = search.toLowerCase();

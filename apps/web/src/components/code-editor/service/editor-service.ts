@@ -11,7 +11,6 @@ import type { RefObject } from 'react';
 
 import type { Monaco } from '@monaco-editor/react';
 import type * as monaco from 'monaco-editor';
-import themeList from 'monaco-themes/themes/themelist.json';
 import type { Socket } from '@/lib/socket';
 import { toast } from 'sonner';
 
@@ -22,14 +21,31 @@ import type { CursorPosition } from '@/stores/workspace';
 
 /**
  * Handle the Monaco editor before mounting.
- * @param monaco Monaco instance.
+ *
+ * Takes nothing now: the Monaco namespace was only ever used here to register
+ * fifty themes, and that is gone. `@monaco-editor/react` calls it with the
+ * namespace regardless, which a zero-argument function accepts happily.
  */
-export const handleBeforeMount = (monaco: Monaco): void => {
-  Object.entries(themeList).forEach(([key, value]) => {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const themeData = require(`monaco-themes/themes/${value}.json`);
-    monaco.editor.defineTheme(key, themeData);
-  });
+export const MOUNT_START = 'vessel:editor-mount-start';
+export const MOUNT_END = 'vessel:editor-mount-end';
+export const MOUNT_MEASURE = 'vessel:editor-mount';
+
+export const handleBeforeMount = (): void => {
+  // `beforeMount` is the first thing Monaco calls and `onMount` the last, so
+  // this pair brackets everything the editor does to become usable — which is
+  // the window the theme work used to sit in.
+  performance.mark(MOUNT_START);
+
+  // NOTHING ELSE HAPPENS HERE ANY MORE — T092.
+  //
+  // This function used to `require` all fifty-odd `monaco-themes` JSON files
+  // and `defineTheme` every one, synchronously, before Monaco was allowed to
+  // render. Opening a file paid for forty-nine themes nobody had chosen, and
+  // paid again on every remount — which is why T085 called out the file-locked
+  // overlay for unmounting the editor.
+  //
+  // A theme is now loaded when it is CHOSEN (`lib/workbench-theme.ts`), and the
+  // stored one is applied by `registerMonaco` as soon as the namespace exists.
 };
 
 /**
@@ -65,6 +81,14 @@ export const handleOnMount = (
     cursorSmoothCaretAnimation: 'on',
     fontFamily: "GeistMono, Consolas, 'Courier New', monospace",
   });
+
+  performance.mark(MOUNT_END);
+  try {
+    performance.measure(MOUNT_MEASURE, MOUNT_START, MOUNT_END);
+  } catch {
+    // The start mark is missing only if `beforeMount` never ran, which happens
+    // in tests that stub the wrapper. A measurement is not worth an exception.
+  }
 
   const savedSettings = localStorage.getItem(EDITOR_SETTINGS_KEY);
 

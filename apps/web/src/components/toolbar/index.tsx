@@ -21,10 +21,9 @@ import {
   OpenPromptDialog,
   type OpenPromptDialogRef,
 } from '@/components/open-prompt-dialog';
-import {
-  SettingsSheet,
-  type SettingsSheetRef,
-} from '@/components/settings-sheet';
+import { openSettings } from '@/components/settings-sheet/controller';
+import { registerCommand } from '@/commands/registry';
+import { useWorkspaceStore } from '@/stores/workspace';
 
 import { DesktopMenu } from './components/desktop-menu';
 import { MobileMenu } from './components/mobile-menu';
@@ -60,52 +59,63 @@ const Toolbar = ({ monaco, editor, onOpenLocal }: ToolbarProps) => {
   const isDesktop = useMediaQuery('(min-width: 768px)');
 
   const openPromptDialogRef1 = useRef<OpenPromptDialogRef>(null);
-  const settingsSheetRef = useRef<SettingsSheetRef>(null);
   const leaveDialogRef = useRef<LeaveDialogRef>(null);
   const aboutDialogRef = useRef<AboutDialogRef>(null);
 
   const modKey = getOS() === 'Mac OS' || getOS() === 'iOS' ? '⌘' : 'Ctrl';
 
   /**
-   * THE SECOND Ctrl+S IS GONE.
+   * THE SECOND Ctrl+S IS GONE, and now so is the listener that used to say so.
    *
-   * This listener used to answer Ctrl/Cmd+S with `saveLocal(monaco, editor)` —
-   * a Blob, an anchor element and a click, i.e. a DOWNLOAD into the user's
-   * Downloads folder. Monaco's own `save-file` action answers the same chord by
-   * writing the file to the workspace over `file:write`. Both fired. Pressing
-   * Ctrl+S in the editor saved the file AND dropped `vessel-28-08-2026-01-42.ts`
-   * on the desktop, every time, and neither handler knew about the other.
+   * That listener answered Ctrl/Cmd+S with `saveLocal(monaco, editor)` — a
+   * Blob, an anchor and a click, i.e. a DOWNLOAD — while Monaco's own
+   * `save-file` action answered the same chord by writing the file to the
+   * workspace. Both fired: Ctrl+S saved the file AND dropped
+   * `vessel-28-08-2026-01-42.ts` in Downloads, every time. Saving to the
+   * workspace is what Ctrl+S means, so that is the one that stayed; "Save to
+   * Local" is on the File menu without a shortcut, because downloading a copy
+   * is a deliberate act rather than a reflex.
    *
-   * Saving to the workspace is what Ctrl+S means, so that is the one that
-   * stayed; "Save to Local" is still on the File menu, without a shortcut,
-   * because downloading a copy is a deliberate act rather than a reflex.
-   *
-   * The two Shift variants that were here were both `// TODO` with a
-   * `preventDefault()` in front of them, which is worse than not binding the
-   * chord at all: Ctrl+Shift+S was swallowed and did nothing.
+   * WHAT IS LEFT OF IT IS TWO COMMANDS — T090 finished here. Ctrl+Q and Ctrl+,
+   * were the last two chords still handled by a `window.addEventListener` of
+   * their own, and they were only ever reachable in principle: this component
+   * renders behind `{monaco && editor && …}` in the title bar, and
+   * `setEditorInstances` never ran, so the toolbar had not been on screen at
+   * all. Fixing that (see `code-editor/index.tsx`) turned the listener ON for
+   * the first time, and a live second dispatcher for Ctrl+, — the settings
+   * button registers one too — is exactly the duplicate-handler problem this
+   * whole mechanism exists to end. So it goes into the registry instead.
    */
-  useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent) {
-      if (!(event.ctrlKey || event.metaKey) || event.shiftKey) return;
+  useEffect(
+    () =>
+      registerCommand({
+        id: 'workbench.leave',
+        title: 'Leave Workspace',
+        category: 'Workbench',
+        keybinding: 'Mod+Q',
+        scope: 'global',
+        handler: () => leaveDialogRef.current?.openDialog(),
+      }),
+    [],
+  );
 
-      switch (event.key) {
-        case 'q':
-          event.preventDefault();
-          leaveDialogRef.current?.openDialog();
-          break;
-        case ',':
-          event.preventDefault();
-          settingsSheetRef.current?.openDialog();
-          break;
-      }
-    }
-
-    window.addEventListener('keydown', handleKeyDown);
-
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, []);
+  useEffect(
+    () =>
+      registerCommand({
+        id: 'file.saveToLocal',
+        title: 'Save to Local File',
+        category: 'File',
+        scope: 'global',
+        // No chord on purpose: this is the download that used to hijack Ctrl+S.
+        handler: () => {
+          const current = useWorkspaceStore.getState();
+          if (current.monaco && current.editors[current.activeGroupId]) {
+            saveLocal(current.monaco, current.editors[current.activeGroupId]!);
+          }
+        },
+      }),
+    [],
+  );
 
   if (!monaco || !editor) return null;
 
@@ -133,7 +143,7 @@ const Toolbar = ({ monaco, editor, onOpenLocal }: ToolbarProps) => {
       editor.trigger('menu', 'save-file', null);
     },
     leaveProject: () => leaveDialogRef.current?.openDialog(),
-    settings: () => settingsSheetRef.current?.openDialog(),
+    settings: () => openSettings(),
     undo: () => {
       editor.focus();
       editor.trigger('keyboard', 'undo', null);
@@ -294,7 +304,12 @@ const Toolbar = ({ monaco, editor, onOpenLocal }: ToolbarProps) => {
         ref={openPromptDialogRef1}
         callback={executeOpenLocal}
       />
-      <SettingsSheet ref={settingsSheetRef} monaco={monaco} editor={editor} />
+      {/* The settings sheet is NOT mounted here any more — T092. This
+          component and `<SettingsButton/>` are siblings in the title bar and
+          each used to mount its own, so the app carried two settings panels,
+          two `<EditorConfig/>`s reading every Monaco option, and two theme
+          pickers that could disagree. `openSettings()` reaches the surviving
+          one. */}
       <LeaveDialog ref={leaveDialogRef} />
       <AboutDialog ref={aboutDialogRef} />
     </>

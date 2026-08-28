@@ -1,25 +1,26 @@
 /**
- * Editor theme selector component that manages Monaco editor themes.
- * Features:
- * - Theme synchronization with system/user preference
- * - Theme preview with CSS variable updates
- * - Theme persistence
+ * The theme picker.
  *
- * 
+ * It lists every theme and loads NONE of them until one is chosen. The list is
+ * `themelist.json` — a name-to-filename map, a few kilobytes — while the themes
+ * themselves are fetched by `selectTheme` on selection. Before this, choosing a
+ * theme was cheap only because every theme had already been paid for at editor
+ * mount.
+ *
+ * The component no longer owns any of the "what is a theme" logic it used to:
+ * no DEFAULT_THEMES table duplicated from `init-editor-theme.ts`, no `require`,
+ * no CSS-variable writing, no second copy of the base-to-mode rule. It picks a
+ * key and reports it.
  */
 
 import { useEffect, useState } from 'react';
 
 import type { Monaco } from '@monaco-editor/react';
 import { Check, ChevronsUpDown } from 'lucide-react';
-import themeList from 'monaco-themes/themes/themelist.json';
 import { useTheme } from 'next-themes';
 
-import {
-  applyEditorTheme,
-  initEditorTheme,
-  registerMonaco,
-} from '@/lib/init-editor-theme';
+import { registerMonaco } from '@/lib/init-editor-theme';
+import { preferredThemeKey, selectTheme, themeChoices } from '@/lib/workbench-theme';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import {
@@ -41,113 +42,28 @@ interface EditorThemeSettingsProps {
   monaco: Monaco;
 }
 
-const DEFAULT_THEMES = {
-  'vs-dark': {
-    name: 'Dark (Visual Studio)',
-    variables: {
-      '--toolbar-bg-secondary': '#3c3c3c',
-      '--panel-background': '#1e1e1e',
-      '--toolbar-foreground': '#fff',
-      '--toolbar-bg-primary': '#2678ca',
-      '--toolbar-accent': '#2678ca',
-      '--panel-text-accent': '#fff',
-    },
-  },
-  light: {
-    name: 'Light (Visual Studio)',
-    variables: {
-      '--toolbar-bg-secondary': '#dddddd',
-      '--panel-background': '#fffffe',
-      '--toolbar-foreground': '#000',
-      '--toolbar-bg-primary': '#2678ca',
-      '--toolbar-accent': '#2678ca',
-      '--panel-text-accent': '#fff',
-    },
-  },
-};
-
-// Function to detect system color preference
-const getSystemTheme = (): 'vs-dark' | 'light' => {
-  if (typeof window === 'undefined') return 'vs-dark'; // Default for SSR
-
-  return window.matchMedia &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches
-    ? 'vs-dark'
-    : 'light';
-};
+const CHOICES = themeChoices();
 
 const EditorThemeSettings = ({ monaco }: EditorThemeSettingsProps) => {
   const { setTheme } = useTheme();
   const [open, setOpen] = useState(false);
+  // Read once, on the client, after mount — `localStorage` during render is a
+  // hydration mismatch waiting to happen.
+  const [editorTheme, setEditorTheme] = useState('vs-dark');
 
-  // Initialize with system preference if no saved theme
-  const savedTheme =
-    typeof localStorage !== 'undefined'
-      ? localStorage.getItem('editorTheme')
-      : null;
-  const initialTheme = savedTheme || getSystemTheme();
-
-  const [editorTheme, setEditorTheme] = useState(initialTheme);
-
-  // Register Monaco when the component mounts
   useEffect(() => {
-    if (monaco) {
-      registerMonaco(monaco);
-    }
+    if (monaco) registerMonaco(monaco);
+    setEditorTheme(preferredThemeKey());
   }, [monaco]);
 
-  // Run the init function once and sync with next-themes
-  useEffect(() => {
-    // Initialize editor theme
-    initEditorTheme();
-
-    // Load saved theme to update the UI
-    const savedTheme = localStorage.getItem('editorTheme');
-    if (savedTheme) {
-      setEditorTheme(savedTheme);
-
-      // Also sync with next-themes
-      if (savedTheme === 'vs-dark') {
-        setTheme('dark');
-      } else if (savedTheme in DEFAULT_THEMES) {
-        setTheme('light');
-      } else {
-        try {
-          // eslint-disable-next-line @typescript-eslint/no-require-imports
-          const themeData = require(
-            `monaco-themes/themes/${themeList[savedTheme as keyof typeof themeList]}.json`,
-          );
-          setTheme(themeData.base === 'vs-dark' ? 'dark' : 'light');
-        } catch (error) {
-          console.error('Failed to sync theme:', error);
-        }
-      }
-    } else {
-      // No saved theme, use system preference
-      const systemTheme = getSystemTheme();
-      setEditorTheme(systemTheme);
-      setTheme(systemTheme === 'vs-dark' ? 'dark' : 'light');
-    }
-  }, [setTheme]);
-
-  const handleThemeChange = (key: string, value: string) => {
+  const handleThemeChange = async (key: string) => {
     setEditorTheme(key);
     setOpen(false);
-
-    // Apply the theme and get the appropriate next-theme value
-    const nextTheme = applyEditorTheme(key, value);
-
-    // Update next-themes
-    setTheme(nextTheme);
+    setTheme(await selectTheme(key, monaco));
   };
 
-  // Combine default and custom themes with explicit typing
-  const themes = Object.entries({
-    ...DEFAULT_THEMES,
-    ...Object.fromEntries(
-      Object.entries(themeList).map(([key, value]) => [key, { name: value }]),
-    ),
-  });
+  const label =
+    CHOICES.find(([key]) => key === editorTheme)?.[1] ?? 'Dark (Visual Studio)';
 
   return (
     <div className="flex flex-col gap-y-2">
@@ -158,10 +74,10 @@ const EditorThemeSettings = ({ monaco }: EditorThemeSettingsProps) => {
             variant="outline"
             role="combobox"
             aria-expanded={open}
+            data-testid="theme-picker"
             className="justify-between"
           >
-            {themes.find(([key]) => key === editorTheme)?.[1].name ||
-              'Dark (Visual Studio)'}
+            {label}
             <ChevronsUpDown className="ml-2 size-4 shrink-0 opacity-50" />
           </Button>
         </PopoverTrigger>
@@ -174,11 +90,12 @@ const EditorThemeSettings = ({ monaco }: EditorThemeSettingsProps) => {
             <CommandList>
               <CommandEmpty>No theme found.</CommandEmpty>
               <CommandGroup>
-                {themes.map(([key, themeData]) => (
+                {CHOICES.map(([key, name]) => (
                   <CommandItem
                     key={key}
                     value={key}
-                    onSelect={() => handleThemeChange(key, themeData.name)}
+                    data-testid={`theme-option-${key}`}
+                    onSelect={() => void handleThemeChange(key)}
                   >
                     <Check
                       className={cn(
@@ -186,7 +103,7 @@ const EditorThemeSettings = ({ monaco }: EditorThemeSettingsProps) => {
                         key === editorTheme ? 'opacity-100' : 'opacity-0',
                       )}
                     />
-                    {themeData.name}
+                    {name}
                   </CommandItem>
                 ))}
               </CommandGroup>

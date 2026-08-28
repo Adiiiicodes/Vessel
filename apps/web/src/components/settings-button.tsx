@@ -8,7 +8,7 @@
  * 
  */
 
-import { useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 import type { Monaco } from '@monaco-editor/react';
 import { Settings } from 'lucide-react';
@@ -24,6 +24,8 @@ import {
   SettingsSheet,
   type SettingsSheetRef,
 } from '@/components/settings-sheet';
+import { registerSettingsOpener } from '@/components/settings-sheet/controller';
+import { registerCommand } from '@/commands/registry';
 
 interface SettingsButtonProps {
   monaco: Monaco;
@@ -33,9 +35,27 @@ interface SettingsButtonProps {
 const SettingsButton = ({ monaco, editor }: SettingsButtonProps) => {
   const settingsSheetRef = useRef<SettingsSheetRef>(null);
 
-  const handleButtonClick = () => {
+  const handleButtonClick = useCallback(() => {
     settingsSheetRef.current?.openDialog();
-  };
+  }, []);
+
+  // THIS is the application's only settings sheet — the toolbar used to mount a
+  // second one. Everything else that opens settings goes through the
+  // controller, including the toolbar's Ctrl+, and its File menu.
+  useEffect(() => registerSettingsOpener(handleButtonClick), [handleButtonClick]);
+
+  useEffect(
+    () =>
+      registerCommand({
+        id: 'workbench.openSettings',
+        title: 'Open Settings',
+        category: 'Preferences',
+        keybinding: 'Mod+,',
+        scope: 'global',
+        handler: handleButtonClick,
+      }),
+    [handleButtonClick],
+  );
 
   return (
     <>

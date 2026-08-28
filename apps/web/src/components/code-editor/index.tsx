@@ -504,9 +504,24 @@ const CodeEditor = memo(function CodeEditor({
     monacoInstanceRef.current = monacoNamespace;
     setEditorState(editor); // triggers re-render so AISuggestions gets the instance
 
-    // Call the provided ref callbacks
-    editorRef(editor);
+    // THE NAMESPACE GOES FIRST, AND THAT IS NOT A STYLE CHOICE.
+    //
+    // `editor-panel.handleEditor` is the other end of these two callbacks, and
+    // it writes BOTH instances to the store in one go — so it parks the
+    // namespace in a ref and does the write when the editor arrives:
+    //
+    //     const namespace = pendingMonaco.current;
+    //     if (namespace) setEditorInstances(namespace, instance, groupId);
+    //
+    // Called in the other order, `pendingMonaco.current` is still null, the
+    // `if` fails, and `setEditorInstances` never runs for the life of the page.
+    // Nothing throws. The store simply keeps `monaco: null`, and `title-bar`
+    // renders its two children behind `{monaco && editor && …}` — so the
+    // TOOLBAR AND THE SETTINGS BUTTON WERE BOTH INVISIBLE, which is also why
+    // neither of the two settings sheets T092 went looking for had ever
+    // actually mounted.
     monacoRef(monacoNamespace);
+    editorRef(editor);
 
     // Focus decides which group is ACTIVE, and therefore which file the split
     // view's Ctrl+S and the status bar are talking about. Monaco swallows the
