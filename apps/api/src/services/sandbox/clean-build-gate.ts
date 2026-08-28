@@ -34,6 +34,17 @@
 // The gate reports what it verified; it never reports "clean" as a claim about
 // things it did not look at.
 
+import {
+  buildGate,
+  probeRoutes,
+  skippedFor,
+  typecheckGate,
+  type Gate,
+  type GateContext,
+  type GateStatus,
+} from './gates/index.js';
+import type { VerificationRecipe } from './stack-detector.js';
+
 /**
  * Which gate produced a finding — drives how the repair instruction is worded.
  *
@@ -132,6 +143,28 @@ export interface CleanBuildResult {
    * `detectHarnessFailure` for the failure this was written for.
    */
   harnessFailure: string | null;
+  /**
+   * Per-stage `passed` / `failed` / `skipped`, with the reason for every skip.
+   *
+   * The four booleans above answer the pipeline's questions (repair? revive?
+   * log an error?) and cannot answer a human's: WHICH check did not run, and
+   * why. `skipped` is one flag for "no typecheck script", "tsc is not
+   * installed", "the exec died" and "one route did not answer" — four different
+   * facts, three of which the user is entitled to hear in words.
+   *
+   * Declared optional purely so the result literals in the existing tests keep
+   * compiling; `runCleanBuildGate` always populates it.
+   */
+  stageOutcomes?: StageOutcome[] | undefined;
+}
+
+/** What one stage did, and — when it did nothing — why. */
+export interface StageOutcome {
+  stage: CleanBuildStage;
+  status: GateStatus;
+  /** Set on every `skipped` status. The sentence a human reads. */
+  skippedReason?: string | undefined;
+  durationMs: number;
 }
 
 /**
@@ -187,16 +220,21 @@ export interface CleanBuildGateInput {
    * open by a production build that may take a minute to finish on its own.
    */
   abortSignal?: AbortSignal | undefined;
+  /**
+   * What this project is and how to check it (`stack-detector.ts`).
+   *
+   * OPTIONAL, and the default is not a placeholder — it is the behaviour this
+   * gate had before recipes existed. `LEGACY_RECIPE` names `typecheck` and
+   * `build:verify`, which is what every bundled template declares, and lets the
+   * in-container NO_SCRIPT probe answer for anything that does not. A caller
+   * that could not identify the workspace is therefore not forced to guess: it
+   * omits the recipe and gets exactly today's gate.
+   */
+  recipe?: VerificationRecipe | undefined;
 }
 
 /** Cap on findings handed to a repair turn — a wall of errors is not actionable. */
 export const MAX_FINDINGS = 12;
-
-/** Cap on one finding's length, so a giant stack trace can't eat the prompt. */
-const MAX_FINDING_CHARS = 400;
-
-/** Cap on probed routes — a 60-page site must not take a minute to gate. */
-const MAX_PROBED_ROUTES = 8;
 
 /**
  * Cap on the re-embedded build brief in a repair prompt (night3/admin-db-precedence,
@@ -206,199 +244,53 @@ const MAX_PROBED_ROUTES = 8;
  */
 const MAX_REPAIR_BRIEF_CHARS = 1_500;
 
-/** Marker the exec scripts print so a missing npm script reads as "skipped". */
-const NO_SCRIPT = '__ASTRA_NO_SCRIPT__';
-/** Marker printed after a successful command, so we never parse exit codes. */
-const OK = '__ASTRA_OK__';
-
-function truncate(s: string): string {
-  const t = s.trim();
-  return t.length > MAX_FINDING_CHARS ? `${t.slice(0, MAX_FINDING_CHARS)}…` : t;
-}
-
-/**
- * Run an npm script only when the package actually declares it, and mark the
- * outcome explicitly. Templates differ (mobile has no `build:verify`), and a
- * missing script must read as "not applicable", never as a failure that sends
- * the model chasing a build that was never meant to run here.
- */
-function runScript(workDir: string, script: string): string {
-  const dir = JSON.stringify(workDir);
-  // The JS below sits inside a DOUBLE-quoted shell string, so the property key
-  // must be SINGLE-quoted. `JSON.stringify(script)` emits double quotes, which
-  // close the shell string early and leave node a syntax error — it then exits
-  // non-zero, which reads as "this project has no such script", and the gate
-  // silently skips typecheck AND build for every project on earth while
-  // reporting itself clean. Caught only by running the generated script.
-  return (
-    `cd ${dir} 2>/dev/null || { echo ${NO_SCRIPT}; exit 0; }; ` +
-    `node -e "process.exit(require('./package.json').scripts?.['${script}']?0:1)" 2>/dev/null || ` +
-    `{ echo ${NO_SCRIPT}; exit 0; }; ` +
-    `npm run ${script} --silent 2>&1 && echo ${OK}`
-  );
-}
+// THE PARSERS MOVED, UNCHANGED, to `gates/diagnostics.ts`, and the two script
+// stages moved to `gates/script.gate.ts`.
+//
+// Not for tidiness: the same `tsc` diagnostics come out of a typecheck script,
+// a `next build` and a `vite build`, and one parser that has seen all three is
+// worth more than three that have each seen one. They are re-exported here
+// under their original names because the tests that pin their boundaries — is
+// this a defect or a crash, is this one error or three — are the tests that
+// matter most in this file, and they should not have to move to keep pinning it.
+export {
+  parseTypecheckErrors,
+  parseBuildErrors,
+  detectHarnessFailure,
+  detectRenderError,
+} from './gates/index.js';
 
 /**
- * TypeScript diagnostics, one per line: `path(line,col): error TSxxxx: message`.
- * Only real `error` lines are kept — tsc also emits progress and summary chatter,
- * and a "Found 3 errors" line is not itself an actionable finding.
- */
-export function parseTypecheckErrors(output: string): string[] {
-  const out: string[] = [];
-  for (const line of output.split('\n')) {
-    const t = line.trim();
-    if (!/\berror\s+TS\d+:/.test(t)) continue;
-    out.push(truncate(t));
-  }
-  return out;
-}
-
-/**
- * Signatures of a stage that COULD NOT RUN, as opposed to code that does not
- * compile.
+ * The recipe used when the caller does not supply one.
  *
- * WHY THIS EXISTS. `npm run typecheck` dying inside Node's own module loader
- * produces output with no `error TSxxxx:` in it. `parseTypecheckErrors`
- * correctly finds nothing, and the fallback below then files the raw crash dump
- * as a typecheck FINDING. The repair loop hands that to the model as "the app
- * you just wrote does not build cleanly" — and the model, given a stack trace
- * with no file and no line of its own in it, rewrites `tsconfig.json` and tries
- * again. Production generation d2c13c7d spent 52 minutes and all three attempts
- * exactly that way and shipped the untouched starter template, because the gate
- * ran as root and root cannot follow the astra-owned `/app/node_modules`
- * symlink (`fs.protected_symlinks` + `/app` mode 1777), so `tsc` never started.
- * The exec now runs as the workspace owner — but a gate that reports an
- * infrastructure fault as a code defect will burn the same 52 minutes the next
- * time the sandbox surprises it, so classify it here as well as fix it there.
+ * This is not a default in the "reasonable guess" sense — it is a WRITTEN-DOWN
+ * copy of the assumption this gate has always made: run `typecheck`, run
+ * `build:verify`, and let the in-container NO_SCRIPT probe decide whether they
+ * exist. Every bundled template declares both, so nothing about them changes.
  *
- * Matched deliberately NARROWLY — on Node/npm/shell harness output, never on a
- * compiler diagnostic — because a false positive is the opposite and worse
- * failure: a genuine defect downgraded to "nothing to report" and shipped.
+ * Its value is that the assumption is now VISIBLE and, more importantly,
+ * OPTIONAL: a caller that identified the workspace passes a real recipe and the
+ * gate runs the project's own script names, while a caller that could not
+ * identify it passes nothing and gets exactly the gate that shipped before.
  */
-const HARNESS_FAILURES: ReadonlyArray<{ test: RegExp; label: string }> = [
-  {
-    // Node could not resolve or realpath the script it was told to run. A
-    // permission/layout problem in node_modules, not in the generated source.
-    test: /\b(EACCES|EPERM|ELOOP|ENOTDIR):[^\n]*(node_modules|realpath|stat )/i,
-    label: 'the workspace node_modules could not be read',
+export const LEGACY_RECIPE: VerificationRecipe = {
+  stack: 'next',
+  packageManager: 'npm',
+  scripts: { typecheck: 'typecheck', build: 'build:verify' },
+  gates: {
+    typecheck: { applicable: true, script: 'typecheck' },
+    build: { applicable: true, script: 'build:verify' },
+    lint: { applicable: false, skippedReason: 'no lint script' },
+    test: { applicable: false, skippedReason: 'no test script' },
+    route: { applicable: true },
   },
-  {
-    // This frame appears ONLY while resolving the process ENTRY POINT, i.e. the
-    // checker binary itself. A module the app imports fails further down, in
-    // `Module._resolveFilename`, and never reaches here.
-    test: /at resolveMainPath \(node:internal\//,
-    label: 'node could not load the checker binary',
-  },
-  {
-    // `sh: 1: tsc: not found` / `sh: 1: next: Permission denied` — the `.bin`
-    // shim is missing or lost its exec bit. Anchored on the SHELL's own prefix
-    // (`sh:`, also matched inside `bash:`) so that a diagnostic naming a source
-    // file — `app/page.tsx' not found` — cannot be read as a missing binary.
-    test: /sh: [^\n]{0,24}\b(tsc|next|vite|expo|tsx|metro): (command )?(not found|Permission denied)\b/,
-    label: 'the checker binary was missing or not executable',
-  },
-  {
-    // npm's own failure, not the script's (a script that ran and exited non-zero
-    // reports ELIFECYCLE, which is a real result and deliberately not matched).
-    test: /npm (ERR!|error)\s+code\s+(EACCES|EPERM|ENOENT)\b/i,
-    label: 'npm could not run the script',
-  },
+};
+
+/** The two script-driven stages, cheapest first, with the name each reports under. */
+const SCRIPT_STAGES: ReadonlyArray<{ gate: Gate; stage: CleanBuildStage }> = [
+  { gate: typecheckGate, stage: 'typecheck' },
+  { gate: buildGate, stage: 'build' },
 ];
-
-/**
- * Classify a failed stage's output as a harness failure, or null when it looks
- * like an ordinary failed check. Exported for the unit tests that pin the
- * boundary between the two.
- */
-export function detectHarnessFailure(output: string): string | null {
-  // Real compiler diagnostics prove the checker RAN. Whatever else is in the
-  // output, the code was compiled and the findings belong to the model.
-  if (parseTypecheckErrors(output).length > 0) return null;
-  for (const h of HARNESS_FAILURES) {
-    if (h.test.test(output)) return `${h.label}: ${truncate(output)}`;
-  }
-  return null;
-}
-
-/**
- * Next/webpack build failures. The build prints a lot; what matters is the
- * error header lines and the file they point at. We keep the line that declares
- * the failure plus the following couple of lines, which is where the reason
- * lives.
- */
-export function parseBuildErrors(output: string): string[] {
-  const lines = output.split('\n');
-  const out: string[] = [];
-  const isHeader = (t: string): boolean =>
-    /^(Failed to compile|Error:|Type error:|Module not found|SyntaxError|ReferenceError|TypeError)/.test(t) ||
-    /^\.\/.+/.test(t) ||
-    /\berror\s+TS\d+:/.test(t);
-  for (let i = 0; i < lines.length; i++) {
-    const t = (lines[i] ?? '').trim();
-    if (!t || !isHeader(t)) continue;
-    // "Failed to compile" is a banner, not a diagnostic — the reason is below it.
-    const detail = [t, (lines[i + 1] ?? '').trim(), (lines[i + 2] ?? '').trim()]
-      .filter((l) => l.length > 0)
-      .join(' ');
-    out.push(truncate(detail));
-    // Skip the lines just consumed. Without this, a Next.js failure like
-    // "Failed to compile" / "./app/page.tsx" / "Module not found: …" reports
-    // THREE findings for ONE error, because each of those lines independently
-    // looks like a header. That is not merely noisy: the finding budget is
-    // capped, so an import-chain error with several `./path` lines can fill it
-    // with restatements of one problem and push a genuinely different second
-    // error out of the repair prompt entirely.
-    i += 2;
-    if (out.length >= MAX_FINDINGS) break;
-  }
-  return out;
-}
-
-/**
- * Does this response body show a Next.js error rather than the page?
- *
- * A dev-server error page is served with a 200 surprisingly often, so status
- * alone is not enough. These markers are Next's own error-overlay and
- * error-digest strings — deliberately specific, because a false positive here
- * sends a working app into a pointless repair loop.
- */
-export function detectRenderError(status: number, body: string): string | null {
-  if (status >= 500) {
-    const reason = extractErrorText(body);
-    return reason ? `HTTP ${status}: ${reason}` : `HTTP ${status} from the running app`;
-  }
-  const markers = [
-    '__next_error__',
-    'nextjs-portal',
-    'Unhandled Runtime Error',
-    'Application error: a server-side exception',
-    'This page could not be found',
-  ];
-  // "page could not be found" is a legitimate 404 answer, not a defect, unless
-  // we asked for a route the app itself claims to serve — which is exactly what
-  // the caller probes, so treat it as a finding.
-  for (const m of markers) {
-    if (body.includes(m)) {
-      const reason = extractErrorText(body);
-      return reason ? `${m}: ${reason}` : m;
-    }
-  }
-  return null;
-}
-
-/** Pull the human-readable message out of an error page, if one is present. */
-function extractErrorText(body: string): string | null {
-  const patterns = [
-    /<h2[^>]*>([^<]{4,200})<\/h2>/,
-    /"message"\s*:\s*"([^"]{4,200})"/,
-    /Error:\s*([^\n<]{4,200})/,
-  ];
-  for (const p of patterns) {
-    const m = p.exec(body);
-    if (m?.[1]) return truncate(m[1]);
-  }
-  return null;
-}
 
 /**
  * Run the gate. Never throws: an infrastructure failure reports `skipped` with
@@ -406,121 +298,109 @@ function extractErrorText(body: string): string | null {
  * failed `docker exec` would be its own bug.
  */
 export async function runCleanBuildGate(input: CleanBuildGateInput): Promise<CleanBuildResult> {
+  const recipe = input.recipe ?? LEGACY_RECIPE;
   const findings: CleanBuildFinding[] = [];
   const stagesRun: CleanBuildStage[] = [];
+  const stageOutcomes: StageOutcome[] = [];
   let skipped = false;
   let harnessFailure: string | null = null;
+
+  const ctx: GateContext = {
+    workDir: input.workDir,
+    exec: input.exec,
+    recipe,
+    ...(input.probe ? { probe: input.probe } : {}),
+    ...(input.routes ? { routes: input.routes } : {}),
+    ...(input.abortSignal ? { abortSignal: input.abortSignal } : {}),
+  };
+
   // Between stages, not mid-stage: a shell exec already in flight cannot be
   // taken back, but there is no reason to start the next one for a run the user
   // has stopped.
   const cancelled = (): boolean => input.abortSignal?.aborted === true;
-  if (cancelled())
-    return { clean: true, findings, stagesRun, skipped: true, routeUnreachable: false, harnessFailure };
+  const verdict = (
+    clean: boolean,
+    routeUnreachable: boolean,
+    forceSkipped = false,
+  ): CleanBuildResult => ({
+    clean,
+    findings,
+    stagesRun,
+    skipped: skipped || forceSkipped,
+    routeUnreachable,
+    harnessFailure,
+    stageOutcomes,
+  });
 
-  // 1. typecheck
-  try {
-    const out = await input.exec(runScript(input.workDir, 'typecheck'));
-    if (out.includes(NO_SCRIPT)) {
+  if (cancelled()) return verdict(true, false, true);
+
+  // 1. typecheck, then 2. the production build into the throwaway dist dir —
+  // stopping at the first that fails, because there is no point building an app
+  // that does not typecheck and the second wall of errors is usually a
+  // consequence of the first.
+  for (const { gate, stage } of SCRIPT_STAGES) {
+    const result = gate.applies(recipe) ? await gate.probe(ctx) : skippedFor(recipe, gate.id);
+    stageOutcomes.push({
+      stage,
+      status: result.status,
+      ...(result.skippedReason ? { skippedReason: result.skippedReason } : {}),
+      durationMs: result.durationMs,
+    });
+    if (result.status === 'skipped') {
       skipped = true;
+      // A HARNESS failure is a stage that STARTED and died, so it stays in
+      // `stagesRun` exactly as it always has, and its reason is carried
+      // separately for the caller to log at error level. It is never a finding:
+      // handing a model a crash dump with no file and no line of its own in it
+      // is what cost generation d2c13c7d 52 minutes and all three attempts.
+      if (result.skippedKind === 'harness') {
+        harnessFailure ??= result.skippedReason ?? null;
+        stagesRun.push(stage);
+      }
     } else {
-      stagesRun.push('typecheck');
-      if (!out.includes(OK)) {
-        // The checker never ran ⇒ nothing was learned about the code, and the
-        // output is a crash dump, not a diagnostic. Reporting it as a finding is
-        // how three repair turns get spent rewriting a file nobody read.
-        harnessFailure = detectHarnessFailure(out);
-        if (harnessFailure) {
-          skipped = true;
-        } else {
-          for (const e of parseTypecheckErrors(out).slice(0, MAX_FINDINGS)) {
-            findings.push({ stage: 'typecheck', message: e });
-          }
-          // A non-OK run with no parseable diagnostic is still a failure — say so
-          // rather than reporting a clean typecheck we did not observe.
-          if (findings.length === 0) {
-            findings.push({ stage: 'typecheck', message: truncate(out) || 'typecheck failed' });
-          }
-        }
+      stagesRun.push(stage);
+      for (const f of result.findings.slice(0, MAX_FINDINGS)) {
+        // `raw` — the checker's own line — rather than the split-out message, so
+        // a repair prompt reads exactly as it did before the gates existed. The
+        // file/line split is carried on the Finding for callers that want it.
+        findings.push({ stage, message: f.raw });
       }
     }
-  } catch {
-    skipped = true;
+    if (findings.length > 0) return verdict(false, false);
+    if (cancelled()) return verdict(true, false, true);
   }
-  if (findings.length > 0)
-    return { clean: false, findings, stagesRun, skipped, routeUnreachable: false, harnessFailure };
-  if (cancelled())
-    return { clean: true, findings, stagesRun, skipped: true, routeUnreachable: false, harnessFailure };
 
-  // 2. production build into the throwaway dist dir
-  try {
-    const out = await input.exec(runScript(input.workDir, 'build:verify'));
-    if (out.includes(NO_SCRIPT)) {
-      skipped = true;
-    } else {
-      stagesRun.push('build');
-      if (!out.includes(OK)) {
-        // Same rule as the typecheck stage: a build that could not START is an
-        // infrastructure fault, not something the model can fix in its source.
-        harnessFailure ??= detectHarnessFailure(out);
-        if (harnessFailure) {
-          skipped = true;
-        } else {
-          for (const e of parseBuildErrors(out).slice(0, MAX_FINDINGS)) {
-            findings.push({ stage: 'build', message: e });
-          }
-          if (findings.length === 0) {
-            findings.push({ stage: 'build', message: truncate(out) || 'the production build failed' });
-          }
-        }
-      }
-    }
-  } catch {
-    skipped = true;
-  }
-  if (findings.length > 0)
-    return { clean: false, findings, stagesRun, skipped, routeUnreachable: false, harnessFailure };
-  if (cancelled())
-    return { clean: true, findings, stagesRun, skipped: true, routeUnreachable: false, harnessFailure };
-
-  // 3. what the running app actually serves
+  // 3. what the running app actually serves.
   //
   // Two outcomes are tracked separately here, because conflating them is how a
   // dead dev server used to pass as a clean build: a probe that ANSWERS with a
   // render error is a code defect (a finding, repairable by the model), while a
   // probe that cannot connect at all tells us nothing about the code and
   // everything about the server. See CleanBuildResult.routeUnreachable.
-  let probesAttempted = 0;
-  let probesFailed = 0;
+  let routeUnreachable = false;
   if (input.probe) {
     stagesRun.push('route');
-    const routes = (input.routes && input.routes.length > 0 ? input.routes : ['/']).slice(
-      0,
-      MAX_PROBED_ROUTES,
-    );
-    for (const route of routes) {
-      if (cancelled()) break;
-      probesAttempted++;
-      try {
-        const res = await input.probe(route);
-        const err = detectRenderError(res.status, res.body);
-        if (err) findings.push({ stage: 'route', message: `${route} → ${err}` });
-      } catch {
-        // An unreachable dev server is a preview-liveness problem, handled by
-        // the caller's restart path — not a code defect to hand the model.
-        probesFailed++;
-        skipped = true;
-      }
-      if (findings.length >= MAX_FINDINGS) break;
+    const r = await probeRoutes(ctx);
+    stageOutcomes.push({
+      stage: 'route',
+      status: r.status,
+      ...(r.skippedReason ? { skippedReason: r.skippedReason } : {}),
+      durationMs: r.durationMs,
+    });
+    for (const f of r.findings.slice(0, MAX_FINDINGS)) {
+      findings.push({ stage: 'route', message: f.raw });
     }
+    // An unreachable dev server is a preview-liveness problem, handled by the
+    // caller's restart path — not a code defect to hand the model.
+    if (r.probesFailed > 0) skipped = true;
+    // EVERY probe failed ⇒ the route stage verified nothing. Reported as its own
+    // flag rather than folded into `findings`, so the caller can restart the dev
+    // server and re-run instead of spending a model repair turn on a source file
+    // that is very probably fine.
+    routeUnreachable = r.probesAttempted > 0 && r.probesFailed === r.probesAttempted;
   }
 
-  // EVERY probe failed ⇒ the route stage verified nothing. Reported as its own
-  // flag rather than folded into `findings`, so the caller can restart the dev
-  // server and re-run instead of spending a model repair turn on a source file
-  // that is very probably fine.
-  const routeUnreachable = probesAttempted > 0 && probesFailed === probesAttempted;
-
-  return { clean: findings.length === 0, findings, stagesRun, skipped, routeUnreachable, harnessFailure };
+  return verdict(findings.length === 0, routeUnreachable);
 }
 
 /**

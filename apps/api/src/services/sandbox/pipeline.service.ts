@@ -72,7 +72,6 @@ import {
 } from './verify-build.js';
 import { GenerationCancelRegistry } from './cancel-registry.js';
 import {
-  chooseDevServer,
   pinDevServerToInternalPort,
   applyDevServerAllowedHosts,
   deriveFrameworkHint,
@@ -81,6 +80,11 @@ import {
   type DevServerStrategy,
   type FrameworkHint,
 } from './dev-server.strategy.js';
+import {
+  describeRecipe,
+  detectStack,
+  type StackDetection,
+} from './stack-detector.js';
 import { introspectRuntime, type IntrospectPhase, type RuntimeInfo } from './runtime-introspector.js';
 import { buildCleanEnvDetachedCommand } from './install-runner.js';
 import { VolumeService } from './volume.service.js';
@@ -7005,6 +7009,36 @@ export class SandboxPipelineService {
     // it holds no CAP_DAC_OVERRIDE — and for the same reason a root exec cannot
     // even `rm -rf` the astra-owned `.next-verify` this gate leaves behind.
     const exec = this.makeExec(spec.containerId, await this.detectWorkspaceUser(spec.containerId));
+
+    // WHAT IS THIS PROJECT, AND HOW DOES IT CHECK ITSELF? (T101)
+    //
+    // Detected ONCE per gate run rather than once per attempt: a repair turn
+    // edits the code, not the identity of the project, and re-reading the whole
+    // tree between attempts would cost a `find` and a `cat` for an answer that
+    // cannot have changed. (The one thing that CAN change — the model deleting
+    // its own typecheck script — is caught anyway, because the in-container
+    // NO_SCRIPT probe runs on every attempt and overrides the recipe.)
+    //
+    // `unknown` is passed as NO RECIPE, deliberately. It means the snapshot told
+    // us nothing — an exec that returned junk, an unreadable /app — and a recipe
+    // built from nothing would convert "we could not look" into "this project
+    // declares no typecheck script", which is a confident false statement. With
+    // no recipe the gate uses LEGACY_RECIPE and behaves exactly as it did
+    // before this task.
+    const detection = await this.detectWorkspaceStack(exec, spec.workDir);
+    const recipe = detection && detection.stack !== 'unknown' ? detection.verification : null;
+    this.log.info(
+      {
+        projectId: spec.projectId,
+        generationId: spec.generationId,
+        workDir: spec.workDir,
+        stack: detection?.stack ?? 'undetected',
+        why: detection?.reason ?? 'the workspace snapshot could not be read',
+        recipe: recipe ? describeRecipe(recipe) : 'legacy (typecheck + build:verify)',
+      },
+      'clean_build_gate_recipe',
+    );
+
     const probe = spec.previewPort
       ? async (path: string): Promise<{ status: number; body: string }> => {
           const res = await fetch(`http://${await this.reachableHost(spec.containerId)}:${spec.previewPort}${path}`, {
@@ -7081,6 +7115,7 @@ export class SandboxPipelineService {
         exec,
         ...(probe ? { probe } : {}),
         routes: await this.discoverProbeRoutes(exec, spec.workDir),
+        ...(recipe ? { recipe } : {}),
         ...(spec.abortSignal ? { abortSignal: spec.abortSignal } : {}),
       });
       while (r.routeUnreachable && revivals < maxRevivals && !spec.abortSignal?.aborted) {
@@ -7124,6 +7159,7 @@ export class SandboxPipelineService {
           exec,
           ...(probe ? { probe } : {}),
           routes: await this.discoverProbeRoutes(exec, spec.workDir),
+          ...(recipe ? { recipe } : {}),
           ...(spec.abortSignal ? { abortSignal: spec.abortSignal } : {}),
         });
       }
@@ -13206,8 +13242,30 @@ export class SandboxPipelineService {
       // then listens on 5173 / on localhost only and is unreachable through the
       // host:previewPort → container:3000 publish. See the RC-A note on
       // pinDevServerToInternalPort.
+      // ONE DETECTOR for the boot path and for the gates (T101). `detectStack`
+      // produces its `devServer` by calling `chooseDevServer` itself, so this is
+      // the same command for every workspace that booted before it existed —
+      // including the fall-through to the inert `none` strategy for a workspace
+      // nothing matches, which still throws WorkspaceNotBootableError below.
+      // What it adds is a NAME for what this workspace is, in the same log line
+      // as the strategy: `preview_no_strategy` used to say only that nothing
+      // matched, which is the least useful moment to have no idea what you are
+      // looking at.
+      const detected = detectStack(appInspect);
+      this.log.info(
+        {
+          projectId,
+          containerId,
+          workDir,
+          lane,
+          stack: detected.stack,
+          why: detected.reason,
+          recipe: describeRecipe(detected.verification),
+        },
+        'stack_detected',
+      );
       strategy = this.retargetStrategyCwd(
-        pinDevServerToInternalPort(chooseDevServer(appInspect), appInspect.packageJson),
+        pinDevServerToInternalPort(detected.devServer, appInspect.packageJson),
         workDir,
       );
       framework = deriveFrameworkHint(strategy.label, appInspect.packageJson);
@@ -14997,6 +15055,50 @@ export class SandboxPipelineService {
    * empty inputs so the picker falls through to label='none' rather than
    * exploding here.
    */
+  /**
+   * Read the workspace once and ask `stack-detector.ts` what it is (T101).
+   *
+   * The extra manifests on top of `inspectAppDir`'s file list and package.json
+   * are the ones that identify a project with no npm surface at all — a Python
+   * service, a Go module, an Expo app whose package.json we could not parse.
+   * Each is a `cat` that costs nothing when the file is absent, and skipping
+   * them would make every non-Node workspace `unknown`, which is the answer
+   * that turns the whole detector off.
+   *
+   * Best-effort and non-throwing: `null` means "we could not look", which the
+   * caller must treat as "keep doing what you did before" and never as "this
+   * project has no checks".
+   */
+  private async detectWorkspaceStack(
+    exec: (cmd: string) => Promise<string>,
+    workDir: string,
+  ): Promise<StackDetection | null> {
+    try {
+      const app = await this.inspectAppDir(exec, workDir);
+      const read = async (name: string): Promise<string | null> => {
+        try {
+          const raw = await exec(`cat ${workDir}/${name} 2>/dev/null || true`);
+          return raw.trim() ? raw : null;
+        } catch {
+          return null;
+        }
+      };
+      const [requirementsTxt, pyprojectToml, goMod, appJson] = await Promise.all([
+        read('requirements.txt'),
+        read('pyproject.toml'),
+        read('go.mod'),
+        read('app.json'),
+      ]);
+      return detectStack({
+        files: app.files,
+        packageJson: app.packageJson,
+        manifests: { requirementsTxt, pyprojectToml, goMod, appJson },
+      });
+    } catch {
+      return null;
+    }
+  }
+
   private async inspectAppDir(
     exec: (cmd: string) => Promise<string>,
     workDir = '/app',
