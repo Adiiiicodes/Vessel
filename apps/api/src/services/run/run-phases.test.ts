@@ -24,6 +24,8 @@ import {
 import { phasesRun, routePhaseFailureToFinalize, runPhase, terminationReasonFor } from './pipeline.js';
 import { runPreparePhase, type PrepareDeps } from './prepare.js';
 import { runStagePhase, type StageDeps } from './stage.js';
+import { resolveRefinementTag, type TurnDeps } from './turn.js';
+import { ensureGenerationTerminal, type FinalizeDeps } from './finalize.js';
 import { PACKAGE_ROOT } from '../../test-helpers/paths.js';
 
 /** A logger that records instead of writing. */
@@ -456,5 +458,187 @@ describe('the prepare phase', () => {
     // The prose above mentions it; no line of CODE reads one.
     expect(src).not.toContain('process.env.');
     expect(src).toContain('figmaFaithfulHome');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// PHASE 3 — turn
+
+describe('the turn phase latches one is_refinement tag per generation', () => {
+  /**
+   * The ledger tag every row of one generation must share. It used to be
+   * inferred PER TURN from "does this project already have a persisted session?"
+   * — which is wrong in a way that is invisible until you read the ledger, since
+   * the BUILD turn of a fresh generation persists a session id and every later
+   * turn of that same generation read it back and called itself a refinement.
+   */
+  function tagDeps(): TurnDeps {
+    return {
+      config: {} as TurnDeps['config'],
+      generationRefinementTag: new Map<string, boolean>(),
+      llmUsage: undefined,
+      log: fakeLogger(),
+      projectsRepo: undefined,
+    };
+  }
+
+  it('what the caller STATED wins, and is remembered for the rest of the generation', () => {
+    const deps = tagDeps();
+    expect(resolveRefinementTag(deps, 'g1', true, null)).toBe(true);
+    // A later repair turn of the SAME generation asks with no opinion and a
+    // session id the build turn has since persisted. It is still one build.
+    expect(resolveRefinementTag(deps, 'g1', undefined, 'ses_written_by_the_build_turn')).toBe(true);
+  });
+
+  it('a fresh generation stays a build across every later turn', () => {
+    const deps = tagDeps();
+    expect(resolveRefinementTag(deps, 'g2', false, null)).toBe(false);
+    expect(resolveRefinementTag(deps, 'g2', undefined, 'ses_abc')).toBe(false);
+    expect(resolveRefinementTag(deps, 'g2', undefined, 'ses_abc')).toBe(false);
+  });
+
+  it('falls back to the session heuristic only BEFORE the generation has latched', () => {
+    const deps = tagDeps();
+    expect(resolveRefinementTag(deps, 'g3', undefined, 'ses_from_a_previous_run')).toBe(true);
+    expect(resolveRefinementTag(deps, 'g4', undefined, null)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// PHASE 6 — finalize
+
+describe('the finalize phase always reports, and reports once', () => {
+  function finalizeDeps(latch: Set<string>): {
+    deps: FinalizeDeps;
+    flushed: string[];
+    lines: Array<{ msg: string; obj: unknown }>;
+  } {
+    const flushed: string[] = [];
+    const log = fakeLogger();
+    const deps = {
+      bootPreviewBestEffort: (() => Promise.resolve(null)) as FinalizeDeps['bootPreviewBestEffort'],
+      config: {} as FinalizeDeps['config'],
+      container: {} as FinalizeDeps['container'],
+      deferUnbootableLatch: (() => Promise.resolve(false)) as FinalizeDeps['deferUnbootableLatch'],
+      failUnbootableWorkspace: (() =>
+        Promise.resolve()) as FinalizeDeps['failUnbootableWorkspace'],
+      figma: undefined,
+      generationRefinementTag: new Map<string, boolean>(),
+      llmUsage: {
+        // The recorder drain, observed: a terminal line written before the
+        // ledger is flushed reports numbers the run had not finished spending.
+        insertCallEvents: (rows: unknown[]) => {
+          flushed.push(`rows:${rows.length}`);
+          return Promise.resolve();
+        },
+        getGenerationTotals: () => Promise.resolve({ hasData: false }),
+      } as unknown as FinalizeDeps['llmUsage'],
+      log,
+      makeExec: () => () => Promise.resolve(''),
+      pipelineSideCalls: new Map(),
+      storage: {} as FinalizeDeps['storage'],
+      terminalEmitted: latch,
+    } satisfies FinalizeDeps;
+    return { deps, flushed, lines: log.lines };
+  }
+
+  it('emits a terminal line when nothing else did', async () => {
+    const latch = new Set<string>();
+    const { deps, lines } = finalizeDeps(latch);
+    await ensureGenerationTerminal(deps, {
+      projectId: 'p1',
+      generationId: 'g1',
+      userId: 'u1',
+      reason: 'failed',
+      startedAt: Date.now() - 1000,
+    });
+    expect(lines.some((l) => l.msg === 'generation_terminal')).toBe(true);
+  });
+
+  it('is a NO-OP once the pipeline has emitted — the latch, not a second line', async () => {
+    const latch = new Set<string>(['g1']);
+    const { deps, lines, flushed } = finalizeDeps(latch);
+    await ensureGenerationTerminal(deps, {
+      projectId: 'p1',
+      generationId: 'g1',
+      userId: 'u1',
+      reason: 'failed',
+      startedAt: Date.now(),
+    });
+    expect(lines.some((l) => l.msg === 'generation_terminal')).toBe(false);
+    expect(flushed).toEqual([]);
+  });
+
+  it('never lets its own failure become the failure of the run', async () => {
+    const latch = new Set<string>();
+    const { deps } = finalizeDeps(latch);
+    const broken = {
+      ...deps,
+      llmUsage: {
+        insertCallEvents: () => Promise.reject(new Error('postgres is down')),
+        getGenerationTotals: () => Promise.reject(new Error('postgres is down')),
+      } as unknown as FinalizeDeps['llmUsage'],
+    } satisfies FinalizeDeps;
+    // Called from a `finally`. Throwing here would replace whatever the run
+    // actually died of with a database error.
+    await expect(
+      ensureGenerationTerminal(broken, {
+        projectId: 'p1',
+        generationId: 'g9',
+        userId: 'u1',
+        reason: 'failed',
+        startedAt: Date.now(),
+      }),
+    ).resolves.toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// the shape of the decomposition itself
+
+describe('every phase module is a phase module', () => {
+  const RUN_DIR = join(PACKAGE_ROOT, 'src/services/run');
+  const PHASE_FILES = [
+    'prepare.ts',
+    'stage.ts',
+    'turn.ts',
+    'gates.ts',
+    'gates-scan.ts',
+    'boot.ts',
+    'finalize.ts',
+  ];
+
+  it('declares its dependencies as a Pick of the pipeline, not by hand', () => {
+    // A hand-written dependency interface is a second copy of a signature, and
+    // the copy is the one that goes stale. A `Pick` is checked against the real
+    // member, so a phase that reaches for something it did not declare does not
+    // compile.
+    for (const file of PHASE_FILES) {
+      const src = readFileSync(join(RUN_DIR, file), 'utf8');
+      expect(src, file).toMatch(/export type \w+Deps = Pick<\s*\n\s*SandboxPipelineService,/);
+    }
+  });
+
+  it('reads no environment of its own', () => {
+    // Every env-derived input a phase needs arrives as a parameter:
+    // `figmaFaithfulHome` on prepare and finalize, `previewBudgets` on boot.
+    // A phase that reads `process.env` is a phase you cannot test without
+    // setting one, and `pipeline.service.ts` is the file that holds the
+    // exemption for reading it.
+    for (const file of PHASE_FILES) {
+      // Template literals are excluded on purpose: `PARTIAL_API_CLIENT_SOURCE`
+      // in stage.ts is TypeScript for the user's generated app, and
+      // `process.env.NEXT_PUBLIC_API_URL` is exactly right in that file. What
+      // this pins is that no line OUR code executes reads one.
+      const src = readFileSync(join(RUN_DIR, file), 'utf8').replace(/`(?:[^`\\]|\\[\s\S])*`/g, '``');
+      expect(src, file).not.toContain('process.env.');
+    }
+  });
+
+  it('keeps every module under the thousand-line ceiling this task set', () => {
+    for (const file of [...PHASE_FILES, 'policy.ts', 'run-context.ts', 'pipeline.ts']) {
+      const lines = readFileSync(join(RUN_DIR, file), 'utf8').split('\n').length;
+      expect(lines, `${file} is ${lines} lines`).toBeLessThanOrEqual(1000);
+    }
   });
 });

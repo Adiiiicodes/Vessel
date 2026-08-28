@@ -64,16 +64,10 @@ import {
 } from './verify-build.js';
 import { GenerationCancelRegistry } from './cancel-registry.js';
 import {
-  pinDevServerToInternalPort,
-  applyDevServerAllowedHosts,
-  deriveFrameworkHint,
-  appHealthPath,
   detectClonedRepoRunner,
   type DevServerStrategy,
-  type FrameworkHint,
 } from './dev-server.strategy.js';
 import {
-  describeRecipe,
   detectStack,
   type StackDetection,
 } from './stack-detector.js';
@@ -99,10 +93,8 @@ import {
   buildSchemaReadCmd,
   createSchemaDb,
   reapplySchemaIfChanged,
-  seedAppOnce,
   verifyMarkerAgainstLiveDb,
   SCHEMA_APPLIED_MARKER,
-  SEED_TIMEOUT_MS,
   type SchemaColumnDb,
   type SchemaDb,
 } from './schema-apply.js';
@@ -140,7 +132,6 @@ import {
 } from './ts-only-gate.js';
 import { requiresDevServerRestart, ChangedFileTracker } from './dev-server-restart.js';
 import { SideCallRecorder, type SpendStage } from '../usage/side-call-recorder.js';
-import { reconcileProviderCostsInBackground } from '../usage/cost-reconciliation.js';
 import {
   type VisionVerdict,
 } from './visual-verify.js';
@@ -193,6 +184,20 @@ import {
 import type { Question } from '../generation/questions/questions.types.js';
 import { buildProjectContextPrimer } from './project-context.js';
 import { WORKSPACE_USER } from './workspace-user.js';
+import { PINNED_HEAL_DEP_VERSIONS } from './heal-pins.js';
+import {
+  isWorkspaceNotBootableError,
+} from './workspace-bootable.js';
+import { bootPreviewBestEffort } from '../run/boot.js';
+import {
+  TERMINAL_LATCH_MAX,
+  ensureGenerationTerminal,
+  finalizeGeneration,
+  flushPipelineSideCalls,
+  logGenerationTerminal,
+  sideCallSink,
+  terminalTotals,
+} from '../run/finalize.js';
 import { discoverProbeRoutes, enforceCleanBuild } from '../run/gates.js';
 import {
   collectImageUsageFinding,
@@ -238,7 +243,6 @@ import type { WarmRunResult, WarmRunSpec } from '../run/warm-run.types.js';
 // T106's live defect was two of them 1,400 lines apart in here — and
 // `run/policy.test.ts` asserts that no two of them ever argue again.
 import {
-  DUAL_WEB_DIR,
   FUNCTIONALITY_AUDIT_PROMPT,
   buildAstraPrompt,
   companionBackendDirectives,
@@ -254,7 +258,7 @@ export {
 export type { CompanionBackendMode, MotionLevel } from '../run/policy.js';
 /** Lane label carried through the pipeline; renamed from the retired engine names in T016. */
 export type Lane = 'web' | 'mobile';
-import { resolveSandboxContainer, MOBILE_DEV_SERVER_PORT } from './container-launcher.js';
+import { resolveSandboxContainer } from './container-launcher.js';
 import {
   buildBackendUrl,
   buildPreviewUrl,
@@ -270,7 +274,6 @@ import {
   planRestructure,
   type RestructurePlan,
 } from './workspace-layout.js';
-import type { ContainerState } from './sandbox.types.js';
 
 /**
  * Which preview a boot owns inside a DUAL web+mobile container. Both lanes run in
@@ -279,48 +282,10 @@ import type { ContainerState } from './sandbox.types.js';
  */
 export type PreviewLane = 'web' | 'mobile';
 
-/**
- * A workspace has nothing this platform knows how to boot.
- *
- * `chooseDevServer` NEVER throws — when no strategy matches it returns the inert
- * `{ command: '', label: 'none' }` shape, and `bootPreviewBestEffort` used to
- * turn that into a bare `null`. The caller could not tell that apart from
- * "the preview is merely slow / this lane has no preview", so it logged a warning
- * and reported SUCCESS: the container was recorded running, no project row ever
- * reached a terminal state, and the client sat on "Starting your preview…"
- * forever (the observed infinite-boot loop on partial/import runs that were
- * killed mid-generation).
- *
- * This error is that missing signal — a discriminable, terminal "there is nothing
- * to boot here". It is thrown on BOTH the resume and the generation path: every
- * generation caller already wraps the boot in a try/catch, and a typed throw
- * carries strictly more information than the silent `null` it replaced.
- */
-export class WorkspaceNotBootableError extends Error {
-  /** Tag for structural (cross-realm-safe) discrimination, not just `instanceof`. */
-  readonly kind = 'workspace_not_bootable' as const;
-
-  constructor(
-    readonly projectId: string,
-    readonly workDir: string,
-  ) {
-    super(
-      `no dev-server strategy matched in ${workDir} for project ${projectId} — ` +
-        `the workspace has nothing bootable (a generation that never produced a runnable app)`,
-    );
-    this.name = 'WorkspaceNotBootableError';
-  }
-}
-
-/** True for the tagged unbootable-workspace signal, however it crossed a boundary. */
-export function isWorkspaceNotBootableError(err: unknown): err is WorkspaceNotBootableError {
-  return (
-    err instanceof WorkspaceNotBootableError ||
-    (typeof err === 'object' &&
-      err !== null &&
-      (err as { kind?: unknown }).kind === 'workspace_not_bootable')
-  );
-}
+// "Nothing here to boot" moved to ./workspace-bootable.ts so run/boot.ts - the
+// code that throws it - can have it without importing this file. Re-exported:
+// resume.service.ts and three tests import it from this path.
+export { WorkspaceNotBootableError, isWorkspaceNotBootableError } from './workspace-bootable.js';
 
 import type { AstraPlatform, AstraOutcome } from '../controller/index.js';
 import { NeonClient } from '../neon/neon.client.js';
@@ -333,7 +298,6 @@ import type { ProjectEngine } from '../project/types/project.types.js';
 import type { ConfirmedSpec, PartialScope } from '../generation/types/partial-gen.types.js';
 import { buildExistingCodeContext } from '../generation/partial/existing-context.js';
 import type { AnalysisResult } from '../ingestion/types.js';
-import { SOURCE_DATA_STAGE_DIR } from '../conversion/prompt-builder.js';
 import { publishPreviewReadiness } from './preview-readiness.js';
 
 /** In-container path of the staged Figma context (pinned cross-repo contract). */
@@ -397,21 +361,6 @@ export interface AstraEngineRun {
   llmUsd: number;
   tokens: RunTokenTotals;
 }
-
-/**
- * Known-compatible versions for packages the preview self-heal installs. A bare
- * `npm install <pkg>` resolves to `latest`, whose newest major can break against
- * the API the code generator emits. Pin those here.
- *
- * - zustand: codegen emits the v4 store API —
- *   `create<T>()(persist(..., { storage: createJSONStorage(() => localStorage) }))`.
- *   zustand v5 reworked exports/peer requirements and breaks that import in a
- *   Next.js 14 build, so pin to the last stable v4. Update deliberately if the
- *   generator is moved to the v5 API.
- */
-const PINNED_HEAL_DEP_VERSIONS: Record<string, string> = {
-  zustand: '4.5.5',
-};
 
 /**
  * Node scanner run INSIDE the container to install undeclared dependencies. It
@@ -929,14 +878,8 @@ try {
 } catch (e) { console.log('EXPO_ENTRY_HEAL_ERROR ' + (e && e.message)); }
 `;
 
-/**
- * How many generationIds the `generation_terminal` once-only latch remembers.
- *
- * The latch only has to outlive one run (the pipeline emits, the route's
- * `finally` re-checks seconds later), so this is a bound against unbounded
- * growth in a long-lived process, not a real capacity target.
- */
-const TERMINAL_LATCH_MAX = 512;
+// The once-only latch's bound moved with the latch, into run/finalize.ts.
+export { TERMINAL_LATCH_MAX } from '../run/finalize.js';
 
 /**
  * FIX-1a — bounds on the late-registration mobile-lane watcher. 10 minutes is
@@ -1686,6 +1629,19 @@ export class SandboxPipelineService {
    * leak the moment one release path is missed.
    */
   private readonly runContexts = new Map<string, RunContext>();
+
+  /**
+   * The readiness budgets, handed to the boot phase rather than read by it.
+   *
+   * They come from the environment, and the environment is read in this file
+   * and not in `run/` - a phase that reads `process.env` is a phase you cannot
+   * test without setting one, and `run/boot.ts` now has no environment of its
+   * own. Same reasoning as `figmaFaithfulHome` on the prepare phase.
+   */
+  readonly previewBudgets = {
+    devServerReadyMs: DEV_SERVER_READY_TIMEOUT_MS,
+    expoReadyMs: EXPO_READY_TIMEOUT_MS,
+  };
 
   /**
    * The run context for this project, creating it if this is the first phase
@@ -5885,408 +5841,7 @@ export class SandboxPipelineService {
      */
     adminDbProvisioned: boolean | null;
   }> {
-    const { containerId, projectId, userId, generationId, previewPort, single, ok } = spec;
-    const webDir = spec.webDir ?? '/app';
-    const hasWeb = spec.hasWeb ?? true;
-    const hasMobile = spec.hasMobile ?? false;
-    const logPrefix = { projectId, generationId, userId };
-
-    // Figma faithful-home path (OPT-IN, default OFF via FIGMA_FAITHFUL_HOME=1):
-    // overwrite the generated home page with a position-faithful render of the
-    // exact frame geometry. This yields a pixel-accurate but ABSOLUTE-positioned,
-    // scale-to-fit STATIC page — no responsiveness, no working nav/forms — so it
-    // is NOT the default: we ship the engine's real, responsive, functional page
-    // (grounded by the inlined design brief + the staged /public assets) instead.
-    // Kept behind the flag as a high-fidelity fallback. No-op without cache.
-    if (
-      process.env.FIGMA_FAITHFUL_HOME === '1' &&
-      ok && hasWeb && spec.figmaFileKey && spec.figmaNodeId && this.figma
-    ) {
-      try {
-        await this.figma.injectFaithfulPage(containerId, spec.figmaFileKey, spec.figmaNodeId, webDir);
-      } catch (err) {
-        this.log.warn({ err, ...logPrefix }, 'figma_faithful_inject_threw');
-      }
-    }
-
-    // Extract /app → upload (best-effort; never fails the generation).
-    let zipKey: string | null = null;
-    try {
-      const buf = await this.container.extractWorkspace(containerId);
-      const ref = await this.storage.uploadZipBufferToSupabase(
-        projectId,
-        userId,
-        generationId,
-        buf,
-      );
-      zipKey = ref.zipKey;
-      await this.container.setState(projectId, { zipKey });
-    } catch (err) {
-      this.log.warn({ err, ...logPrefix }, 'extract_upload_failed');
-    }
-
-    // Best-effort live WEB preview. Boots from the web dir — /app for a
-    // single-engine web run, /app/website for a dual web+mobile run (the mobile
-    // app is extracted but its Expo/Metro preview is served separately). A
-    // Dax-only run (no web app) boots nothing here. `single` is preserved as a
-    // gate alongside hasWeb so an existing single-web run is unchanged.
-    let previewUrl: string | null = null;
-    // Boot the web preview even when the engine exited non-zero (ok===false).
-    // A non-fatal engine failure (e.g. a failed lint/type gate, exhausted
-    // repair) frequently still leaves a COMPILING app — the exact case that
-    // used to ship `not_registered` because registration was gated on `ok`
-    // while the Figma path (which ends ok===true via injectFaithfulPage) always
-    // registered. bootPreviewBestEffort is self-verifying: it only writes
-    // running+port once waitForDevServerReady confirms the dev server actually
-    // answers, and THROWS otherwise — so a genuinely-broken app stays
-    // unregistered, mirroring the mobile lane's "register only if it's live".
-    let webPreviewReady = false;
-    // Kept so the terminal check below can report WHY the website lane produced
-    // nothing (an unbootable workspace vs. a readiness-budget timeout).
-    let webBootError: unknown = null;
-    // Whether THIS run's database actually came up — null until the web lane's
-    // provisionAppDatabase step actually runs and reports back (via the
-    // bootPreviewBestEffort callback below). Surfaced so the post-generation
-    // summary can tell an admin-panel build that never got a real database apart
-    // from one that did, instead of congratulating both alike.
-    let adminDbProvisioned: boolean | null = null;
-    // THE POST-TERMINAL GUARD.
-    //
-    // `runGenerationInWarmContainer` now emits `generation_terminal` AFTER this
-    // method returns, so on the normal path this is always false and the check
-    // costs one Set lookup. It is here for the path that made the ordering worth
-    // fixing: if the terminal line has ALREADY been emitted for this generation,
-    // the only thing that can have emitted it is the route's
-    // `ensureGenerationTerminal` net — which fires in a `finally`, i.e. the run
-    // is being torn down around us. Booting a preview into that is how a
-    // multi-step `sh -c` chain gets cut between its `mv` and its verify, which is
-    // exactly the state project 6e418111's container was found in: a complete
-    // `.env.local.next` next to an untouched `.env.local`.
-    //
-    // A generation-scoped provisioning run must not START after the generation is
-    // terminal. `bootPreviewBestEffort` is the only thing here that provisions,
-    // so declining to call it is the whole guard.
-    const alreadyTerminal = this.terminalEmitted.has(spec.generationId);
-    if (alreadyTerminal) {
-      this.log.warn(
-        { ...logPrefix, webDir },
-        'finalize_preview_boot_skipped_generation_already_terminal',
-      );
-    }
-    const shouldBootWeb = hasWeb && (single || webDir !== '/app') && !alreadyTerminal;
-    if (shouldBootWeb) {
-      try {
-        // backendPort MUST be forwarded here too, not just on the mobile call site
-        // below: a pairing-A extend run (web repo + a generated `server/`) boots its
-        // web preview through THIS path, and without the port the companion backend
-        // is never provisioned, never booted, and never registered in the container
-        // state — so the `api-<projectId>` lane 503s for it.
-        previewUrl = await this.bootPreviewBestEffort(
-          containerId,
-          previewPort,
-          projectId,
-          webDir,
-          false,
-          spec.backendPort ?? undefined,
-          spec.liveBackendTier ?? false,
-          // lane, forceRestart: explicitly `undefined` (not `'web'`/`false`) so
-          // this stays the exact same call the default-parameter values already
-          // produced — only the trailing callback is new.
-          undefined,
-          undefined,
-          (outcome) => {
-            adminDbProvisioned = outcome.dbProvisioned;
-          },
-        );
-        webPreviewReady = previewUrl !== null;
-      } catch (err) {
-        webBootError = err;
-        this.log.warn({ err, ...logPrefix, webDir, ok }, 'preview_boot_failed');
-      }
-    }
-
-    // DAX/Expo MOBILE preview — register the proxy target HOST-SIDE.
-    //
-    // The DAX engine starts Metro (`expo start --web`) on a fixed in-container
-    // port itself, but NOTHING registers `preview:target:{id}` that the proxy
-    // reads: the in-container DAX→/internal/dax/preview callback is a no-op here
-    // (core_service_url defaults to '' in the warm-container model), so the proxy
-    // returned `not_registered` (the user-reported "Preview not available"). We
-    // know the container bridge IP and DAX's fixed Metro port, so core-services
-    // registers the target itself — exactly mirroring what the callback would
-    // have sent, but from the host where the bridge IP is reliably known.
-    //
-    // MOBILE-ONLY runs (`!hasWeb`) take this path and keep the bare `<projectId>`
-    // host. A DUAL run takes the second branch below: its mobile app gets its OWN
-    // host (`mobile-<projectId>`) and its OWN container port, so the two previews
-    // coexist instead of one hijacking the other's single subdomain.
-    let mobilePreviewReady = false;
-    let mobilePreviewUrl: string | null = null;
-    // Kept for the same reason as webBootError: the terminal check below must be
-    // able to tell an unbootable workspace (terminal by construction) from a
-    // readiness-budget timeout (which FIX-A3/A4 defers rather than latches).
-    let mobileBootError: unknown = null;
-    if (hasMobile && !hasWeb && !alreadyTerminal) {
-      // Astra world: there is no DAX engine to start Metro, so core-services boots
-      // the Expo WEB preview itself. bootPreviewBestEffort detects the Expo app
-      // (isExpoApp) and runs `expo start --web --port 3000` — the same INTERNAL_PORT
-      // the web lane binds, published as previewPort — then self-verifies GET / and
-      // registers it. So a mobile preview now reaches the user at the SAME
-      // localhost:<previewPort> URL a web run does. (Replaces the old host-side
-      // Dax-preview registration, which only PROBED port 19100 for a Metro server
-      // the vanished DAX engine used to start → always unreachable → previewUrl null.)
-      try {
-        const mobileUrl = await this.bootPreviewBestEffort(
-          containerId,
-          previewPort,
-          projectId,
-          '/app',
-          false,
-          spec.backendPort ?? undefined,
-          spec.liveBackendTier ?? false,
-        );
-        if (mobileUrl) {
-          mobilePreviewReady = true;
-          previewUrl = previewUrl ?? mobileUrl;
-        }
-      } catch (err) {
-        mobileBootError = err;
-        // Surface WHY expo web didn't come up (missing web deps, a bundle error,
-        // a port conflict, …) into the pm2 logs so it's diagnosable without
-        // docker-exec'ing into the container for /app/.expo-web.log.
-        const expoLog = await this.makeExec(containerId)(
-          'tail -30 /app/.expo-web.log 2>/dev/null || true',
-        ).catch(() => '');
-        this.log.warn(
-          { err, ...logPrefix, expoWebLog: expoLog.slice(-2000) },
-          'mobile_preview_boot_failed',
-        );
-      }
-    } else if (hasMobile && hasWeb && !alreadyTerminal) {
-      // DUAL (D-007) — TWO previews, one container. The website already booted on
-      // container :3000 above; now boot the Expo web build of /app/mobile-app on
-      // container :3001 and register it as a SECOND upstream at
-      // `mobile-<projectId>.<PREVIEW_HOST_SUFFIX>`, exactly mirroring the
-      // `api-<projectId>` companion-backend lane (same wildcard cert, same nginx
-      // server_name — `mobile-` + a UUID is still one dotless DNS label).
-      //
-      // SERIALIZED ON PURPOSE. This runs strictly AFTER the web boot has resolved,
-      // never concurrently: the two boots each do an npm/deps reconcile and a first
-      // bundle, and the sandbox is capped at DOCKER_MEMORY_LIMIT (4GiB) for BOTH
-      // dev servers plus the engine. Running them in parallel is the documented way
-      // to get the container OOM-killed and lose both previews; sequential costs
-      // wall-clock and keeps peak RSS to one bundler at a time. Do not "optimize"
-      // this into a Promise.all.
-      //
-      // The host port is Docker-assigned, so it is read back from inspect. A warm
-      // container created before the :3001 binding shipped returns null — the dual
-      // project then simply keeps its single web preview (no mobile tab), which is
-      // exactly today's behaviour. Recycle the warm pool to pick the lane up.
-      const mobilePort = await this.container.inspectMobileHostPort(containerId).catch(() => null);
-      if (!mobilePort) {
-        this.log.warn({ ...logPrefix, containerId }, 'dual_mobile_preview_no_published_port');
-      } else {
-        try {
-          mobilePreviewUrl = await this.bootPreviewBestEffort(
-            containerId,
-            mobilePort,
-            projectId,
-            '/app/mobile-app',
-            false,
-            // No companion backend on this lane — the container has one :5000 and
-            // the web lane above already owns it. See bootPreviewBestEffort.
-            undefined,
-            false,
-            'mobile',
-          );
-          this.log.info(
-            { ...logPrefix, mobilePort, mobilePreviewUrl },
-            'dual_mobile_preview_registered',
-          );
-        } catch (err) {
-          const expoLog = await this.makeExec(containerId)(
-            'tail -30 /app/mobile-app/.expo-web.log 2>/dev/null || true',
-          ).catch(() => '');
-          // Never fatal: the website preview is already live and is what the
-          // default tab shows. The user just doesn't get the Mobile tab.
-          this.log.warn(
-            { err, ...logPrefix, mobilePort, expoWebLog: expoLog.slice(-2000) },
-            'dual_mobile_preview_boot_failed',
-          );
-          // FIX-1c — a fresh generation's mobile lane gets ONE 180s attempt (no
-          // late watcher here; that's a resume-only concern — see
-          // armMobileLaneWatcher on hydrateAndBootPreview). Record the terminal
-          // state so the frontend's Phone tab can render "failed" instead of
-          // reading an eternal null the same way it would read "still starting".
-          await this.container
-            .setState(projectId, { mobileLane: 'failed' })
-            .catch((e: unknown) => this.log.warn({ err: e, ...logPrefix }, 'dual_mobile_lane_state_write_failed'));
-        }
-      }
-    }
-
-    // Flip BOTH stores to their final live state HERE — the instant the preview
-    // is confirmed — and BEFORE the (slow) figma-cleanup + dehydrate below.
-    // dehydrateWorkspace uploads the whole /app tree to the project volume and
-    // can take many seconds; the client has ALREADY seen "preview ready" (Redis
-    // running + the SSE event), so a page reload landing in that window used to
-    // read the project_containers row still at 'provisioning' (set in
-    // prepareGeneration) and flash "Provisioning" / "Starting…" until the 5s
-    // status poll caught up once finalize finally flipped the row. Writing the
-    // running state before dehydrate closes that window: a reload right after the
-    // preview appears now reads 'running' immediately. (dehydrate persists the
-    // filesystem, not the status — a later dehydrate hiccup doesn't invalidate a
-    // container that is genuinely up and serving.)
-    //
-    // The preview PROXY's web-lookup (preview-proxy.server.ts::resolveTarget)
-    // synthesizes its upstream target from this Redis state and REQUIRES `port`
-    // (the host-published dev-server port) — without it resolveTarget returns
-    // `not_registered` → 503 even while the container is live AND never fires the
-    // self-heal (which only triggers once a target resolves). The greenfield
-    // finalize writes it; the warm/partial-gen path must too. Write `port`
-    // whenever a WEB preview is confirmed LIVE (webPreviewReady) — not only when
-    // the engine exited clean (ok) — otherwise this setState would CLOBBER the
-    // running+port that bootPreviewBestEffort just registered for a
-    // compiling-but-non-zero-exit app, dropping it back to `not_registered`.
-    // A MOBILE run reaches the user through the registered expo target
-    // (preview:target), not this `port`, so a registered Metro preview also
-    // counts as live (status running + startedAt) even when the engine reported
-    // a non-fatal failure — otherwise the frontend showed "container failed"
-    // over a working app.
-    // `mobilePreviewUrl` is set ONLY by the dual lane (its own port + own host);
-    // `mobilePreviewReady` stays the mobile-ONLY signal, which means "a server is
-    // listening on previewPort". Keeping them separate matters below: the dual
-    // mobile lane must never make `hasLiveDevServer` true, because that would
-    // register `port: previewPort` for a website dev server that did not come up.
-    const dualMobileReady = mobilePreviewUrl !== null;
-    const liveForUser = ok || mobilePreviewReady || webPreviewReady || dualMobileReady;
-    // `port` is the upstream the preview proxy's web-lookup forwards to, so it
-    // must only be written when a dev server is ACTUALLY listening on
-    // previewPort. For a WEB run that's `webPreviewReady`, or `ok` (the engine's
-    // own dev server is up). For a MOBILE-only run the engine does NOT bind
-    // previewPort — the Expo web server does, via bootPreviewBestEffort — so `ok`
-    // alone must NOT register the port: a mobile app that generated fine (ok) but
-    // whose `expo start --web` failed would otherwise register a DEAD port and
-    // the proxy 503s forever against it. Gate mobile on mobilePreviewReady.
-    //
-    // `(ok && hasWeb)` used to be a third disjunct here and was strictly harmful.
-    // `shouldBootWeb` is `hasWeb && (single || webDir !== '/app')`, and every web
-    // run that reaches this line satisfies that — so whenever `hasWeb` held, the
-    // boot above had ALREADY run: either it succeeded (webPreviewReady, covered) or
-    // it failed. The disjunct could therefore ONLY ever fire in the failure case,
-    // registering `port: previewPort` for a dev server that is NOT listening. The
-    // preview proxy then resolved a target and forwarded to a dead upstream for as
-    // long as the container lived — the client's "Starting your preview…" forever.
-    const hasLiveDevServer = webPreviewReady || mobilePreviewReady;
-    await this.container.setState(projectId, {
-      status: liveForUser ? 'running' : 'failed',
-      containerId,
-      ...(hasLiveDevServer ? { port: previewPort } : {}),
-      ...(liveForUser ? { startedAt: Date.now() } : {}),
-      previewUrl: previewUrl ?? '',
-      // CLEAR a stale mobile lane whenever this run did not bring one up. Docker
-      // assigns :3001 a FRESH host port on every container create, so a
-      // `mobilePort` left over from a previous container would make the proxy
-      // forward `mobile-<id>` to a dead — or, worse, a recycled — port. 0 is
-      // falsy, so resolveTarget cleanly 503s instead. setState merges, so this is
-      // the only place that can undo it.
-      ...(dualMobileReady ? {} : { mobilePort: 0, mobilePreviewUrl: '' }),
-    });
-
-    // Nothing is serving on ANY lane, so no amount of polling will ever produce a
-    // preview. Mirror the resume path's terminal write on the project row.
-    //
-    // WHAT ACTUALLY STOPS THE SPINNER is the absent `port` above, not this write:
-    // with no upstream registered the proxy answers 503 `not_registered` instead of
-    // resolving a target and forwarding to a dead port, which is what served
-    // `previewInterstitialHtml` ("Starting your preview…", self-refreshing every 3s)
-    // for the life of the container. This row write is the SECOND signal, and on the
-    // warm generation path it is the weaker one: the route's own terminal write
-    // (generation.routes.ts — `status: result.ok ? 'ready' : 'failed'`) runs after
-    // finalize returns, so it only sticks when the engine ALSO failed. Kept for
-    // parity with the resume path (which has no follow-up write) and so the reason
-    // is recorded at the moment it is known.
-    //
-    // FIX-A3/A4 — but only once "nothing is serving" has actually been
-    // ESTABLISHED. `deferUnbootableLatch` re-probes the port and checks whether a
-    // dev server is still running; a lane that is merely past its readiness
-    // budget while still bundling is "preview pending", not a failed project, and
-    // is handed to a bounded watcher that registers it on arrival or writes this
-    // same terminal state later. Production run 2d464e3b failed a project whose
-    // Expo server answered 200 seconds after this line.
-    if ((shouldBootWeb || hasMobile) && !webPreviewReady && !mobilePreviewReady && !dualMobileReady) {
-      const deferred = await this.deferUnbootableLatch({
-        projectId,
-        containerId,
-        previewPort,
-        cause: webBootError ?? mobileBootError,
-      });
-      if (!deferred) {
-        await this.failUnbootableWorkspace(projectId, containerId, webDir, webBootError);
-      }
-    }
-
-    // Flip the project_containers row (created as 'provisioning' in
-    // prepareGeneration) to 'running'. Done unconditionally — NOT gated on a
-    // booted preview — for two reasons:
-    //   1. The in-app Code panel must keep resolving this live container so the
-    //      user can browse the generated code even when no live preview started
-    //      (the code is still in /app and persisted to the vsl-ws-<id> volume).
-    //   2. 'running' is the only status the inactivity reaper / state reconciler
-    //      act on; leaving the row at 'provisioning' would leak the container
-    //      forever. Flipping to 'running' (last_active_at=NOW()) starts the
-    //      15-min idle clock so it is reaped once the user stops looking.
-    // backend_port set in prepareGeneration is preserved (COALESCE) since this
-    // call passes only previewPort.
-    await this.container.recordRunningProjectContainer({
-      projectId,
-      containerId,
-      userId,
-      previewPort,
-    });
-
-    // Drop the staged .figma design context and the staged .source conversion
-    // data BEFORE dehydrating — both are generation-scoped reference material
-    // (re-staged fresh each run) and must not persist into the project volume or
-    // leak into future runs. .source is chmod a-w, so remove it as its OWNER.
-    await this.makeExec(containerId)('rm -rf /app/.figma').catch((err: unknown) => {
-      this.log.warn({ err, ...logPrefix }, 'figma_cleanup_before_dehydrate_failed');
-    });
-    await this.makeExec(containerId, WORKSPACE_USER)(`rm -rf /app/${SOURCE_DATA_STAGE_DIR}`).catch(
-      (err: unknown) => {
-        this.log.warn({ err, ...logPrefix }, 'source_data_cleanup_before_dehydrate_failed');
-      },
-    );
-
-    // NO DEHYDRATE (ADR-0002). `/app` IS the workspace volume — `vsl-ws-<id>`,
-    // bound at container creation — so the generated code reached durable storage
-    // as the model wrote it, continuously, rather than in one copy at the end.
-    // There is nothing to persist here, and nothing a failed run could clobber:
-    // the `ok` gate below is gone with the copy it guarded.
-    //
-    // T106b — WHAT THIS CALL WAS ACTUALLY DOING. It was the last generation-path
-    // caller left standing after T039 and T046 removed the other three, and on a
-    // volume-backed /app `dehydrateWorkspace` is a SELF-copy: its helper binds the
-    // same volume at /vol, stages a tree that deliberately EXCLUDES `.next`, then
-    // parks every top-level entry of /vol into /vol/.old and promotes the staged
-    // ones. So the last act of every successful generation was to delete
-    // `.next/static` out from under the `next dev` server whose preview had just
-    // been declared ready. Measured on the first real generation:
-    // `workspace_dehydrated` at 21:40:10, `/app/.next` re-created at 21:40:20, and
-    // `main-app.js`, `app-pages-internals.js` and `app/page.js` 404 for the rest of
-    // that dev server's life — `next dev` does not re-emit a chunk it believes is
-    // already on disk. `GET /` still answered 200 with the full HTML, so every
-    // host-side probe called the preview healthy while no client JavaScript ran and
-    // no 3D mounted. `dehydrateWorkspace` now REFUSES this shape outright, so a
-    // fifth missed call site throws where it is written instead of silently
-    // shipping a dead preview.
-    this.log.info({ ...logPrefix, ok }, 'generation_work_already_on_volume');
-
-    this.log.info(
-      { ...logPrefix, ok, zipKey, previewUrl, mobilePreviewUrl, adminDbProvisioned },
-      'warm_generation_complete',
-    );
-    return { ok, zipKey, previewUrl, mobilePreviewUrl, adminDbProvisioned };
+    return await finalizeGeneration(this, process.env.FIGMA_FAITHFUL_HOME === '1', spec);
   }
 
   /**
@@ -7360,7 +6915,7 @@ export class SandboxPipelineService {
   }
 
   /** True when the workspace is an Expo (React Native) project — package.json lists `expo`. */
-  private async isExpoApp(
+  async isExpoApp(
     exec: (cmd: string) => Promise<string>,
     workDir = '/app',
   ): Promise<boolean> {
@@ -7384,7 +6939,7 @@ export class SandboxPipelineService {
    * references so the same strategy boots from the named subfolder. A no-op when
    * workDir is `/app`.
    */
-  private retargetStrategyCwd(strategy: DevServerStrategy, workDir: string): DevServerStrategy {
+  retargetStrategyCwd(strategy: DevServerStrategy, workDir: string): DevServerStrategy {
     if (workDir === '/app' || !strategy.command) return strategy;
     return {
       ...strategy,
@@ -7413,7 +6968,7 @@ export class SandboxPipelineService {
    * VPS log a full breakdown. The timing wrapper never swallows: it re-throws
    * after logging, so a failing phase is still timed.
    */
-  private async timedStep<T>(
+  async timedStep<T>(
     projectId: string,
     step: string,
     resume: boolean,
@@ -7475,7 +7030,7 @@ export class SandboxPipelineService {
    * silently drop the collision — losing a paid call while looking like it
    * recorded one.
    */
-  private readonly pipelineSideCalls = new Map<string, SideCallRecorder>();
+  readonly pipelineSideCalls = new Map<string, SideCallRecorder>();
 
   /**
    * generationId → the refinement-ness of that whole generation, latched by its
@@ -7500,7 +7055,7 @@ export class SandboxPipelineService {
    * generation" contract (and the once-per-generation cost reconciliation the
    * same method kicks off) true when both fire.
    */
-  private readonly terminalEmitted = new Set<string>();
+  readonly terminalEmitted = new Set<string>();
 
   /**
    * The `is_refinement` value every ledger row of one generation must share.
@@ -7558,77 +7113,7 @@ export class SandboxPipelineService {
      */
     total?: { llmUsd: number; tokens: RunTokenTotals } | undefined;
   }): void {
-    // EXACTLY ONE terminal event per generation.
-    //
-    // Every emit site is a straight-line early return inside
-    // runGenerationInWarmContainer / runRefinementAstra, so a throw (or a
-    // client disconnect that surfaces as a rejection rather than as
-    // `killed: true`) unwound past ALL of them and the run ended with no
-    // terminal record at all — web run-4 (eee44259) ended that way while the
-    // engine kept billing for 14 more minutes. `ensureGenerationTerminal` is
-    // the route-level net that closes that hole, which means a normal run now
-    // reaches this method TWICE. The latch makes the first one win, so the
-    // greppable one-line-per-generation invariant survives the net.
-    if (this.terminalEmitted.has(input.generationId)) return;
-    this.terminalEmitted.add(input.generationId);
-    // Bounded: the latch only has to outlive the run that set it, and the
-    // route's `finally` fires seconds after the pipeline returns. Insertion
-    // order is Set iteration order, so this evicts oldest-first.
-    if (this.terminalEmitted.size > TERMINAL_LATCH_MAX) {
-      for (const oldest of this.terminalEmitted) {
-        this.terminalEmitted.delete(oldest);
-        if (this.terminalEmitted.size <= TERMINAL_LATCH_MAX) break;
-      }
-    }
-    try {
-      const tokens =
-        input.total?.tokens ?? sumTokens(input.perEngine.map((e) => ({ tokens: e.tokens })));
-      const llmUsd =
-        input.total?.llmUsd ?? input.perEngine.reduce((sum, e) => sum + (e.llmUsd ?? 0), 0);
-      const mediaUsd = input.mediaUsd ?? 0;
-      this.log.info(
-        {
-          projectId: input.projectId,
-          generationId: input.generationId,
-          userId: input.userId ?? null,
-          reason: input.reason,
-          duration_ms: Date.now() - input.startedAt,
-          llm_usd: Number(llmUsd.toFixed(6)),
-          media_usd: Number(mediaUsd.toFixed(6)),
-          total_usd: Number((llmUsd + mediaUsd).toFixed(6)),
-          billable_tokens: tokens.billable,
-          cache_read_tokens: tokens.cache.read,
-          engines: input.perEngine.length,
-        },
-        'generation_terminal',
-      );
-    } catch {
-      /* a terminal log line must never be the reason a generation fails */
-    }
-
-    // COST RECONCILIATION — once per generation, here.
-    //
-    // Every ledger row this generation wrote is now in place, and this is the
-    // one method every exit path passes through, so it is the only spot where
-    // "ask the provider what it actually charged" is both complete and fires
-    // exactly once. Deliberately NOT a cron: a timer sweep needs its own
-    // watermark, re-asks about rows nobody will look at, and fails somewhere
-    // with no generation to attribute the failure to.
-    //
-    // Fire-and-forget, bounded, fail-silent — see cost-reconciliation.ts. Only
-    // side-call rows are candidates; engine rows have no provider id to look up.
-    try {
-      if (this.llmUsage && this.config.openrouter.apiKey) {
-        reconcileProviderCostsInBackground({
-          generationId: input.generationId,
-          apiKey: this.config.openrouter.apiKey,
-          repo: this.llmUsage,
-          log: this.log,
-        });
-      }
-    } catch {
-      /* as above */
-    }
+    return logGenerationTerminal(this, input);
   }
 
   /**
@@ -7650,26 +7135,7 @@ export class SandboxPipelineService {
     generationId: string,
     userId?: string | null,
   ): Promise<{ llmUsd: number; tokens: RunTokenTotals } | undefined> {
-    if (!this.llmUsage) return undefined;
-    try {
-      const ledger = await this.llmUsage.getGenerationTotals(generationId, userId ?? undefined);
-      if (!ledger.hasData) return undefined;
-      return {
-        llmUsd: Number(ledger.costUsd ?? 0),
-        tokens: {
-          input: ledger.inputTokens,
-          // completion_tokens already carries output+reasoning.
-          output: ledger.completionTokens,
-          reasoning: 0,
-          cache: { read: ledger.cachedInputTokens, write: ledger.cacheCreationTokens },
-          billable: ledger.inputTokens + ledger.completionTokens,
-          total: ledger.totalTokens,
-        },
-      };
-    } catch (err) {
-      this.log.warn({ err, generationId }, 'terminal_ledger_totals_read_failed');
-      return undefined;
-    }
+    return await terminalTotals(this, generationId, userId);
   }
 
   /**
@@ -7700,25 +7166,7 @@ export class SandboxPipelineService {
     reason: 'completed' | 'failed' | 'cancelled' | 'timed_out' | 'container_lost';
     startedAt: number;
   }): Promise<void> {
-    if (this.terminalEmitted.has(input.generationId)) return;
-    try {
-      await this.flushPipelineSideCalls(input.generationId, input.projectId);
-      const total = await this.terminalTotals(input.generationId, input.userId);
-      this.logGenerationTerminal({
-        projectId: input.projectId,
-        generationId: input.generationId,
-        userId: input.userId ?? null,
-        reason: input.reason,
-        startedAt: input.startedAt,
-        perEngine: [],
-        ...(total ? { total } : {}),
-      });
-    } catch (err) {
-      this.log.warn(
-        { err, projectId: input.projectId, generationId: input.generationId },
-        'ensure_generation_terminal_failed',
-      );
-    }
+    return await ensureGenerationTerminal(this, input);
   }
 
   /**
@@ -7733,19 +7181,7 @@ export class SandboxPipelineService {
     ctx: { generationId: string; projectId: string; userId: string; isRefinement?: boolean },
     stage: SpendStage,
   ): ((u: RecordedUsage) => void) | undefined {
-    if (!this.llmUsage) return undefined;
-    let rec = this.pipelineSideCalls.get(ctx.generationId);
-    if (!rec) {
-      rec = new SideCallRecorder({
-        generationId: ctx.generationId,
-        projectId: ctx.projectId,
-        userId: ctx.userId,
-        isRefinement: ctx.isRefinement === true,
-      });
-      this.pipelineSideCalls.set(ctx.generationId, rec);
-    }
-    const target = rec;
-    return (u: RecordedUsage) => target.record(stage, u);
+    return sideCallSink(this, ctx, stage);
   }
 
   /**
@@ -7753,20 +7189,7 @@ export class SandboxPipelineService {
    * recorder. Best-effort and idempotent — a second call finds nothing to do.
    */
   private async flushPipelineSideCalls(generationId: string, projectId: string): Promise<void> {
-    // Dropped here rather than in a `finally` somewhere: this method already
-    // runs on every exit path (success, cancelled, timed out), which is exactly
-    // the lifetime the latch needs.
-    this.generationRefinementTag.delete(generationId);
-    const rec = this.pipelineSideCalls.get(generationId);
-    if (!rec) return;
-    this.pipelineSideCalls.delete(generationId);
-    const rows = rec.drain();
-    if (rows.length === 0 || !this.llmUsage) return;
-    await this.llmUsage
-      .insertCallEvents(rows)
-      .catch((err: unknown) =>
-        this.log.warn({ err, projectId, generationId }, 'pipeline_side_call_ledger_write_failed'),
-      );
+    return await flushPipelineSideCalls(this, generationId, projectId);
   }
 
   /**
@@ -8328,7 +7751,7 @@ export class SandboxPipelineService {
    * degraded-but-live run into a thrown one. The log line is the backstop when
    * the write itself is what failed.
    */
-  private async failUnbootableWorkspace(
+  async failUnbootableWorkspace(
     projectId: string,
     containerId: string,
     webDir: string,
@@ -8393,7 +7816,7 @@ export class SandboxPipelineService {
    *
    * @returns true when the caller must NOT fail the project row.
    */
-  private async deferUnbootableLatch(spec: {
+  async deferUnbootableLatch(spec: {
     projectId: string;
     containerId: string;
     previewPort: number;
@@ -8556,7 +7979,7 @@ export class SandboxPipelineService {
    * Returns whether the app is a candidate for the one-time auto-seed; the caller
    * runs that AFTER the dev server is ready (the seed route needs the app running).
    */
-  private async provisionAppDatabase(
+  async provisionAppDatabase(
     exec: (cmd: string) => Promise<string>,
     projectId: string,
     workDir: string,
@@ -8932,7 +8355,7 @@ export class SandboxPipelineService {
    * `workDir` is the app workspace to boot from: `/app` for a single-engine run,
    * `/app/website` for the web app of a dual web+mobile run. Defaults to `/app`.
    */
-  private async bootPreviewBestEffort(
+  async bootPreviewBestEffort(
     containerId: string,
     previewPort: number,
     projectId: string,
@@ -9005,783 +8428,7 @@ export class SandboxPipelineService {
      */
     awaitDevServer = true,
   ): Promise<string | null> {
-    const internalPort = lane === 'mobile' ? MOBILE_DEV_SERVER_PORT : 3000;
-    // Build the lane's public URL from its own host + host-published port.
-    const laneUrl = (port: number): string =>
-      (lane === 'mobile' ? buildMobilePreviewUrl : buildPreviewUrl)(projectId, port, {
-        hostSuffix: this.config.preview.hostSuffix,
-        publicScheme: this.config.preview.publicScheme,
-        previewBaseUrl: this.config.docker.previewBaseUrl,
-        previewHost: this.config.docker.previewHost,
-      });
-    // THE ADDRESS THE PROXY DIALS.
-    //
-    // When nothing has registered an explicit preview target, the proxy
-    // SYNTHESIZES one from this ContainerState — and the host it dials is
-    // `containerIp`, defaulting to `127.0.0.1` when the field is absent
-    // (preview-proxy.server.ts). Inside the API container 127.0.0.1:3000 is the
-    // API ITSELF, so an absent field does not fail loudly: the proxy dials
-    // core-services, core-services has no `GET /`, and the user is shown
-    // `{"message":"Route GET:/ not found"}` over a dev server that was healthy
-    // the whole time.
-    //
-    // `provisionDevWorkspace` has always written this field — T046 added it
-    // there and its own log entry says "the one thing it does that generation
-    // does not" — so the dev route's previews worked and NO generation's ever
-    // did. Every ContainerState write in this function goes through `laneState`,
-    // so resolving the host once here and merging it in fixes all three: the
-    // skip-reboot fast path, the launch-and-return wake, and the ready-blocking
-    // generation path.
-    //
-    // Resolved per boot rather than stored anywhere longer-lived, because a
-    // container's bridge IP is only true while that container is up — the same
-    // reason the proxy's own comment says the synthesized target must always
-    // describe the container that exists right now.
-    const containerIp = await this.reachableHost(containerId);
-    // The lane's slice of ContainerState. Written through setState, which MERGES —
-    // so registering the mobile lane never clobbers the web lane's `port`, and the
-    // proxy can resolve both hosts for the same project at the same time.
-    const laneState = (port: number): Partial<ContainerState> => ({
-      containerIp,
-      ...(lane === 'mobile'
-        ? { mobilePort: port, mobilePreviewUrl: laneUrl(port), mobileLane: 'ready' }
-        : { port }),
-    });
-    // P2 — DOUBLE-START GUARD. The engine boots its own dev server on the preview
-    // port during codegen self-verify, and the P1 probe may already have
-    // published it. If that server is ALREADY serving (<500), the whole kill +
-    // reinstall + heal + relaunch + 180s readiness cycle below would needlessly
-    // restart a healthy server (the user-observed "dev server started again") —
-    // and if GET / already answers <500 then the exact failures those heals
-    // target aren't present. So just (re)confirm the registration and return.
-    // Best-effort: any probe error falls through to the normal full boot. (On
-    // RESUME nothing is listening yet, so the probe fails fast and the full boot
-    // runs as before.)
-    if (!forceRestart && (await this.probePreviewPortHealthy(containerIp, previewPort))) {
-      // A DB-backed app must NOT take this fast skip-reboot path on first boot:
-      // the server answering may be the engine's own codegen self-verify dev
-      // server, which booted WITHOUT DATABASE_URL (a scrubbed platform secret)
-      // and BEFORE the schema was pushed to the Neon branch — so GET / is <500
-      // yet every DB route 500s. Fall through to provision the branch (+ write
-      // .env.local) and reboot cleanly so the server that ends up serving has the
-      // DSN and the tables exist. Static apps keep the cheap skip-reboot path.
-      // A web DB app keeps its schema at (lib|src)/db/schema.ts; a full-stack
-      // MOBILE app keeps the companion backend's schema at server/src/db/schema.ts.
-      // Detect ANY so a mobile+backend app (and a web-db app whose schema lives at
-      // lib/db/) also falls through to the full boot — otherwise a healthy Expo app
-      // (its own dev server already answering) skips bootMobileBackendBestEffort
-      // entirely: no EXPO_PUBLIC_API_URL, no DB push, no backend on :5000, so every
-      // data screen 500s ("backend will be up when the project is there").
-      //
-      // An EXPO app must not take it either, for a sharper reason: `GET / <500` is
-      // NOT evidence that an Expo web preview works. Expo server-renders the HTML,
-      // so the page answers 200 even when its JS bundle 404s — which is exactly what
-      // happens while `main` still points at `expo-router/entry` inside the
-      // symlinked template (see ensureExpoProjectLocalEntry). The app then LOOKS
-      // rendered but no JavaScript ever runs, so nothing in it can be clicked. Fall
-      // through to the full boot so the entry heal runs and Metro restarts on it.
-      const probe = await this.makeExec(containerId)(
-        `if grep -qs pgTable ${workDir}/lib/db/schema.ts ${workDir}/src/db/schema.ts ${workDir}/server/src/db/schema.ts; ` +
-          `then echo DB; fi; ` +
-          `if grep -qs '"expo"' ${workDir}/package.json; then echo EXPO; fi; echo PROBE_OK`,
-      );
-      const isDbApp = probe.includes('DB');
-      const isExpo = probe.includes('EXPO');
-      if (!isDbApp && !isExpo) {
-        this.log.info(
-          { projectId, containerId, previewPort, workDir, lane },
-          'preview_already_healthy_skip_reboot',
-        );
-        try {
-          await this.container.setState(projectId, {
-            status: 'running',
-            containerId,
-            ...laneState(previewPort),
-          });
-        } catch (err) {
-          this.log.warn({ err, projectId, containerId, previewPort, lane }, 'preview_port_register_failed');
-        }
-        return laneUrl(previewPort);
-      }
-      this.log.info(
-        { projectId, containerId, previewPort, workDir, isDbApp, isExpo, lane },
-        'preview_db_app_full_boot_despite_healthy',
-      );
-    }
-    // Run every preview-boot exec as the workspace owner — anton for an Anton
-    // (web) run, dax for a Dax (Expo/mobile) run — NOT root. The container drops
-    // CAP_KILL, so a root exec can neither signal the engine's leftover dev
-    // server nor `npm install` into the engine-owned /app. See makeExec.
-    const user = await this.detectWorkspaceUser(containerId);
-    const exec = this.makeExec(containerId, user);
-    // RESUME/REFINE PARITY: re-own the workspace to the dev-server user BEFORE any
-    // materialize / npm install / boot. On RESUME the volume is restored into /app
-    // by a ROOT helper container (volume.service.hydrateWorkspace), so /app — and
-    // any node_modules rebuilt under a root-owned tree — can land root-owned. The
-    // dev server then runs as `user` (anton/dax) and cannot even TRAVERSE into a
-    // root-owned node_modules to exec its binary → `sh: 1: next: Permission denied`
-    // (EACCES). The exec-bit chmod further down fixes FILE modes but not the
-    // directory OWNERSHIP/traversal, which is the actual gap a resumed preview hits
-    // while generation (engine already owns /app) does not. chown's default (-P)
-    // does NOT follow the baked-template node_modules symlink, so the read-only
-    // /opt/templates tree is never touched.
-    //
-    // This chown was a NO-OP until T042 (CapDrop:ALL meant uid 0 could not
-    // chown, and `2>/dev/null || true` swallowed the EPERM). The sandbox now
-    // holds CAP_CHOWN, so it works — but it should find nothing to do, because
-    // /app has a single owner and the agent creates its files as that user. Keep
-    // it as a cheap safety net for anything a template copy leaves root-owned;
-    // do NOT let it become the thing that establishes ownership. If a permission
-    // bug in here tempts you toward a broader root chown, the bug is upstream:
-    // something is running as the wrong user.
-    const rootExec = this.makeExec(containerId);
-    await rootExec(`chown -R ${user}:${user} ${workDir} 2>/dev/null || true`);
-    // RESUME FAST PATH: seed node_modules from the closest baked template when
-    // it's ABSENT — a resumed /app has none (node_modules is excluded from the
-    // project volume). stageStarterTemplate does this symlink at GENERATION but
-    // the resume path never runs it, so a resumed preview otherwise falls through
-    // to a FULL `npm install` (the multi-minute cost the user sees as "preview
-    // takes 4-5 min"). Symlinking to the matching template's baked node_modules
-    // turns the install below into a fast DELTA reconcile (materialize copies the
-    // symlink to a real dir first). Best-effort — a miss just leaves the
-    // full-install path intact.
-    await this.seedResumeNodeModulesFromTemplate(exec, workDir);
-    // TEMPLATE-BACKED FAST PATH (both generation AND resume). `node_modules` is a
-    // symlink to the read-only baked template — put there by stageStarterTemplate
-    // at generation, or by the seed above on resume. When every declared
-    // dependency already resolves against it, the dev server (next/vite/expo
-    // write only into /app: .next / .expo) needs no writable node_modules at all,
-    // so skip the materialize, the blanket reconcile install, and the recursive
-    // chmod and run straight off the symlink. When a few packages ARE missing they
-    // are installed into their own prefix and spliced into a per-package symlink
-    // farm over the template (resume-deps.ts + reconcileResumeNodeModules) — an
-    // ordinary complete node_modules that Next/webpack and Metro resolve with no
-    // config.
-    //
-    // This used to be gated on `resume`, which meant EVERY generation paid
-    // materializeNodeModulesIfSymlinked's `cp -a` of the whole baked tree —
-    // measured at 33 s on a standard template and 85 s on the 3D one, all of it
-    // gVisor-taxed syscalls, before the preview could even start compiling. The
-    // reconcile makes that copy the exception rather than the rule; the copy is
-    // still the fallback for anything we cannot reproduce faithfully (unparseable
-    // package.json, non-semver spec, SDK-pinned Expo web dep, absurd delta).
-    const depsReady = await this.timedStep(projectId, 'deps_reconcile', resume, () =>
-      this.reconcileResumeNodeModules(exec, projectId, workDir),
-    );
-    // Materialize a symlinked node_modules BEFORE any npm install. The seeded
-    // template symlinks /app/node_modules → the read-only baked
-    // /opt/templates/<id>/node_modules. A targeted `npm install` (ensureCompatible-
-    // Deps / the blanket reconcile) can't write through the symlink to the
-    // read-only target, so npm CLOBBERS the symlink with a partial real dir —
-    // losing next/react/all baked packages, so the dev server can't start
-    // (`next: Permission denied`/not found → preview_boot_failed). Replacing the
-    // symlink with a real copy first gives npm a real, complete node_modules to
-    // add to. No-op when it isn't a symlink.
-    //
-    // WHY THIS IS STILL `cp -a` AND NOT A SYMLINK FARM. This branch is reached
-    // only when the reconcile above DECLINED, i.e. precisely the case where a real
-    // blanket `npm install` has to run next. npm's reify replaces a top-level
-    // package that is a symlink with a registry install (a link and a registry
-    // node never compare equal in arborist's tree diff), so an install over a farm
-    // re-downloads the entire tree in a sandbox whose egress is allowlisted — the
-    // failure mode this repo already documents for the heal path further down. The
-    // farm is the right answer whenever no npm install follows, which is what the
-    // reconcile now delivers for the overwhelming majority of runs.
-    if (!depsReady) {
-      await this.materializeNodeModulesIfSymlinked(exec, workDir);
-    }
-    // Template-first: skip the blanket reconcile install when the workspace was
-    // seeded from the baked catalog template (node_modules already present from
-    // the image layer). The targeted missing-import install below still fetches
-    // any genuinely-absent package, so a rare new dep is covered without paying
-    // the full install. The marker is web-only, so mobile-lane runs are
-    // unaffected.
-    //
-    // CRITICAL: this must NOT fire when node_modules is actually MISSING. On
-    // RESUME the workspace is rehydrated from the project volume, which EXCLUDES
-    // node_modules (dehydrateWorkspace in volume.service), yet the root
-    // `.anton-template` marker DOES survive into the volume. Trusting the marker
-    // alone then skips the only step that rebuilds node_modules, leaving /app
-    // with no node_modules at all → the dev-server binary (`next`/`vite`/...) is
-    // unresolvable → `sh: next: Permission denied` (EACCES) and the preview
-    // never boots. So honour the marker only when the dev-server bins are
-    // genuinely present; otherwise fall through to the install, which recreates
-    // node_modules (with executable shims) — and the chmod below re-arms them.
-    if (!depsReady) {
-      const nodeModulesReady =
-        (
-          await exec(
-            `test -d ${workDir}/node_modules/.bin && ls -1 ${workDir}/node_modules/.bin 2>/dev/null | head -1 | grep -q . && echo y || echo n`,
-          )
-        ).trim() === 'y';
-      const templateFirst =
-        nodeModulesReady &&
-        (await exec(`test -f ${workDir}/.anton-template && echo y || echo n`)).trim() === 'y';
-      if (templateFirst) {
-        this.log.info({ projectId }, 'preview_template_first_skip_install');
-      } else {
-        this.log.info({ projectId, nodeModulesReady }, 'preview_install_deps');
-        await exec(`cd ${workDir} && npm install --prefer-offline 2>&1 | tail -10`);
-      }
-    }
-
-    // Restore exec bits on the dev-server binaries BEFORE we try to spawn one.
-    // A node_modules tree that was hydrated/copied through a path that dropped
-    // mode bits leaves node_modules/.bin/next non-executable, so `npm run dev`
-    // dies instantly with `sh: 1: next: Permission denied` (EACCES) and the
-    // preview boot then times out.
-    //
-    // Run this AS THE WORKSPACE USER, not root. It used to use `rootExec` on the
-    // reasoning that "a root exec can always set the bits". That is false in this
-    // container, so the block was a guaranteed no-op — it never restored a single
-    // mode bit, and its `2>/dev/null` hid that completely. Three separate reasons,
-    // any one of which is sufficient:
-    //
-    //   1. `chmod` requires you to OWN the file or hold CAP_FOWNER. The sandbox
-    //      runs CapDrop:ALL (container-launcher.ts / container.service.ts), so uid
-    //      0 here has no CAP_FOWNER and cannot chmod an astra-owned tree.
-    //   2. When node_modules is still the astra-owned SYMLINK into the baked
-    //      template, /app is mode 1777 (sticky, world-writable) and
-    //      fs.protected_symlinks refuses to let root follow a symlink it does not
-    //      own in a directory it does not own — the same EACCES documented in
-    //      clean-build-gate-exec-identity.test.ts.
-    //   3. Root holds no CAP_DAC_OVERRIDE either, so it cannot brute-force past
-    //      either of the above.
-    //
-    // The workspace user has none of these problems, because it OWNS the tree:
-    // everything that can produce node_modules on this path runs as that user —
-    // materializeNodeModulesIfSymlinked's `cp -a` (a non-root copy takes the
-    // copier's ownership) and the `npm install` above, both through `exec`. The
-    // original premise, that a resumed node_modules "can land root-owned" from the
-    // root hydrate helper, cannot happen: node_modules is EXCLUDED from the
-    // project volume (dehydrateWorkspace), so hydrate never creates one.
-    //
-    // Not deleted, even though `cp -a` preserves modes and npm sets its own: this
-    // is the backstop for a tree that came through some path that dropped the bits,
-    // and as the owner it is now a cheap, idempotent operation that actually works.
-    //
-    // `find -L` FOLLOWS the .bin symlinks to their real targets (a plain
-    // `chmod node_modules/.bin/*` misses anything the glob doesn't match), and
-    // `chmod -R a+rX` grants traversal (x on dirs) + read to every user so the
-    // runner can descend, with capital X adding x only to dirs and
-    // already-executable files rather than to data files.
-    //
-    // GUARDED ON `! -L`: materialize runs under this same `!depsReady` branch and
-    // normally leaves a real directory, but if it declined or failed, node_modules
-    // is still the symlink into the SHARED READ-ONLY baked template. As the owner
-    // of that link the workspace user CAN now follow it — so without this guard
-    // the recursive chmod would walk a 478 MB tree it must not modify, burning
-    // gVisor-taxed syscalls to collect EPERM on every file.
-    if (!depsReady) {
-      await exec(
-        `cd ${workDir} 2>/dev/null && ` +
-          // Both chmods inside the `if` — a `;` between them would leave the
-          // recursive one running unguarded, which is the expensive half.
-          `if [ ! -L node_modules ]; then ` +
-          `find -L node_modules/.bin -type f -exec chmod +x {} + 2>/dev/null; ` +
-          `chmod -R a+rX node_modules 2>/dev/null; ` +
-          `fi; true`,
-      );
-    }
-
-    // Kill any dev server the engine left running — Anton/Dax boot one during
-    // codegen to self-verify, and a leftover would squat the preview port so
-    // core-services' own server can't bind and we'd poll a stale, broken build.
-    // `pkill -9 node` (run as the engine user) covers next/vite AND expo/metro.
-    //
-    // MOBILE LANE: this blanket kill is FATAL here. The dual mobile boot runs
-    // AFTER the website's dev server is already live on :3000, and `pkill -9 node`
-    // would take it straight back down — trading one working preview for another
-    // instead of ending up with two. Narrow it to this lane's own leftovers,
-    // matched by the port that appears verbatim in the Expo argv
-    // (`expo start --web --port 3001`) and in the supervisor's workDir argument.
-    // Nothing else in the container matches either pattern.
-    //
-    // TERM BEFORE KILL on the supervisor. `pkill -9` on dev-server.sh cannot be
-    // trapped, so its cleanup never runs and the dev server it was supervising
-    // is ORPHANED — still holding the port, owned by nobody, which is what the
-    // next launch then EADDRINUSE-loops against. SIGTERM lets the supervisor
-    // take its child down with it and drop its lock; the -9 a second later is
-    // the backstop for a supervisor that ignored it. Killing the supervisor
-    // FIRST also closes the window where it notices its child died and helpfully
-    // restarts it after we just killed it.
-    await exec(
-      lane === 'mobile'
-        ? `pkill -TERM -f 'dev-server.sh ${workDir} ' 2>/dev/null; sleep 1; ` +
-            `pkill -9 -f 'dev-server.sh ${workDir} ' 2>/dev/null; ` +
-            `pkill -9 -f 'expo start --web --port ${internalPort}' 2>/dev/null; true`
-        : 'pkill -9 -f next 2>/dev/null; pkill -9 -f vite 2>/dev/null; pkill -9 -f expo 2>/dev/null; pkill -9 node 2>/dev/null; true',
-    );
-    // Deterministically install every bare import the app actually uses but that
-    // isn't in node_modules (e.g. a frontend run that imports `zustand` but never
-    // lists it in package.json), pinning known breaking-major packages to a
-    // compatible version. This fixes the dependency BEFORE the dev server starts,
-    // so it boots clean; the readiness-wait heal below stays as a backstop.
-    //
-    // GENERATION always runs this — undeclared bare imports are a generated-code
-    // problem, and it is the only pass that catches them before first compile.
-    // RESUME on the fast path skips it: that code already booted once, so there is
-    // nothing new to discover and the scan would be pure cost.
-    //
-    // `viaDelta` is the routing switch. When the tree is template-backed (the
-    // reconcile succeeded), node_modules is a symlink/farm over the READ-ONLY
-    // template and an `npm install` inside /app would reify over it — so the scan
-    // only REPORTS what is missing and the install goes through the delta prefix +
-    // farm re-splice instead. When the tree is a real materialized copy the
-    // in-container install is used exactly as before.
-    if (!depsReady || !resume) {
-      await this.ensureCompatibleDeps(exec, projectId, containerId, workDir, depsReady);
-    }
-    // Push the generated Drizzle schema to the app's own Neon branch and write
-    // the branch DSN into .env.local BEFORE the dev server starts, so DB tables
-    // exist and `next dev` connects to the app's own database. Without this the
-    // branch is an empty copy of its parent and every DB route 500s with
-    // `relation "<table>" does not exist`. No-op for a static (no-schema) app;
-    // best-effort (see provisionAppDatabase). Runs as the workspace user so
-    // .env.local lands owned by the dev-server user.
-    //
-    // SERIALIZED PER PROJECT. Two boots of the same project can overlap in the
-    // PM2 cluster (a resume landing on one worker while a generation's finalize
-    // boots on another), and they would both be rewriting the same `.env.local`
-    // and pushing the same schema. The advisory lock makes the loser a clean
-    // no-op — but it reports `dbProvisioned: null`, NOT false: "another worker is
-    // provisioning this right now" is not evidence that provisioning failed, and
-    // the post-generation summary reads this field.
-    const dbProvision = await this.timedStep(
-      projectId,
-      'provision_app_db',
-      resume,
-      async () => {
-        const outcome = await this.container.withProjectLock('app-db-provision', projectId, () =>
-          this.provisionAppDatabase(exec, projectId, workDir, resume),
-        );
-        if (outcome.ran) return outcome.value;
-        this.log.warn({ projectId, workDir }, 'db_provision_skipped_lock_contended');
-        return {
-          seedPending: false,
-          dbProvisioned: null as boolean | null,
-          envInjected: null as boolean | null,
-        };
-      },
-      // The step is a FAILURE when the DSN did not reach the app's environment,
-      // however well the Neon side went. `null` (nothing to write, or a resume
-      // that proved it was already there) is not a failure.
-      (r) => r.envInjected !== false,
-    );
-    onDbProvisionOutcome?.(dbProvision);
-    // Companion API backend (<workDir>/server): provision its DB, write the app's
-    // API base URL, and boot it on :5000. Platform-AGNOSTIC — it lives here rather
-    // than inside the Expo branch below because a pairing-A extend run stages the
-    // same `server/` workspace into a WEB repo, and the function already self-gates
-    // on `test -f <workDir>/server/package.json`, so a project without one is a
-    // no-op. Runs BEFORE the dev server launches: Expo inlines EXPO_PUBLIC_* and
-    // Next.js inlines NEXT_PUBLIC_* at bundle time, so the URL must exist first.
-    // Best-effort — a backend failure must not stop the app preview.
-    //
-    // MOBILE LANE EXCEPTION: a container has exactly ONE :5000, and the web lane of
-    // the same dual project already ran this for /app/website. Running it again for
-    // /app/mobile-app would `pkill` the website's backend and take the port — so the
-    // dual mobile app deliberately does NOT get its own companion backend here. That
-    // matches today's behaviour (dual mobile had no preview at all), and the app
-    // still reaches the project's ONE backend through the shared `api-<id>` lane.
-    if (lane !== 'mobile') {
-      await this.bootMobileBackendBestEffort(
-        exec,
-        containerId,
-        projectId,
-        workDir,
-        backendPort,
-        resume,
-        liveBackendTier,
-      );
-    } else {
-      // …but it STILL NEEDS THE URL. Skipping the boot skipped step 1 with it, so
-      // the dual mobile app was bundled with no EXPO_PUBLIC_API_URL at all: every
-      // `apiFetch` in it resolved against nothing while the shared backend sat
-      // healthy on its own lane. Metro inlines EXPO_PUBLIC_* at bundle time, so
-      // this must land before the dev server starts — same ordering constraint,
-      // just without the pkill/relaunch that the exception exists to avoid.
-      // Self-gating on the WEB lane's `server/`: no shared backend, no URL.
-      await this.writeCompanionApiEnv(exec, projectId, workDir, backendPort, DUAL_WEB_DIR);
-    }
-    // Heal broken @/ imports (wrong casing / missing modules) BEFORE boot — the
-    // #1 cause of a dev-server 500 / blank preview on the case-sensitive Linux
-    // container (the generator's imports compile on case-insensitive macOS).
-    // On resume the code was already healed at generation time, so these idempotent
-    // passes are pure no-op cost — skip them.
-    if (!resume) {
-      await this.healGeneratedImports(exec, projectId, containerId, workDir);
-      // Heal a Tailwind v4 globals.css that @apply-s colour utilities (border-border,
-      // bg-background, ...) without an @theme block — the other common preview 500.
-      await this.healTailwindV4Theme(exec, projectId, containerId, workDir);
-    }
-
-    // An Expo (React Native) app has no `dev` script — chooseDevServer would
-    // pick `npm start` (= `expo start`, which binds Metro on 8081 with NO
-    // browsable page on 3000). Serve the web build on :3000 via `expo start
-    // --web` instead. The web deps (react-dom, react-native-web,
-    // @expo/metro-runtime) ship in the Expo scaffold. CI=1 → non-interactive.
-    let strategy: DevServerStrategy;
-    let framework: FrameworkHint = 'react';
-    // Hoisted out of the `if` so the readiness budget below can be chosen per
-    // lane: Metro's cold-bundle distribution is nothing like Next/Vite's.
-    const isExpo = await this.isExpoApp(exec, workDir);
-    if (isExpo) {
-      // (The companion backend was already booted above — it is not Expo-specific.)
-      // Resume only: drop any stale `.expo` restored from the volume. Historically
-      // the dehydrate zip excluded `.next` but NOT `.expo`, so a mobile project's
-      // Metro cache + `packager-info.json` (which pins the PREVIOUS container's
-      // dev-server host/port) rode the volume across a stop→resume. `expo start
-      // --web` then read that stale state in the fresh container and served a
-      // blank bundle. Nuke it so Metro rebuilds clean; the dehydrate now also
-      // excludes `.expo`, so new volumes never carry it. Cheap (Metro rebuilds).
-      // Point `main` at a project-local entry file BEFORE Metro starts. The
-      // templates ship `"main": "expo-router/entry"`, which resolves through the
-      // node_modules symlink into the baked template — OUTSIDE the project root — so
-      // Metro emits a bundle URL that escapes the root and 404s. The page still
-      // server-renders, so the app looks fine while no JS ever runs and nothing can
-      // be clicked. Runs on BOTH generation and resume: the broken `main` is baked
-      // into the template, so it is present on first boot and persists in the volume.
-      const entryHealed = await this.ensureExpoProjectLocalEntry(exec, projectId, containerId, workDir);
-      if (resume || entryHealed) {
-        // Resume: drop any stale `.expo` restored from the volume. Historically the
-        // dehydrate zip excluded `.next` but NOT `.expo`, so a mobile project's Metro
-        // cache + `packager-info.json` (which pins the PREVIOUS container's
-        // dev-server host/port) rode the volume across a stop→resume. `expo start
-        // --web` then read that stale state in the fresh container and served a blank
-        // bundle. Nuke it so Metro rebuilds clean; the dehydrate now also excludes
-        // `.expo`, so new volumes never carry it. Cheap (Metro rebuilds).
-        //
-        // entryHealed: the cache also holds the entry resolved on the PREVIOUS boot,
-        // which is the escaping path we just fixed — serving it would re-emit the
-        // 404ing bundle URL, so the heal only takes effect once the cache is dropped.
-        await exec(`rm -rf ${workDir}/.expo`).catch(() => undefined);
-      }
-      if (!resume) {
-        // Ensure "/" opens the tab navigator, not a leftover starter index that
-        // shadows the real `app/(tabs)/index.tsx` home.
-        await this.healExpoEntryRoute(exec, projectId, containerId, workDir);
-      }
-      // EXPO_OFFLINE=1 is REQUIRED here. On every `expo start`, the Expo CLI
-      // fetches its native-module version map from api.expo.dev to run a
-      // dependency-version doctor check (validateDependenciesVersionsAsync →
-      // getNativeModuleVersionsAsync → fetch). The sandbox's Squid egress
-      // allowlist blocks that host, so the fetch throws `TypeError: fetch failed`
-      // and `expo start` exits rc=1 in a crash-restart loop — nothing ever binds
-      // :3000 and the preview proxy 503s forever (ECONNREFUSED). Offline mode
-      // makes the CLI use the version data bundled in the installed `expo`
-      // package instead of the network, so the doctor check no longer needs
-      // api.expo.dev. Metro bundles from local node_modules (no network), so the
-      // web preview serves fully offline. CI=1 keeps it non-interactive.
-      //
-      // Ensure the web deps too (react-native-web + react-dom +
-      // @expo/metro-runtime) — `expo start --web` needs them and a native-first
-      // generated app can omit them. In offline mode `expo install` resolves the
-      // SDK-compatible versions from bundled data, then installs from the npm
-      // registry (which IS allowed). Best-effort: a no-op when already present.
-      // On the resume fast path the deps reconcile already verified the web-preview
-      // trio resolves (a missing one forces the full path precisely because only
-      // `expo install` knows the SDK-correct version), so skip this install — it
-      // would clobber the read-only template symlink.
-      if (!depsReady) {
-        this.log.info({ projectId, containerId, workDir }, 'preview_expo_web_ensure_deps');
-        await exec(
-          `cd ${workDir} && CI=1 EXPO_NO_TELEMETRY=1 EXPO_OFFLINE=1 npx expo install react-native-web react-dom @expo/metro-runtime 2>&1 | tail -8`,
-        ).catch((err: unknown) => {
-          this.log.warn({ err, projectId, containerId }, 'preview_expo_web_ensure_deps_failed');
-          return '';
-        });
-      }
-      // FIX-1b — redirect Metro's transform cache OFF the container's ephemeral
-      // /tmp and INTO the project tree. Metro's default `FileStore` roots at
-      // `os.tmpdir()/metro-cache` (the mobile-expo template's metro.config.js
-      // never overrides `cacheStores`), and Node's `os.tmpdir()` resolves
-      // `TMPDIR` when set — so pointing it at `<workDir>/.metro-cache` makes
-      // Metro cache THERE instead, with no metro.config.js / new dependency
-      // required. `<workDir>/.metro-cache` is what volume.service.ts's
-      // buildMetroCachePreserveScript now persists across dehydrate/hydrate
-      // (capped, mirroring `.next/cache` — see FIX-R), so a resumed container
-      // gets a WARM Metro cache instead of re-transforming every module from
-      // scratch on every resume. `mkdir -p` first: TMPDIR must exist for
-      // downstream writers, and re-running it on a supervised restart is a
-      // no-op. Scoped to this one `env`-prefixed launch — never exported to the
-      // rest of the container's execs.
-      strategy = {
-        command:
-          `mkdir -p ${workDir}/.metro-cache && ` +
-          `CI=1 EXPO_NO_TELEMETRY=1 EXPO_OFFLINE=1 TMPDIR=${workDir}/.metro-cache ` +
-          `nohup npx expo start --web --port ${internalPort} > ${workDir}/.expo-web.log 2>&1 &`,
-        cwd: workDir,
-        expectedPort: internalPort,
-        label: 'npm-dev',
-      };
-      // Expo web build (react-native-web) has no Next/Vite health path — the
-      // GET / gate is authoritative.
-      framework = 'react';
-      this.log.info({ projectId, containerId, user, workDir, lane, internalPort }, 'preview_expo_web');
-    } else if (lane === 'mobile') {
-      // The mobile lane exists to run a SECOND server beside the website's, and the
-      // only strategy that can be retargeted off :3000 is the Expo one above. Every
-      // other strategy chooseDevServer picks hard-binds :3000, so booting it here
-      // would fight the website for the port and take BOTH previews down. A
-      // /app/mobile-app that isn't an Expo app is a broken dual layout — skip the
-      // lane, leave the web preview alone, and let the caller log the miss.
-      this.log.warn({ projectId, containerId, workDir }, 'preview_mobile_lane_not_expo_skipped');
-      return null;
-    } else {
-      const appInspect = await this.inspectAppDir(exec, workDir);
-      // pinDevServerToInternalPort BEFORE retargeting the cwd: chooseDevServer emits
-      // a bare `npm run dev` that merely ASSUMES the app binds :3000 — true for our
-      // own Next templates, false for a user's imported Vite/CRA app, whose server
-      // then listens on 5173 / on localhost only and is unreachable through the
-      // host:previewPort → container:3000 publish. See the RC-A note on
-      // pinDevServerToInternalPort.
-      // ONE DETECTOR for the boot path and for the gates (T101). `detectStack`
-      // produces its `devServer` by calling `chooseDevServer` itself, so this is
-      // the same command for every workspace that booted before it existed —
-      // including the fall-through to the inert `none` strategy for a workspace
-      // nothing matches, which still throws WorkspaceNotBootableError below.
-      // What it adds is a NAME for what this workspace is, in the same log line
-      // as the strategy: `preview_no_strategy` used to say only that nothing
-      // matched, which is the least useful moment to have no idea what you are
-      // looking at.
-      const detected = detectStack(appInspect);
-      this.log.info(
-        {
-          projectId,
-          containerId,
-          workDir,
-          lane,
-          stack: detected.stack,
-          why: detected.reason,
-          recipe: describeRecipe(detected.verification),
-        },
-        'stack_detected',
-      );
-      strategy = this.retargetStrategyCwd(
-        pinDevServerToInternalPort(detected.devServer, appInspect.packageJson),
-        workDir,
-      );
-      framework = deriveFrameworkHint(strategy.label, appInspect.packageJson);
-      // T12-B: an imported Vite app's own config can't know the proxied preview
-      // hostname, so Vite's Host-header allowlist (>=5.4.12/6.0.9) blocks every
-      // proxied request with its "Blocked request" page even though RC-A above
-      // got the server listening on the right port. Patch the launch to accept
-      // it — see applyDevServerAllowedHosts for the mechanism and why it's safe
-      // for CRA / Next / static-html / no-vite repos too.
-      const hostsPatch = applyDevServerAllowedHosts(strategy, appInspect.packageJson, appInspect.files, workDir);
-      if (hostsPatch.configFile) {
-        const { path, contents } = hostsPatch.configFile;
-        const write =
-          `cat > '${path.replace(/'/g, "'\\''")}' <<'__MD_VITE_ALLOWED_HOSTS_EOF__'\n` +
-          `${contents}\n__MD_VITE_ALLOWED_HOSTS_EOF__\n`;
-        try {
-          await exec(write);
-          // Only switch to the --config-pointing command once the file it points
-          // at actually landed — launching with a dangling --config would fail
-          // Vite outright, which is worse than leaving the host block in place.
-          strategy = hostsPatch.strategy;
-        } catch (err) {
-          this.log.warn({ err, projectId, containerId, workDir, path }, 'preview_vite_allowed_hosts_write_failed');
-        }
-      } else {
-        strategy = hostsPatch.strategy;
-      }
-    }
-    if (!strategy.command || strategy.label === 'none') {
-      this.log.warn({ projectId, containerId, workDir, lane }, 'preview_no_strategy');
-      // A workspace with no bootable root is TERMINAL on both paths — nothing about
-      // retrying or waiting changes it — and the swallowed `null` is exactly what
-      // left the client refreshing "Starting your preview…" forever. Throw the
-      // tagged signal for GENERATION too, not only resume: every generation caller
-      // already wraps this in a try/catch, so a typed throw carries strictly more
-      // information than a silent `null` (which is indistinguishable from "this
-      // lane simply has no preview") and lets finalizeGeneration make the project
-      // row terminal.
-      throw new WorkspaceNotBootableError(projectId, workDir);
-    }
-    if (strategy.label === 'static-html') {
-      const probe = (await exec('command -v python3 || echo missing')).trim();
-      if (probe.endsWith('missing') || !probe) return null;
-    }
-    // Launch under the in-container supervisor (restart-on-crash) when the image
-    // ships it; otherwise fall back to the legacy fire-and-forget launch so an
-    // un-rebuilt warm image still previews.
-    const launch = await this.launchSupervisedDevServer(exec, strategy);
-
-    // Readiness wait WITH undeclared-dependency self-heal. AI codegen sometimes
-    // imports a package it forgot to add to package.json (e.g. a frontend run
-    // that imports `zustand` but never lists it — common when the agent exhausts
-    // its budget before reconciling). `next dev` then boots fine but 500s every
-    // request with "Module not found: Can't resolve 'X'". Whenever a 5xx names
-    // such modules, `npm install` them and restart the dev server so the bundler
-    // re-resolves, then keep polling; a healthy (<500) response wins. This MUST
-    // span the WHOLE readiness window rather than run as a pre-step: on a cold,
-    // heavy container the dev server can take well over a minute (npm install +
-    // first compile) to first-respond with the error, so a short pre-poll misses
-    // it. Package names are sanitised to a strict npm-name allowlist before they
-    // reach the shell.
-    const canHeal = strategy.label !== 'static-html';
-    const readyOpts: {
-      maxWaitMs: number;
-      checkProcess: () => Promise<string>;
-      healMissing?: (modules: string[]) => Promise<void>;
-      healthPath?: string | null;
-      progressProbe?: () => Promise<string>;
-    } = {
-      // FIX-A1 — the Expo lane gets its own (much larger) budget. See the
-      // EXPO_READY_TIMEOUT_MS note: Metro cold-bundles through a symlinked
-      // node_modules that sits outside its watched root, so 180s cut a WORKING
-      // app off at 37.3% bundled in production run 2d464e3b.
-      maxWaitMs: isExpo ? EXPO_READY_TIMEOUT_MS : DEV_SERVER_READY_TIMEOUT_MS,
-      checkProcess: async () =>
-        exec(
-          "ps aux | grep -E '[n]ode|vite|next dev|npm run dev|expo|metro|python3 -m http.server' | head -20 || true",
-        ),
-      // FIX-A2 — the bundler's own log is the progress signal. Metro writes its
-      // "Web Bundling … NN%" line into `.expo-web.log`; every other strategy
-      // writes to `.dev.log`. A tail that keeps changing means the lane is slow,
-      // not dead, and earns a bounded grace extension instead of a terminal throw.
-      progressProbe: async () =>
-        exec(
-          `tail -c 600 ${workDir}/${isExpo ? '.expo-web.log' : '.dev.log'} 2>/dev/null || true`,
-        ),
-      // Framework-aware second gate (TASK 1.2): for Next/Vite, GET / <500 alone
-      // can pass on a still-compiling shell — also require the framework health
-      // path before declaring the preview ready.
-      //
-      // On RESUME the code is known-good (it already served at generation time), so
-      // drop the strict second gate and publish the preview the instant GET / answers
-      // <500 — the proxy tolerates a brief compiling-state 503 and the user sees the
-      // preview far sooner instead of waiting out the full first compile.
-      healthPath: resume ? null : appHealthPath(framework),
-    };
-    if (canHeal) {
-      readyOpts.healMissing = async (mods: string[]) => {
-        // Install each missing package at its pinned-compatible version when
-        // we know one (e.g. zustand@4.5.5), else `latest`. A bare install of
-        // `latest` can pull a new major that breaks the generated API.
-        const specs = mods.map((m) =>
-          PINNED_HEAL_DEP_VERSIONS[m] ? `${m}@${PINNED_HEAL_DEP_VERSIONS[m]}` : m,
-        );
-        this.log.warn({ projectId, containerId, missing: mods, specs }, 'preview_healing_missing_modules');
-        // On the template-backed fast path node_modules is a symlink farm over the
-        // READ-ONLY baked template, so an `npm install` here would reify over it —
-        // npm replaces what it can't write through with a partial real directory,
-        // losing next/react and killing the very dev server we are healing. Route
-        // the heal through the delta prefix + re-splice the farm instead. Falls
-        // through to the plain install only when the farm isn't in play (the full
-        // materialized path). This now covers generation as well as resume.
-        if (depsReady && (await this.installResumeDeltaPackages(exec, projectId, workDir, specs))) {
-          this.log.info({ projectId, specs }, 'preview_heal_via_resume_delta');
-        } else {
-          await exec(`cd ${strategy.cwd} && npm install ${specs.join(' ')} 2>&1 | tail -5`);
-        }
-        // Restart ONLY this lane's dev server. The unqualified `pkill -f expo`
-        // here used to be harmless because a container ran exactly one dev
-        // server; in a DUAL project it would reach across and kill the OTHER
-        // lane's Expo/Metro while healing the website. Both patterns below are
-        // port-qualified or dir-qualified, so each lane only signals its own.
-        await exec(
-          lane === 'mobile'
-            ? `pkill -f 'expo start --web --port ${internalPort}' 2>/dev/null; true`
-            : "pkill -f 'next dev' 2>/dev/null; pkill -f 'next-server' 2>/dev/null; " +
-                "pkill -f 'npm run dev' 2>/dev/null; pkill -f vite 2>/dev/null; " +
-                "pkill -f 'expo start --web --port 3000' 2>/dev/null; true",
-        );
-        await new Promise((r) => setTimeout(r, 2000));
-        // Under supervision the pkill above already triggers an automatic restart
-        // (the supervisor re-reads the cmd file and relaunches), so a manual
-        // re-exec would spawn a duplicate that races to bind :3000. Only re-launch
-        // ourselves on the legacy fire-and-forget path.
-        if (!launch.supervised) {
-          await exec(`cd ${strategy.cwd} && ${strategy.command}`);
-        }
-      };
-    }
-    const devServerHost = await this.reachableHost(containerId);
-    const waitReady = (): Promise<unknown> =>
-      this.timedStep(projectId, 'devserver_ready', resume, () =>
-        this.waitForDevServerReady(devServerHost, previewPort, readyOpts),
-      );
-
-    /**
-     * Everything that can only happen once the dev server actually answers.
-     * Extracted so the wake path can run it LATER, in the background, rather
-     * than not at all.
-     */
-    const afterReady = async (): Promise<void> => {
-      // AUTO-SEED (FIX-G part c). A verified-empty database and a verified-applied
-      // schema look identical from the outside: the generated loaders all
-      // `catch { return [] }`, so an app whose tables exist but hold no rows renders
-      // as a polished, completely empty product. The scaffold documents an
-      // `app/seed/route.ts` convention (see the web-crud-db AGENTS.md) whose whole
-      // job is to insert the app's initial dataset idempotently; hit it exactly ONCE,
-      // here, because it can only run through the app's OWN data layer — which needs
-      // the dev server up and is the only thing wired to reach Neon over the 443
-      // proxy shim. Gated on a verified schema apply and a once-only marker in the
-      // project volume, and best-effort: an unseeded app is far better than a
-      // preview that fails to boot.
-      if (dbProvision.seedPending) {
-        await this.timedStep(projectId, 'app_seed', resume, () =>
-          seedAppOnce(
-            { projectId, workDir, host: devServerHost, previewPort },
-            {
-              exec,
-              fetchSeed: async (url) => {
-                const res = await fetch(url, { signal: AbortSignal.timeout(SEED_TIMEOUT_MS) });
-                return { status: res.status, body: await res.text().catch(() => '') };
-              },
-              log: this.log,
-            },
-          ),
-        ).catch((err: unknown) => this.log.warn({ err, projectId }, 'app_seed_step_failed'));
-      }
-      // Register the live preview port in the Redis ContainerState the instant the
-      // dev server is confirmed healthy — INDEPENDENT of whether the terminal
-      // pipeline status (finalizeGeneration) ever runs. The preview proxy gates the
-      // web lane on (status==='running' && port); the warm-gen path otherwise never
-      // wrote `port`, so a reaped/aborted-but-serving preview 503'd 'not_registered'
-      // even though Postgres + the dev server were both correct. Best-effort: a
-      // Redis hiccup must not fail an otherwise-healthy preview.
-      try {
-        await this.container.setState(projectId, {
-          status: 'running',
-          containerId,
-          ...laneState(previewPort),
-        });
-      } catch (err) {
-        this.log.warn({ err, projectId, containerId, previewPort, lane }, 'preview_port_register_failed');
-      }
-    };
-
-    if (!awaitDevServer) {
-      // LAUNCH-AND-RETURN (the wake path). Register the port NOW: the proxy needs
-      // a target before it can serve anything, the interstitial included. Without
-      // this the lane answers 503 `not_registered`, which reads as broken rather
-      // than busy.
-      try {
-        await this.container.setState(projectId, {
-          status: 'running',
-          containerId,
-          ...laneState(previewPort),
-        });
-      } catch (err) {
-        this.log.warn({ err, projectId, containerId, previewPort, lane }, 'preview_port_register_failed');
-      }
-      // Watched but not waited on: the readiness timing still reaches the log, and
-      // the seed still runs once the server is genuinely up.
-      void waitReady()
-        .then(afterReady)
-        .catch((err: unknown) =>
-          this.log.warn({ err, projectId, previewPort, lane }, 'devserver_never_became_ready_after_wake'),
-        );
-      return laneUrl(previewPort);
-    }
-
-    await waitReady();
-    await afterReady();
-    return laneUrl(previewPort);
+    return await bootPreviewBestEffort(this, containerId, previewPort, projectId, workDir, resume, backendPort, liveBackendTier, lane, forceRestart, onDbProvisionOutcome, awaitDevServer);
   }
 
   /**
@@ -9812,7 +8459,7 @@ export class SandboxPipelineService {
    * at the WEBSITE workspace, so an app in a project with no shared backend is
    * never handed a URL to a server that does not exist.
    */
-  private async writeCompanionApiEnv(
+  async writeCompanionApiEnv(
     exec: (cmd: string) => Promise<string>,
     projectId: string,
     workDir: string,
@@ -9842,7 +8489,7 @@ export class SandboxPipelineService {
     this.log.info({ projectId, apiUrl, workDir }, 'mobile_backend_api_url_set');
   }
 
-  private async bootMobileBackendBestEffort(
+  async bootMobileBackendBestEffort(
     exec: (cmd: string) => Promise<string>,
     containerId: string,
     projectId: string,
@@ -10075,7 +8722,7 @@ export class SandboxPipelineService {
    * responds <500. Throws on timeout, or if no dev-server process is ever
    * observed (crashed before binding).
    */
-  private async waitForDevServerReady(
+  async waitForDevServerReady(
     host: string,
     port: number,
     options: {
@@ -10242,7 +8889,7 @@ export class SandboxPipelineService {
    * Best-effort: any failure leaves node_modules absent and the full-install
    * fallback runs exactly as before.
    */
-  private async seedResumeNodeModulesFromTemplate(
+  async seedResumeNodeModulesFromTemplate(
     exec: (cmd: string) => Promise<string>,
     workDir: string,
   ): Promise<void> {
@@ -10338,7 +8985,7 @@ export class SandboxPipelineService {
    *
    * See resume-deps.ts for the (unit-tested) script builders and the dedupe rule.
    */
-  private async reconcileResumeNodeModules(
+  async reconcileResumeNodeModules(
     exec: (cmd: string) => Promise<string>,
     projectId: string,
     workDir: string,
@@ -10392,7 +9039,7 @@ export class SandboxPipelineService {
    * this (materialize + install), so a delta that can't be built never leaves the
    * workspace un-bootable.
    */
-  private async installResumeDeltaPackages(
+  async installResumeDeltaPackages(
     exec: (cmd: string) => Promise<string>,
     projectId: string,
     workDir: string,
@@ -10421,7 +9068,7 @@ export class SandboxPipelineService {
     return true;
   }
 
-  private async materializeNodeModulesIfSymlinked(
+  async materializeNodeModulesIfSymlinked(
     exec: (cmd: string) => Promise<string>,
     workDir: string,
   ): Promise<void> {
@@ -10469,7 +9116,7 @@ export class SandboxPipelineService {
    * serves a preview. Returns whether supervision is active (the heal path must
    * NOT re-exec under supervision — the supervisor handles the restart).
    */
-  private async launchSupervisedDevServer(
+  async launchSupervisedDevServer(
     exec: (cmd: string) => Promise<string>,
     strategy: DevServerStrategy,
   ): Promise<{ supervised: boolean }> {
@@ -10633,7 +9280,7 @@ export class SandboxPipelineService {
    * finalize double-start guard so their "is the preview already serving?" test
    * can't drift.
    */
-  private async probePreviewPortHealthy(
+  async probePreviewPortHealthy(
     host: string,
     port: number,
     healthPath?: string | null,
@@ -10830,7 +9477,7 @@ export class SandboxPipelineService {
    * farm — an in-app `npm install` there would reify the farm's per-package
    * symlinks into registry downloads of the entire tree.
    */
-  private async ensureCompatibleDeps(
+  async ensureCompatibleDeps(
     exec: (cmd: string) => Promise<string>,
     projectId: string,
     containerId: string,
@@ -10885,7 +9532,7 @@ export class SandboxPipelineService {
    * before the dev server boots — see IMPORT_HEAL_SCRIPT. Best-effort: never
    * throws, never touches an import that already resolves.
    */
-  private async healGeneratedImports(
+  async healGeneratedImports(
     exec: (cmd: string) => Promise<string>,
     projectId: string,
     containerId: string,
@@ -10921,7 +9568,7 @@ export class SandboxPipelineService {
    * @theme block — see TAILWIND_HEAL_SCRIPT. Best-effort; only touches v4 files
    * missing @theme, so a correctly-generated app is untouched.
    */
-  private async healTailwindV4Theme(
+  async healTailwindV4Theme(
     exec: (cmd: string) => Promise<string>,
     projectId: string,
     containerId: string,
@@ -10948,7 +9595,7 @@ export class SandboxPipelineService {
    * MOBILE_ENTRY_HEAL_SCRIPT). Best-effort; only deletes a non-Redirect index
    * when a `(tabs)` home exists, so a correctly-built app is untouched.
    */
-  private async healExpoEntryRoute(
+  async healExpoEntryRoute(
     exec: (cmd: string) => Promise<string>,
     projectId: string,
     containerId: string,
@@ -10983,7 +9630,7 @@ export class SandboxPipelineService {
    * and any failure leaves the app exactly as it was (the preview is then no worse
    * than before this heal existed).
    */
-  private async ensureExpoProjectLocalEntry(
+  async ensureExpoProjectLocalEntry(
     exec: (cmd: string) => Promise<string>,
     projectId: string,
     containerId: string,
@@ -11393,7 +10040,7 @@ export class SandboxPipelineService {
     }
   }
 
-  private async inspectAppDir(
+  async inspectAppDir(
     exec: (cmd: string) => Promise<string>,
     workDir = '/app',
   ): Promise<{ files: Set<string>; packageJson: { scripts?: Record<string, string> } | null }> {

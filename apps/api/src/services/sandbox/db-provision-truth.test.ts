@@ -151,7 +151,8 @@ describe('provisionAppDatabase — the env write runs as the workspace owner', (
       fileURLToPath(new URL('./pipeline.service.ts', import.meta.url)),
       'utf8',
     );
-    const at = src.indexOf('private async provisionAppDatabase(');
+    // Public since T100: the boot phase in run/ stands on it.
+    const at = src.indexOf('async provisionAppDatabase(');
     expect(at, 'provisionAppDatabase should still exist').toBeGreaterThan(-1);
     const sig = src.slice(at, src.indexOf('): Promise<{', at));
     expect(sig).not.toContain('rootExec');

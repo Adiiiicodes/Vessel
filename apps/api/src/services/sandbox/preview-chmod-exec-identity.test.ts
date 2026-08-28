@@ -27,8 +27,11 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
+// T100 moved the boot phase - and this block with it - into run/boot.ts. The
+// property pinned here is unchanged: the exec-bit repair is issued as the
+// workspace user, and both chmods stay inside the symlink guard.
 const SOURCE = readFileSync(
-  fileURLToPath(new URL('./pipeline.service.ts', import.meta.url)),
+  fileURLToPath(new URL('../run/boot.ts', import.meta.url)),
   'utf8',
 );
 
