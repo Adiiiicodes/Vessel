@@ -1051,6 +1051,44 @@ export class BillingRepository {
     return result.rows[0]!;
   }
 
+  /**
+   * Idempotency probe for a generation-scoped charge — the settled-charge
+   * lookup behind `WalletService.deductCredits`.
+   *
+   * Read with the caller's transaction client, AFTER the user's wallet row has
+   * been locked FOR UPDATE. That lock is what makes this read-then-insert safe:
+   * every deduction for a user serialises behind it, so two racing finalizes
+   * cannot both find nothing and both insert. Without the lock this would be a
+   * check-then-act with a hole in the middle.
+   *
+   * Keyed on action type as well as generation, because one generation can
+   * legitimately carry more than one KIND of charge (a scroll-video clip is
+   * billed during the run the generation is billed at the end of) — but never
+   * two of the same kind.
+   */
+  async findUsageEventForGenerationLocked(
+    userId: string,
+    generationId: string,
+    actionType: ActionType,
+    client: PoolClient,
+  ): Promise<UsageEventRecord | null> {
+    const result = await client.query<UsageEventRecord>(
+      `SELECT id, user_id, app_id, project_id, generation_id, action_type,
+              revision_number, base_credits, payg_multiplier_applied,
+              credits_charged, billed_via,
+              llm_main_cost_cents, llm_summary_cost_cents, llm_classifier_cost_cents,
+              tokens_in, tokens_out,
+              estimate_cents, estimate_source,
+              created_at
+       FROM usage_events
+       WHERE user_id = $1 AND generation_id = $2 AND action_type = $3
+       ORDER BY created_at ASC
+       LIMIT 1`,
+      [userId, generationId, actionType],
+    );
+    return result.rows[0] ?? null;
+  }
+
   /** Count revision events for a given app to compute revision_number */
   async countRevisionsForApp(userId: string, appId: string): Promise<number> {
     const result = await this.db.query<{ count: string }>(

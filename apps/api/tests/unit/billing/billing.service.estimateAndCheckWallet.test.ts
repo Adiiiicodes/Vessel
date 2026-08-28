@@ -270,6 +270,23 @@ describe('BillingService.estimateAndCheckWallet — edge cases', () => {
     expect(result.has_enough_balance).toBe(false);
   });
 
+  it('refuses a drained wallet with no subscription — the 402 guard stands', async () => {
+    // The pre-generation gate is what stops a user with no credits BEFORE any
+    // model call is paid for. Letting a subscription-less wallet be DEBITED
+    // must not make a subscription-less wallet spendable past empty.
+    getMockRepo().findActiveSubscriptionByUserId.mockResolvedValue(null);
+    getMockRepo().findWalletByUserId.mockResolvedValue(wallet(0, 0));
+
+    const result = await service.estimateAndCheckWallet({
+      userId: 'user-1',
+      projectId: null,
+    });
+
+    expect(result.wallet_total_credits).toBe(0);
+    expect(result.payg_enabled).toBe(false);
+    expect(result.has_enough_balance).toBe(false);
+  });
+
   it('handles missing subscription — payg defaults to false', async () => {
     getMockRepo().findActiveSubscriptionByUserId.mockResolvedValue(null);
     getMockRepo().findWalletByUserId.mockResolvedValue(wallet(100));

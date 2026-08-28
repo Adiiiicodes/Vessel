@@ -66,11 +66,30 @@ export class WalletService {
    *
    * I3: if the wallet is frozen (dispute open) we reject immediately with a
    * dedicated error code so the API can surface it to the user.
+   *
+   * A user with NO subscription is debited from the buckets they have. The
+   * subscription refills a wallet, it does not authorise spending one; all it
+   * withholds when absent is the PAYG overflow at step 4, which is a postpaid
+   * arrangement and needs a plan and a cap. See the branches below.
+   *
+   * The charge is idempotent per (`generationId`, `actionType`): a retry finds
+   * the settled `usage_events` row under the same wallet lock and replays its
+   * answer rather than debiting twice.
    */
   async deductCredits(params: {
     userId: string;
-    subscription: Subscription;
-    plan: Plan;
+    /**
+     * The user's active subscription, or NULL when they have none.
+     *
+     * A wallet is the balance; a subscription is only what REFILLS it. A user
+     * who holds credits without a subscription — seeded, granted by support,
+     * topup-only, or simply between subscriptions — still owns those credits,
+     * and null here means "no plan-included refill and no PAYG overflow", not
+     * "no allowance". See the missing-subscription branches below.
+     */
+    subscription: Subscription | null;
+    /** The subscription's plan. Null exactly when `subscription` is null. */
+    plan: Plan | null;
     actionType: ActionType;
     baseCreditCost: number;
     appId?: string;
@@ -120,6 +139,46 @@ export class WalletService {
         return zeroResult('WALLET_FROZEN');
       }
 
+      // Idempotency, per generation and action type. The wallet row above is
+      // locked FOR UPDATE, so every deduction for this user is serialised and
+      // this read-then-insert cannot race itself. A retried finalize — the
+      // route's Redis reservation expired, unset, or skipped because Redis was
+      // down, or a caller reaching this service directly — replays the original
+      // answer instead of charging the user a second time for one generation.
+      if (params.generationId) {
+        const settled = await this.repo.findUsageEventForGenerationLocked(
+          params.userId,
+          params.generationId,
+          params.actionType,
+          client,
+        );
+        if (settled) {
+          await this.repo.rollbackTransaction(client);
+          this.log.info(
+            {
+              user_id: params.userId,
+              generation_id: params.generationId,
+              action: params.actionType,
+              charged: settled.credits_charged,
+            },
+            'credits_deduction_replayed',
+          );
+          return {
+            success: true,
+            already_deducted: true,
+            credits_deducted: settled.credits_charged,
+            billed_via: settled.billed_via,
+            // Zero, and deliberately so: THIS call drew nothing from any
+            // bucket. The original charge's split is on the row we just read.
+            monthly_used: 0,
+            rollover_used: 0,
+            topup_used: 0,
+            payg_used: 0,
+            payg_multiplier: Number(settled.payg_multiplier_applied),
+          };
+        }
+      }
+
       // I4: re-read the subscription with FOR UPDATE so the PAYG cap check sees
       // a stable view of payg_monthly_cap_cents and the period boundaries even
       // if a parallel request mutates them.
@@ -127,20 +186,34 @@ export class WalletService {
         params.userId,
         client,
       );
-      // If the subscription is gone or no longer active we can't deduct.
-      if (!subForUpdate) {
-        await this.repo.rollbackTransaction(client);
-        return zeroResult('NOT_ENOUGH_CREDITS');
-      }
 
       // Audit-2026-05-06 MEDIUM: a past_due subscription must NOT permit
       // further deductions. Otherwise a user whose card failed on renewal
       // can keep consuming monthly + topup + PAYG credits indefinitely until
       // ops manually flips the row to expired or a successor webhook arrives.
-      if (subForUpdate.status === 'past_due') {
+      // Checked on the row we just locked, so it also catches a subscription
+      // that fell past_due between the caller's read and this transaction.
+      if (subForUpdate && subForUpdate.status === 'past_due') {
         await this.repo.rollbackTransaction(client);
         return zeroResult('SUBSCRIPTION_PAST_DUE');
       }
+
+      // NO SUBSCRIPTION IS NOT NO ALLOWANCE. This used to return
+      // NOT_ENOUGH_CREDITS the moment the locked read came back empty, which is
+      // how a wallet holding 100,000 credits failed its first real charge. What
+      // a subscription actually buys the deduction is (a) a plan, and (b) a
+      // postpaid period and cap to overflow into — i.e. PAYG, and nothing else.
+      // Without one, the wallet's own buckets are spendable exactly as they are
+      // and PAYG is simply off the table.
+      //
+      // `activeSubscription` is non-null only when BOTH reads agree there is
+      // one: the caller's (which chose the plan) and the locked one (which
+      // owns the FK the ledger row writes). If a subscription appeared or
+      // vanished between them, this charge is settled wallet-only rather than
+      // against a plan the transaction cannot see.
+      const activeSubscription =
+        subForUpdate !== null && params.subscription !== null ? params.subscription : null;
+      const activePlan = activeSubscription !== null ? params.plan : null;
 
       const wallet = Wallet.fromRecord(walletRecord);
 
@@ -198,9 +271,16 @@ export class WalletService {
           billedVia = 'monthly';
           creditSource = 'monthly';
         }
-      } else {
+      } else if (subForUpdate && activeSubscription && activePlan) {
         const deductResult = await this.handlePaygOrReject({
-          params, wallet, base, client, subscriptionRecord: subForUpdate,
+          params: {
+            userId: params.userId,
+            subscription: activeSubscription,
+            plan: activePlan,
+            actionType: params.actionType,
+            baseCreditCost: params.baseCreditCost,
+          },
+          wallet, base, client, subscriptionRecord: subForUpdate,
         });
         if (!deductResult.success) {
           await this.repo.rollbackTransaction(client);
@@ -212,6 +292,14 @@ export class WalletService {
         paygMultiplier = deductResult.payg_multiplier;
         billedVia = 'payg';
         creditSource = 'payg';
+      } else {
+        // Wallet-only user whose buckets don't cover the charge. There is no
+        // postpaid arrangement to overflow into — no plan, no period, no cap —
+        // so this is a plain empty wallet. Same rejection a prepaid plan
+        // without PAYG gets, and the same one the pre-generation guard
+        // (`estimateAndCheckWallet`) turns into a 402 before any model call.
+        await this.repo.rollbackTransaction(client);
+        return zeroResult('NOT_ENOUGH_CREDITS');
       }
 
       const totalCharged = monthlyUsed + rolloverUsed + topupUsed + paygUsed;
@@ -221,7 +309,10 @@ export class WalletService {
       await this.repo.insertLedgerTransaction({
         userId: params.userId,
         walletId: walletRecord.id,
-        subscriptionId: params.subscription.id,
+        // Null for a wallet without a subscription. The column is nullable and
+        // the FK would reject anything else; the charge is still fully
+        // attributed by user_id, wallet_id and the reference columns below.
+        subscriptionId: activeSubscription !== null ? activeSubscription.id : null,
         amountCredits: totalCharged,
         direction: 'debit',
         transactionType: txType,

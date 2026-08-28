@@ -21,6 +21,9 @@ vi.mock('../../../src/services/billing/billing.repository.js', () => ({
   BillingRepository: vi.fn().mockImplementation(() => ({
     findWalletByUserIdForUpdate:              vi.fn(),
     findActiveSubscriptionByUserIdForUpdate:  vi.fn(),
+    // Idempotency probe (see WalletService.deductCredits). Null = nothing has
+    // been charged for this generation yet, which is every case in this file.
+    findUsageEventForGenerationLocked:        vi.fn().mockResolvedValue(null),
     acquireRevisionAdvisoryLock:              vi.fn().mockResolvedValue(undefined),
     countRevisionsForAppLocked:               vi.fn().mockResolvedValue(0),
     deductMonthlyCredits:                     vi.fn().mockResolvedValue(undefined),

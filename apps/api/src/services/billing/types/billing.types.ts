@@ -303,6 +303,15 @@ export interface GatewayCountryRecord {
 /** Credit deduction result */
 export interface DeductionResult {
   success: boolean;
+  /**
+   * True when this call moved NO money because the charge for this
+   * `generation_id` + `action_type` had already been written — see the
+   * idempotency probe in `WalletService.deductCredits`. `credits_deducted`
+   * then echoes the ORIGINAL charge, and the per-bucket fields are all zero
+   * because this call drew nothing from any bucket. Success, not failure: the
+   * generation is paid for.
+   */
+  already_deducted?: boolean;
   credits_deducted: number;
   billed_via: BilledVia;
   monthly_used: number;

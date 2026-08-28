@@ -268,20 +268,136 @@ describe('BillingService.deductCreditsForAction — action-type fallback path', 
     expect(call.baseCreditCost).toBeGreaterThan(0);
   });
 
-  it('returns NOT_ENOUGH_CREDITS when no active subscription exists', async () => {
-    getMockRepo().findActiveSubscriptionByUserId.mockResolvedValue(null);
+  it('forwards the generation id on this path too', async () => {
+    // Only the cost-inputs branch used to pass it, so an action-table charge
+    // wrote a ledger row referencing nothing and had no idempotency key.
+    await service.deductCreditsForAction('user-1', {
+      action_type: 'full_web_app',
+      generation_id: 'gen-42',
+    });
 
+    const call = getMockWallet().deductCredits.mock.calls[0]![0];
+    expect(call.generationId).toBe('gen-42');
+  });
+});
+
+// A user with credits and no `subscriptions` row is the case that broke the
+// first real generation: this method refused before it read the wallet, so a
+// 100,000-credit balance produced NOT_ENOUGH_CREDITS and no ledger row.
+describe('BillingService.deductCreditsForAction — no subscription', () => {
+  let service: BillingService;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    service = new BillingService({} as any, fakeLogger);
+    getMockRepo().findActiveSubscriptionByUserId.mockResolvedValue(null);
+    getMockWallet().deductCredits.mockResolvedValue(FAKE_DEDUCTION_RESULT);
+  });
+
+  it('still calls the wallet, with a null subscription and a null plan', async () => {
     const result = await service.deductCreditsForAction('user-1', {
-      action_type: 'small_edit',
+      action_type: 'full_web_app',
+      project_id: 'proj-1',
+      generation_id: 'gen-1',
       cost_inputs: {
-        main_gen_cost_cents: 10,
+        main_gen_cost_cents: 89,
         summary_cost_cents: null,
         classifier_cost_cents: null,
       },
     });
 
+    expect(getMockWallet().deductCredits).toHaveBeenCalledTimes(1);
+    const call = getMockWallet().deductCredits.mock.calls[0]![0];
+    expect(call.subscription).toBeNull();
+    expect(call.plan).toBeNull();
+    expect(call.generationId).toBe('gen-1');
+    expect(result.success).toBe(true);
+  });
+
+  it('never looks up a plan it has no subscription to look one up from', async () => {
+    // The plans table can be empty in a deployment that has never sold
+    // anything; findPlanById returning null throws 'Plan not found for
+    // subscription'. Reaching that at all would be the second failure behind
+    // the first.
+    await service.deductCreditsForAction('user-1', { action_type: 'small_edit' });
+
+    expect(getMockRepo().findPlanById).not.toHaveBeenCalled();
+  });
+
+  it('passes the wallet service the same rejection it produces itself', async () => {
+    // The authoritative "can this user afford it" answer moves to the wallet
+    // transaction, where the row is locked. This method no longer pre-empts it.
+    getMockWallet().deductCredits.mockResolvedValue({
+      success: false,
+      credits_deducted: 0,
+      billed_via: 'monthly',
+      monthly_used: 0,
+      rollover_used: 0,
+      topup_used: 0,
+      payg_used: 0,
+      payg_multiplier: 1.0,
+      error_code: 'NOT_ENOUGH_CREDITS',
+    });
+
+    const result = await service.deductCreditsForAction('user-1', {
+      action_type: 'full_web_app',
+    });
+
     expect(result.success).toBe(false);
     expect(result.error_code).toBe('NOT_ENOUGH_CREDITS');
-    expect(getMockWallet().deductCredits).not.toHaveBeenCalled();
+  });
+});
+
+// CREDITS_METERED picks the PRICE BASIS. It does not gate the charge, and it
+// does not gate the ledger — see its docstring in config/env/billing.ts.
+describe('BillingService.deductCreditsForAction — CREDITS_METERED off', () => {
+  let service: BillingService;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.env.BILLING_COST_CENTS_PER_CREDIT = '4';
+    process.env.BILLING_ANTON_FALLBACK_COST_CENTS = '5';
+    service = new BillingService({} as any, fakeLogger);
+    getMockRepo().findActiveSubscriptionByUserId.mockResolvedValue(null);
+    getMockWallet().deductCredits.mockResolvedValue(FAKE_DEDUCTION_RESULT);
+  });
+
+  it('charges the constant fallback rather than skipping the deduction', async () => {
+    // Metering off is expressed upstream as main_gen_cost_cents: null. That
+    // selects the constant; it does not mean "record and do not bill".
+    await service.deductCreditsForAction('user-1', {
+      action_type: 'full_web_app',
+      generation_id: 'gen-1',
+      cost_inputs: {
+        main_gen_cost_cents: null,
+        summary_cost_cents: null,
+        classifier_cost_cents: null,
+      },
+    });
+
+    expect(getMockWallet().deductCredits).toHaveBeenCalledTimes(1);
+    const call = getMockWallet().deductCredits.mock.calls[0]![0];
+    // 5c + floor(5 * 0.3) = 6c → ceil(6/4) = 2 credits.
+    expect(call.baseCreditCost).toBe(2);
+    // Still null on the usage event: the price was synthesised, the
+    // measurement was genuinely absent, and the row must not claim otherwise.
+    expect(call.llmMainCostCents).toBeNull();
+  });
+
+  it('bills the measured cost when metering is on, from the same call shape', async () => {
+    await service.deductCreditsForAction('user-1', {
+      action_type: 'full_web_app',
+      generation_id: 'gen-1',
+      cost_inputs: {
+        main_gen_cost_cents: 89,
+        summary_cost_cents: null,
+        classifier_cost_cents: null,
+      },
+    });
+
+    const call = getMockWallet().deductCredits.mock.calls[0]![0];
+    // 89c + floor(89 * 0.3) = 89 + 26 = 115c → ceil(115/4) = 29 credits.
+    expect(call.baseCreditCost).toBe(29);
+    expect(call.llmMainCostCents).toBe(89);
   });
 });

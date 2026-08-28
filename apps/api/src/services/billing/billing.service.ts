@@ -1602,30 +1602,30 @@ export class BillingService {
    * I6: revision_number lookup is now done inside the wallet transaction (see
    * WalletService.deductCredits) using a per-app advisory lock, so two parallel
    * revisions on the same app receive distinct numbers and correct costs.
+   *
+   * A MISSING SUBSCRIPTION IS NOT A MISSING ALLOWANCE. This method used to
+   * return NOT_ENOUGH_CREDITS here, before reading the wallet at all — which is
+   * exactly how the first real generation's post-run deduction failed against a
+   * wallet holding 100,000 credits, and wrote neither a ledger row nor a usage
+   * event. A subscription is what refills a wallet; the wallet is what pays.
+   * A user who has credits and no subscription spends the buckets they hold.
+   * The one thing they do not get is PAYG overflow — it needs a plan, a period
+   * and a cap — and `WalletService.deductCredits` rejects that on its own.
    */
   async deductCreditsForAction(
     userId: string,
     body: DeductCreditsBody,
   ): Promise<DeductionResult> {
     const subRecord = await this.repo.findActiveSubscriptionByUserId(userId);
-    if (!subRecord) {
-      return {
-        success: false,
-        credits_deducted: 0,
-        billed_via: 'monthly',
-        monthly_used: 0,
-        topup_used: 0,
-        payg_used: 0,
-        payg_multiplier: 1.0,
-        error_code: 'NOT_ENOUGH_CREDITS',
-      };
+
+    let plan: Plan | null = null;
+    let subscription: Subscription | null = null;
+    if (subRecord) {
+      const planRecord = await this.repo.findPlanById(subRecord.plan_id);
+      if (!planRecord) throw new Error('Plan not found for subscription');
+      plan = Plan.fromRecord(planRecord);
+      subscription = Subscription.fromRecord(subRecord);
     }
-
-    const planRecord = await this.repo.findPlanById(subRecord.plan_id);
-    if (!planRecord) throw new Error('Plan not found for subscription');
-
-    const plan = Plan.fromRecord(planRecord);
-    const subscription = Subscription.fromRecord(subRecord);
     const actionType = parseActionType(body.action_type);
 
     // Cost-based path: when the caller passes real LLM cost, drive credit
@@ -1679,6 +1679,10 @@ export class BillingService {
       actionType,
       baseCreditCost: getBaseCreditCost(actionType, body.revision_number),
       ...(body.project_id !== undefined ? { projectId: body.project_id } : {}),
+      // Forwarded on this path too. Without it an action-table charge wrote a
+      // ledger row referencing nothing, and had no key to be idempotent on —
+      // only the cost-inputs path ever passed it.
+      ...(body.generation_id !== undefined ? { generationId: body.generation_id } : {}),
       ...(body.revision_number !== undefined ? { revisionNumber: body.revision_number } : {}),
       isRevision: false,
     });

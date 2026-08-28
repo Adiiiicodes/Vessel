@@ -102,6 +102,17 @@ export const billingEnvSchema = {
   // instead of the constant, which changes what users are charged, in both
   // directions and by a lot for a heavy run. That is a pricing decision, not a
   // bug fix, so it is the operator's to make after reading the observed numbers.
+  //
+  // WHAT THIS FLAG IS NOT — the name reads like a metering on/off switch and it
+  // is not one. It picks the PRICE BASIS and nothing else:
+  //   false → charge BILLING_ANTON_FALLBACK_COST_CENTS (the constant)
+  //   true  → charge the measured main-generation cost
+  // Either way the charge happens, the wallet is debited, and a
+  // `ledger_transactions` row and a `usage_events` row are written. There is no
+  // setting here that records usage without billing it; a run that should not
+  // bill is decided upstream, by the termination reason (`onStreamEnd` step 2)
+  // or by `skipBilling`. If you are here because a generation produced no
+  // ledger row, this flag is not the reason.
   CREDITS_METERED: Type.String({ default: 'false' }),
 
   // Per-tier cost ceilings for the prompt classifier, in cents. The classifier
