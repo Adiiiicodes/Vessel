@@ -1,23 +1,31 @@
 'use client';
 
+/**
+ * A team's member list, its invitation form, and the one removal rule that is
+ * not obvious.
+ *
+ * THE INVITATION DOES NOT RETURN A MEMBER. `POST /teams/:id/members` answers the
+ * same `{message}` whether the address belongs to a registered user, to nobody
+ * at all, or to somebody already in the team — anyone can create a team, so a
+ * response that varied with the lookup would be a user-enumeration oracle
+ * available to every account on the platform. The previous version of this file
+ * read `response.member.userId` off that body and pushed the result into the
+ * list, which rendered a row of `undefined`s for an invitation that may not have
+ * reached anybody. So this one re-reads the team instead, and says plainly that
+ * it cannot confirm who joined.
+ *
+ * WHO MAY REMOVE WHOM (`TeamService.removeMember`): an owner or admin removes
+ * anyone; any member removes themselves; NOBODY removes the owner, including the
+ * owner. The owner guard runs before the permission check, so an owner's own
+ * "leave" is refused rather than half-applied.
+ */
+
 import { useCallback, useState } from 'react';
 
-import { Trash2, UserPlus } from 'lucide-react';
+import { Loader2, Plus, UserMinus } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { api, isApiError } from '@/lib/api-client';
-import { generateColor } from '@/lib/utils';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -30,169 +38,179 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 
-import type { AddMemberResponse, MemberRole, TeamMember } from '@/app/dashboard/types';
-
-// ── Props ────────────────────────────────────────────────────────────
+import type {
+  InviteResponse,
+  InviteRole,
+  MessageResponse,
+  TeamDetail,
+  TeamMember,
+} from '@/app/dashboard/types';
 
 interface TeamMembersProps {
   teamId: string;
-  members: TeamMember[];
+  /** Null while `GET /teams/:id` is in flight. */
+  team: TeamDetail | null;
   currentUserId: string;
-  currentUserRole: MemberRole | string;
-  onMemberAdded: (member: AddMemberResponse['member']) => void;
-  onMemberRemoved: (userId: string) => void;
+  /** Re-read the team — the caller owns the fetch, this component owns the writes. */
+  onChanged: () => void;
 }
 
-// ── Component ────────────────────────────────────────────────────────
+const messageOf = (err: unknown, fallback: string): string =>
+  isApiError(err) ? err.error : fallback;
+
+/** Email, handle, name — whichever the join actually produced. */
+function labelFor(member: TeamMember): string {
+  return member.handle ?? member.name ?? member.email ?? member.userId;
+}
 
 export function TeamMembers({
   teamId,
-  members,
+  team,
   currentUserId,
-  currentUserRole,
-  onMemberAdded,
-  onMemberRemoved,
+  onChanged,
 }: TeamMembersProps) {
-  const [inviteDialogOpen, setInviteDialogOpen] = useState(false);
-  const [inviteEmail, setInviteEmail] = useState('');
-  const [isInviting, setIsInviting] = useState(false);
-  const [removingId, setRemovingId] = useState<string | null>(null);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [email, setEmail] = useState('');
+  const [role, setRole] = useState<InviteRole>('member');
+  const [inviting, setInviting] = useState(false);
+  const [removing, setRemoving] = useState<string | null>(null);
 
-  const isAdmin = currentUserRole === 'owner' || currentUserRole === 'admin';
+  const canManage = team?.role === 'owner' || team?.role === 'admin';
 
-  // ─ Invite member ──────────────────────────────────────────
-  const handleInvite = useCallback(async () => {
-    const email = inviteEmail.trim();
-    if (!email) return;
-
-    setIsInviting(true);
-    try {
-      const data = await api.post<AddMemberResponse>(
-        `/teams/${teamId}/members`,
-        { userEmail: email },
-      );
-      onMemberAdded(data.member);
-      setInviteDialogOpen(false);
-      setInviteEmail('');
-      toast.success(`${data.member.username} added to team`);
-    } catch (err: unknown) {
-      toast.error(isApiError(err) ? err.error : 'Failed to invite member');
-    } finally {
-      setIsInviting(false);
+  const handleInvite = useCallback(async (): Promise<void> => {
+    const address = email.trim();
+    if (!address) {
+      toast.error('An email address is required');
+      return;
     }
-  }, [inviteEmail, teamId, onMemberAdded]);
 
-  // ─ Remove member ──────────────────────────────────────────
+    setInviting(true);
+    try {
+      const { message } = await api.post<InviteResponse>(
+        `/teams/${teamId}/members`,
+        { email: address, role },
+      );
+      setInviteOpen(false);
+      setEmail('');
+      setRole('member');
+      // The API's own words. It is deliberately non-committal, and paraphrasing
+      // it into "Invited!" would be this component inventing a fact the
+      // response withheld.
+      toast.success(message);
+      onChanged();
+    } catch (err: unknown) {
+      toast.error(messageOf(err, 'Could not send that invitation'));
+    } finally {
+      setInviting(false);
+    }
+  }, [teamId, email, role, onChanged]);
+
   const handleRemove = useCallback(
-    async (userId: string) => {
-      setRemovingId(userId);
+    async (userId: string): Promise<void> => {
+      setRemoving(userId);
       try {
-        await api.delete(`/teams/${teamId}/members/${userId}`);
-        onMemberRemoved(userId);
-        toast.success('Member removed');
+        const { message } = await api.delete<MessageResponse>(
+          `/teams/${teamId}/members/${userId}`,
+        );
+        toast.success(message);
+        onChanged();
       } catch (err: unknown) {
-        toast.error(isApiError(err) ? err.error : 'Failed to remove member');
+        toast.error(messageOf(err, 'Could not remove that member'));
       } finally {
-        setRemovingId(null);
+        setRemoving(null);
       }
     },
-    [teamId, onMemberRemoved],
+    [teamId, onChanged],
   );
 
   return (
-    <div
-      className="rounded-xl border p-5"
-      style={{
-        background: '#0f1318',
-        borderColor: 'rgba(255,255,255,0.07)',
-      }}
-    >
+    <section className="rounded-xl border border-border bg-card p-5">
       <div className="mb-4 flex items-center justify-between">
-        <h3
-          className="text-sm font-bold text-[#e6edf3]"
-          style={{ fontFamily: 'var(--font-syne)' }}
-        >
+        <h3 className="font-syne text-base font-semibold text-foreground">
           Members
+          {team && (
+            <span className="ml-2 font-dm-mono text-xs font-normal text-muted-foreground">
+              {team.members.length}
+            </span>
+          )}
         </h3>
 
-        {isAdmin && (
-          <Dialog open={inviteDialogOpen} onOpenChange={setInviteDialogOpen}>
+        {canManage && (
+          <Dialog open={inviteOpen} onOpenChange={setInviteOpen}>
             <DialogTrigger asChild>
               <button
                 type="button"
-                className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#00e5ff] transition-colors hover:bg-[#161b22]"
-                style={{ fontFamily: 'var(--font-dm-sans)' }}
+                className="flex items-center gap-1 rounded-lg px-2 py-1 font-dm-sans text-xs font-medium text-primary transition-colors hover:bg-secondary"
               >
-                <UserPlus className="size-3.5" />
+                <Plus className="size-3.5" aria-hidden="true" />
                 Invite
               </button>
             </DialogTrigger>
-            <DialogContent
-              style={{
-                background: '#0f1318',
-                borderColor: 'rgba(255,255,255,0.07)',
-              }}
-            >
+            <DialogContent>
               <DialogHeader>
-                <DialogTitle
-                  className="text-[#e6edf3]"
-                  style={{ fontFamily: 'var(--font-syne)' }}
-                >
-                  Invite Member
-                </DialogTitle>
-                <DialogDescription className="text-[#7d8590]">
-                  Enter the email of the user you want to add to this team.
+                <DialogTitle className="font-syne">Invite by email</DialogTitle>
+                <DialogDescription>
+                  The reply is the same whether or not that address has an account
+                  here — that is deliberate, so this page cannot be used to find
+                  out who is registered.
                 </DialogDescription>
               </DialogHeader>
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="invite-email"
-                  className="block text-xs tracking-widest uppercase text-[#7d8590]"
-                  style={{ fontFamily: 'var(--font-dm-mono)' }}
-                >
-                  Email address
-                </label>
-                <input
-                  id="invite-email"
-                  type="email"
-                  value={inviteEmail}
-                  onChange={(e) => setInviteEmail(e.target.value)}
-                  placeholder="user@example.com"
-                  disabled={isInviting}
-                  className="w-full rounded-lg px-3 py-2.5 text-sm text-[#e6edf3] outline-none transition-all placeholder:text-[#7d8590]/50 disabled:opacity-50"
-                  style={{
-                    background: '#161b22',
-                    border: '1px solid rgba(255,255,255,0.07)',
-                    fontFamily: 'var(--font-dm-sans)',
-                  }}
-                  onFocus={(e) => {
-                    e.currentTarget.style.borderColor = 'rgba(0,229,255,0.4)';
-                    e.currentTarget.style.boxShadow = '0 0 0 3px rgba(0,229,255,0.08)';
-                  }}
-                  onBlur={(e) => {
-                    e.currentTarget.style.borderColor = 'rgba(255,255,255,0.07)';
-                    e.currentTarget.style.boxShadow = 'none';
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleInvite();
-                  }}
-                />
+
+              <div className="space-y-4">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="invite-email"
+                    className="block font-dm-mono text-xs uppercase tracking-widest text-muted-foreground"
+                  >
+                    Email address
+                  </label>
+                  <input
+                    id="invite-email"
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="them@example.com"
+                    disabled={inviting}
+                    className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 font-dm-sans text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-primary/50 disabled:opacity-50"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void handleInvite();
+                    }}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="invite-role"
+                    className="block font-dm-mono text-xs uppercase tracking-widest text-muted-foreground"
+                  >
+                    Role
+                  </label>
+                  <select
+                    id="invite-role"
+                    value={role}
+                    onChange={(e) => setRole(e.target.value as InviteRole)}
+                    disabled={inviting}
+                    className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 font-dm-sans text-sm text-foreground outline-none transition-colors focus:border-primary/50 disabled:opacity-50"
+                  >
+                    <option value="member">Member — can open the workspaces</option>
+                    <option value="admin">Admin — can also invite and rename</option>
+                  </select>
+                  {/* 'owner' is absent on purpose: a team has exactly one owner,
+                      recorded on teams.owner_id, and it is the row the removal
+                      route refuses to delete. */}
+                </div>
               </div>
+
               <DialogFooter>
                 <DialogClose asChild>
                   <Button variant="secondary">Cancel</Button>
                 </DialogClose>
                 <Button
-                  onClick={handleInvite}
-                  disabled={isInviting || !inviteEmail.trim()}
-                  className="font-bold"
-                  style={{
-                    background: '#00e5ff',
-                    color: '#090c10',
-                    fontFamily: 'var(--font-syne)',
-                  }}
+                  onClick={() => void handleInvite()}
+                  disabled={inviting || !email.trim()}
+                  className="font-syne font-bold"
                 >
-                  {isInviting ? 'Inviting…' : 'Add Member'}
+                  {inviting ? 'Sending…' : 'Send invitation'}
                 </Button>
               </DialogFooter>
             </DialogContent>
@@ -200,125 +218,69 @@ export function TeamMembers({
         )}
       </div>
 
-      {/* Member list */}
-      <ul className="space-y-2">
-        {members.map((member) => {
-          const colors = generateColor(member.userId);
-          const initials = (member.username ?? member.email ?? '?')
-            .slice(0, 2)
-            .toUpperCase();
-          const canRemove =
-            isAdmin && member.userId !== currentUserId && member.role !== 'owner';
+      {!team ? (
+        <div className="space-y-2" aria-hidden="true">
+          {[0, 1].map((i) => (
+            <div key={i} className="h-10 animate-pulse rounded-lg bg-secondary" />
+          ))}
+        </div>
+      ) : (
+        <ul className="divide-y divide-border">
+          {team.members.map((member) => {
+            const isSelf = member.userId === currentUserId;
+            const isOwner = member.role === 'owner';
+            const removable = !isOwner && (canManage || isSelf);
 
-          return (
-            <li
-              key={member.userId}
-              className="flex items-center gap-3 rounded-lg px-3 py-2 transition-colors hover:bg-[#161b22]/60"
-            >
-              {/* Avatar */}
-              <div
-                className="flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-bold"
-                style={{
-                  background: colors.backgroundColor,
-                  color: colors.color,
-                  fontFamily: 'var(--font-dm-mono)',
-                }}
+            return (
+              <li
+                key={member.userId}
+                className="flex items-center justify-between gap-3 py-2.5"
               >
-                {initials}
-              </div>
-
-              {/* Info */}
-              <div className="min-w-0 flex-1">
-                <p
-                  className="truncate text-sm font-medium text-[#e6edf3]"
-                  style={{ fontFamily: 'var(--font-dm-sans)' }}
-                >
-                  {member.username ?? member.email ?? 'Unknown'}
-                  {member.userId === currentUserId && (
-                    <span className="ml-1.5 text-xs text-[#7d8590]">(you)</span>
-                  )}
-                </p>
-                {member.email && member.username && (
-                  <p
-                    className="truncate text-xs text-[#7d8590]"
-                    style={{ fontFamily: 'var(--font-dm-mono)' }}
-                  >
-                    {member.email}
+                <div className="min-w-0">
+                  <p className="truncate font-dm-sans text-sm text-foreground">
+                    {labelFor(member)}
+                    {isSelf && (
+                      <span className="ml-2 font-dm-mono text-xs text-muted-foreground">
+                        you
+                      </span>
+                    )}
                   </p>
-                )}
-              </div>
+                  {member.email && member.email !== labelFor(member) && (
+                    <p className="truncate font-dm-mono text-xs text-muted-foreground">
+                      {member.email}
+                    </p>
+                  )}
+                </div>
 
-              {/* Role badge */}
-              <RoleBadge role={member.role} />
-
-              {/* Remove button */}
-              {canRemove && (
-                <AlertDialog>
-                  <AlertDialogTrigger asChild>
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="rounded-md bg-secondary px-2 py-0.5 font-dm-mono text-xs text-muted-foreground">
+                    {member.role}
+                  </span>
+                  {removable && (
                     <button
                       type="button"
-                      disabled={removingId === member.userId}
-                      className="rounded-md p-1.5 text-[#7d8590] opacity-0 transition-all hover:bg-red-500/10 hover:text-red-400 group-hover:opacity-100 [li:hover>&]:opacity-100"
-                      aria-label={`Remove ${member.username ?? 'member'}`}
+                      onClick={() => void handleRemove(member.userId)}
+                      disabled={removing === member.userId}
+                      aria-label={
+                        isSelf
+                          ? 'Leave this team'
+                          : `Remove ${labelFor(member)} from this team`
+                      }
+                      className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
                     >
-                      <Trash2 className="size-3.5" />
+                      {removing === member.userId ? (
+                        <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <UserMinus className="size-3.5" aria-hidden="true" />
+                      )}
                     </button>
-                  </AlertDialogTrigger>
-                  <AlertDialogContent
-                    style={{
-                      background: '#0f1318',
-                      borderColor: 'rgba(255,255,255,0.07)',
-                    }}
-                  >
-                    <AlertDialogHeader>
-                      <AlertDialogTitle className="text-[#e6edf3]">
-                        Remove member?
-                      </AlertDialogTitle>
-                      <AlertDialogDescription className="text-[#7d8590]">
-                        {member.username ?? member.email} will lose access to all
-                        projects in this team.
-                      </AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                      <AlertDialogCancel>Cancel</AlertDialogCancel>
-                      <AlertDialogAction
-                        onClick={() => handleRemove(member.userId)}
-                        className="bg-red-600 text-white hover:bg-red-700"
-                      >
-                        Remove
-                      </AlertDialogAction>
-                    </AlertDialogFooter>
-                  </AlertDialogContent>
-                </AlertDialog>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-    </div>
-  );
-}
-
-// ── Role badge (file-local) ──────────────────────────────────────────
-
-const ROLE_STYLES: Record<string, { bg: string; text: string }> = {
-  owner: { bg: 'rgba(0,229,255,0.12)', text: '#00e5ff' },
-  admin: { bg: 'rgba(245,158,11,0.12)', text: '#f59e0b' },
-  member: { bg: 'rgba(125,133,144,0.12)', text: '#7d8590' },
-};
-
-function RoleBadge({ role }: { role: string }) {
-  const style = ROLE_STYLES[role] ?? ROLE_STYLES.member;
-  return (
-    <span
-      className="shrink-0 rounded-md px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider"
-      style={{
-        background: style.bg,
-        color: style.text,
-        fontFamily: 'var(--font-dm-mono)',
-      }}
-    >
-      {role}
-    </span>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
   );
 }

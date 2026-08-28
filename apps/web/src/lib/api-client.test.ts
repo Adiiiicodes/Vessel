@@ -218,3 +218,111 @@ describe('refreshSession()', () => {
     expect(document.cookie).toContain('vessel-token=fresh');
   });
 });
+
+describe('credentials on every request', () => {
+  it("sends credentials: 'include', or the refresh cookie is never stored", async () => {
+    const client = await freshClient();
+    client.setToken('a-token');
+
+    const inits: Array<RequestInit | undefined> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        inits.push(init);
+        return json(200, { teams: [] });
+      }),
+    );
+
+    await client.api.get('/teams');
+    await client.api.post('/auth/login', { email: 'a@b.c', password: 'x' });
+
+    // BOTH of them. The login response is the one that carries
+    // `Set-Cookie: refreshToken`, and a cross-origin response's cookie is
+    // dropped without this — which is what ended every session at one hour.
+    expect(inits).toHaveLength(2);
+    expect(inits[0]?.credentials).toBe('include');
+    expect(inits[1]?.credentials).toBe('include');
+  });
+});
+
+describe('toApiError() — the rejected value is always renderable', () => {
+  it('unwraps this API\'s {error:{code,message}} instead of handing React an object', async () => {
+    const { toApiError } = await freshClient();
+    expect(
+      toApiError(401, {
+        error: { code: 'UNAUTHORIZED', message: 'Invalid email or password' },
+      }),
+    ).toEqual({
+      error: 'Invalid email or password',
+      status: 401,
+      code: 'UNAUTHORIZED',
+    });
+  });
+
+  it('flattens AJV validation details into lines a person can act on', async () => {
+    const { toApiError } = await freshClient();
+    expect(
+      toApiError(400, {
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Request validation failed',
+          details: { errors: [{ field: '/name', message: 'must NOT have fewer than 3 characters' }] },
+        },
+      }),
+    ).toMatchObject({
+      error: 'Request validation failed',
+      code: 'VALIDATION_ERROR',
+      fields: ['name: must NOT have fewer than 3 characters'],
+    });
+  });
+
+  it('prefers the prose when `error` is a code beside a `message` (the dev routes)', async () => {
+    const { toApiError } = await freshClient();
+    expect(
+      toApiError(400, {
+        error: 'unsupported_template',
+        message: "Only 'web-blank' is wired here.",
+      }),
+    ).toEqual({
+      error: "Only 'web-blank' is wired here.",
+      status: 400,
+      code: 'unsupported_template',
+    });
+  });
+
+  it('still passes a bare string through untouched', async () => {
+    const { toApiError } = await freshClient();
+    expect(toApiError(401, { error: 'token expired' })).toEqual({
+      error: 'token expired',
+      status: 401,
+    });
+  });
+
+  it('says something rather than nothing when the body is empty or unparseable', async () => {
+    const { toApiError } = await freshClient();
+    expect(toApiError(502, null).error).toBe('Request failed (HTTP 502)');
+    expect(toApiError(500, { error: {} }).error).toBe('Request failed (HTTP 500)');
+  });
+
+  it('is what request() throws — a form that renders err.error gets a string', async () => {
+    const client = await freshClient();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        json(409, { error: { code: 'CONFLICT', message: 'An account with this email already exists' } }),
+      ),
+    );
+
+    await expect(
+      client.api.post('/auth/register', { email: 'a@b.c' }),
+    ).rejects.toMatchObject({
+      status: 409,
+      error: 'An account with this email already exists',
+    });
+
+    const rejected = await client.api
+      .post('/auth/register', { email: 'a@b.c' })
+      .catch((err: unknown) => err);
+    expect(typeof (rejected as { error: unknown }).error).toBe('string');
+  });
+});

@@ -111,8 +111,100 @@ export const setStoredUser = (user: User): void => {
 // ── Fetch Wrapper ────────────────────────────────────────────────────
 
 export interface ApiError {
+  /**
+   * ALWAYS a string, and always safe to hand to React.
+   *
+   * This API answers `{error: {code, message, details}}` — an OBJECT — and the
+   * old client assigned `data?.error` straight through. Every form that renders
+   * `err.error` (the login form, the register form, every dashboard toast) then
+   * threw *Objects are not valid as a React child* and took the page down with
+   * it. That was the second half of the dashboard's "Critical Error" screen.
+   */
   error: string;
   status: number;
+  /** The machine-readable code, when the body carried one. */
+  code?: string;
+  /** Field-level validation messages, flattened for display. */
+  fields?: string[];
+}
+
+/** Every error body this platform is known to produce. */
+interface ErrorBody {
+  error?: string | { code?: string; message?: string; details?: unknown };
+  message?: string;
+}
+
+function stringOrNull(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value : null;
+}
+
+/**
+ * Flatten `details.errors[]` — the TypeBox/AJV validation shape — into lines.
+ *
+ * `{"field": "/name", "message": "must NOT have fewer than 3 characters"}`
+ * becomes `name: must NOT have fewer than 3 characters`, which is the only part
+ * of a 400 a user can act on.
+ */
+function fieldsOf(details: unknown): string[] | undefined {
+  if (typeof details !== 'object' || details === null) return undefined;
+  const errors = (details as { errors?: unknown }).errors;
+  if (!Array.isArray(errors)) return undefined;
+  const lines = errors
+    .map((entry) => {
+      if (typeof entry !== 'object' || entry === null) return null;
+      const { field, message } = entry as { field?: unknown; message?: unknown };
+      const text = stringOrNull(message);
+      if (!text) return null;
+      const name = stringOrNull(field)?.replace(/^\//, '');
+      return name ? `${name}: ${text}` : text;
+    })
+    .filter((line): line is string => line !== null);
+  return lines.length ? lines : undefined;
+}
+
+/**
+ * Turn ANY error body into an ApiError whose `error` is a string.
+ *
+ * Three shapes are live in this deployment and all three arrive here:
+ *
+ *   {"error": {"code": "UNAUTHORIZED", "message": "Invalid email or password"}}
+ *       the TypeScript API and the Go auth service — the common case.
+ *   {"error": "unsupported_template", "message": "Only 'web-blank' is …"}
+ *       the dev routes: `error` is the CODE and `message` is the prose, so the
+ *       prose wins and the code is kept beside it.
+ *   {"error": "token expired"}
+ *       a bare string, which is what every unit test in this file sends.
+ *
+ * A body that says nothing still yields a sentence, because "Request failed"
+ * beside a status code is more use to somebody reading a toast than `[object
+ * Object]` or an empty string.
+ */
+export function toApiError(status: number, data: unknown): ApiError {
+  const body = (typeof data === 'object' && data !== null ? data : {}) as ErrorBody;
+  const nested = typeof body.error === 'object' && body.error !== null ? body.error : null;
+
+  const message =
+    stringOrNull(nested?.message) ??
+    stringOrNull(body.message) ??
+    stringOrNull(body.error) ??
+    `Request failed (HTTP ${status})`;
+
+  // When `error` is a string AND a separate `message` exists, the string is the
+  // code — that is the dev routes' shape, and it is the only case where both
+  // fields are populated at once.
+  const code =
+    stringOrNull(nested?.code) ??
+    (stringOrNull(body.message) ? stringOrNull(body.error) : null) ??
+    undefined;
+
+  const fields = fieldsOf(nested?.details);
+
+  return {
+    error: message,
+    status,
+    ...(code ? { code } : {}),
+    ...(fields ? { fields } : {}),
+  };
 }
 
 export const isApiError = (error: unknown): error is ApiError => {
@@ -224,6 +316,24 @@ async function request<T>(
 
   const res = await fetch(`${API_BASE_URL}${endpoint}`, {
     ...options,
+    // THE REFRESH COOKIE ONLY EXISTS IF THIS IS HERE.
+    //
+    // `POST /auth/login` answers `Set-Cookie: refreshToken=…; Path=/auth;
+    // HttpOnly; SameSite=Lax`, and a `fetch` with the default
+    // `credentials: 'same-origin'` DROPS a Set-Cookie on a cross-ORIGIN
+    // response. The app is `app.vessel.localhost` and the API is
+    // `api.vessel.localhost`, so every login threw the cookie away and
+    // `refreshSession()` — which has always sent `credentials: 'include'` —
+    // had nothing to exchange. Every session therefore ended hard at the
+    // access token's one hour, mid-edit, with no way back but a new password.
+    //
+    // Safe on every route: the edge answers `/auth/*` and the API answers its
+    // own routes with `Access-Control-Allow-Credentials: true` and an explicit
+    // `Access-Control-Allow-Origin` (never `*`, which the credentialed mode
+    // forbids). The two hosts are same-SITE under `vessel.localhost`, so the
+    // cookie's `SameSite=Lax` is satisfied, and its `Path=/auth` scope means it
+    // is never attached to `/teams`, `/projects` or `/workspaces` regardless.
+    credentials: 'include',
     headers,
   });
 
@@ -248,15 +358,10 @@ async function request<T>(
   // `.catch` because an error response is not obliged to carry a body — a bare
   // 401 from /auth/login used to fail here with a JSON parse error instead of
   // the message the caller was about to show.
-  const data = (await res.json().catch(() => null)) as
-    | (T & { error?: string; message?: string })
-    | null;
+  const data = (await res.json().catch(() => null)) as T | null;
 
   if (!res.ok) {
-    throw {
-      error: data?.error || data?.message || 'Request failed',
-      status: res.status,
-    } satisfies ApiError;
+    throw toApiError(res.status, data);
   }
 
   return data as T;
