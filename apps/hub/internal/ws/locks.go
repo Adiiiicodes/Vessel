@@ -102,6 +102,15 @@ func (h *Handler) handleLockEvent(ctx context.Context, c *hub.Client, env contra
 		return
 	}
 
+	// A CLOSE ALSO DROPS THIS CONNECTION'S INTEREST IN THE BUFFER, and it is
+	// done here rather than inside releaseLock because releaseLock returns
+	// early for a caller that held no lock — which is exactly the observer, the
+	// one person who has a file open without holding it. Leaving them
+	// registered would keep the buffer alive for a tab that is gone.
+	if env.Event == contract.ClientFileClose && h.Docs != nil {
+		h.Docs.Close(ctx, workspaceID, rel, c.ID)
+	}
+
 	switch env.Event {
 	case contract.ClientFileOpen, contract.ClientFileLock:
 		h.acquireLock(ctx, c, workspaceID, rel, env.Event, log)

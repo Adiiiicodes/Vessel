@@ -34,6 +34,7 @@ import (
 	"vessel/apps/hub/internal/bus"
 	"vessel/apps/hub/internal/collab"
 	"vessel/apps/hub/internal/config"
+	"vessel/apps/hub/internal/doc"
 	"vessel/apps/hub/internal/engine"
 	"vessel/apps/hub/internal/fs"
 	"vessel/apps/hub/internal/health"
@@ -296,11 +297,21 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		Debounce: cfg.NotepadDebounce,
 		Log:      log,
 	})
+	// The revision authority for open files (T081b). It reads and writes
+	// through the SAME filesystem service, so a buffer and a save are one
+	// container and one `docker exec` path, not two.
+	docs := doc.New(doc.Options{
+		Files:         files,
+		Debounce:      cfg.DocDebounce,
+		TouchInterval: cfg.LockTouchInterval,
+		Log:           log,
+	})
 	log.Info("collaboration relay ready",
 		"cursor_throttle", cfg.CursorThrottle.String(),
 		"typing_timeout", cfg.TypingTimeout.String(),
 		"lock_touch_interval", cfg.LockTouchInterval.String(),
-		"notepad_debounce", cfg.NotepadDebounce.String())
+		"notepad_debounce", cfg.NotepadDebounce.String(),
+		"doc_debounce", cfg.DocDebounce.String())
 
 	// Terminals, over the SAME resolver the filesystem uses: one answer to
 	// "which container is this workspace", one cache, one place to fix it.
@@ -392,6 +403,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		Dir:            store,
 		Locks:          lockManager,
 		Files:          files,
+		Docs:           docs,
 		Collab:         relay,
 		Notes:          notes,
 		Terminals:      terminals,
@@ -501,8 +513,14 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		// introduce.
 		flushCtx, flushCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		notes.Flush(flushCtx)
+		// And the open documents, which go to a CONTAINER rather than to
+		// Postgres and are therefore the one flush that can outlive the
+		// database. Same reason: everything typed inside the debounce window is
+		// in this process and nowhere else.
+		docs.Flush(flushCtx)
 		flushCancel()
 		log.Info("notepads flushed", "writes_total", notes.Writes())
+		log.Info("buffers flushed", "writes_total", docs.Writes(), "still_open", docs.Open())
 		// Close the sockets FIRST, with 1001 "going away", then shut the server
 		// down. srv.Shutdown does not touch hijacked connections, so without this
 		// every browser would see an abrupt TCP reset and reconnect on a backoff

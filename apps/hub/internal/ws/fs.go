@@ -122,6 +122,26 @@ func (h *Handler) runFileRead(ctx context.Context, c *hub.Client, workspaceID st
 			h.Hub.SendTo(ctx, c, hub.ErrorFrame(hub.CodeInvalidPayload, "path is required", env.Event, false))
 			return
 		}
+		// THROUGH THE BUFFER WHEN THERE IS ONE (T081b). A file somebody is
+		// typing into stops matching the file on disk the moment they type, and
+		// the second person to open it must see what the first person has
+		// TYPED — with the buffer's revision attached, so that their own first
+		// keystroke is stamped with a number the revision authority accepts.
+		// Answering this from the container instead is how B opens a file and
+		// watches A's unsaved work not be there.
+		if h.Docs != nil {
+			snap, err := h.Docs.Read(ctx, workspaceID, p.Path, c.ID)
+			if err != nil {
+				log.Warn("file:read failed", "err", err, "workspace_id", workspaceID, "path", p.Path)
+				h.Hub.SendTo(ctx, c, fileErrorFrame("read", p.Path, err))
+				return
+			}
+			log.Info("file:read served", "workspace_id", workspaceID, "path", snap.Path,
+				"bytes", snap.Size, "encoding", snap.Encoding, "revision", snap.Revision,
+				"duration_ms", time.Since(started).Milliseconds())
+			h.Hub.SendTo(ctx, c, contentFrame(snap))
+			return
+		}
 		content, err := h.Files.ReadFile(ctx, workspaceID, p.Path)
 		if err != nil {
 			log.Warn("file:read failed", "err", err, "workspace_id", workspaceID, "path", p.Path)

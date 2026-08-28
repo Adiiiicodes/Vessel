@@ -192,6 +192,15 @@ type Config struct {
 	// this only delays durability.
 	NotepadDebounce time.Duration `env:"HUB_NOTEPAD_DEBOUNCE" default:"2s"`
 
+	// --- Open documents (T081b) ---
+	// DocDebounce is how long after the LAST keystroke an open file's buffer is
+	// written into the container. The buffer is authoritative the instant a
+	// change is applied, so this delays durability and nothing else — but it is
+	// shorter than the notepad's 2 s because a dev server, a type-checker and a
+	// test runner are all watching the file, and the person typing expects the
+	// thing they are building to reload without them pressing Ctrl+S.
+	DocDebounce time.Duration `env:"HUB_DOC_DEBOUNCE" default:"750ms"`
+
 	// --- Terminals (T072) ---
 	// `auto`, `agent` or `exec`. `auto` opens the pty through the sandbox
 	// agent's /pty routes and falls back to `docker exec -it` under a host pty

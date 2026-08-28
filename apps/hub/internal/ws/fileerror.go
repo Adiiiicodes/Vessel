@@ -5,6 +5,7 @@ import (
 
 	"vessel/apps/hub/internal/collab"
 	"vessel/apps/hub/internal/contract"
+	"vessel/apps/hub/internal/doc"
 	"vessel/apps/hub/internal/fs"
 	"vessel/apps/hub/internal/hub"
 )
@@ -46,6 +47,12 @@ const (
 	// incoming one rejects the write with `file:error`" — and because the
 	// operation genuinely is a write, of a document with a version, that lost.
 	codeVersionConflict = "version_conflict"
+
+	// codeNotText is an incremental edit against something that is not a UTF-8
+	// text file. Distinct from `too_large` and from `internal` because it is
+	// the one refusal a client can act on without retrying: a line and a column
+	// mean nothing in a PNG, and no amount of rebasing will make them.
+	codeNotText = "not_text"
 )
 
 // fileErrorFrame maps an internal error onto the contract's `file:error`.
@@ -84,6 +91,17 @@ func classify(err error) (code, message string) {
 		return codeIsDirectory, "that path is a directory"
 	case errors.Is(err, fs.ErrNotEmpty):
 		return codeNotEmpty, "directory is not empty; pass recursive to delete it"
+	case errors.Is(err, doc.ErrConflict):
+		// SAME CODE AS THE NOTEPAD'S, deliberately: it is the same rule — a
+		// writer whose base version the server has already passed is refused
+		// rather than silently applied — and a client that branches on
+		// `version_conflict` should not need two branches for one meaning. The
+		// `file:content` that follows carries what to rebase onto.
+		return codeVersionConflict, "the file has already moved past that revision"
+	case errors.Is(err, doc.ErrNotText):
+		return codeNotText, "incremental edits apply only to text files"
+	case errors.Is(err, doc.ErrTooLarge):
+		return codeTooLarge, "the file is too large to edit in memory"
 	case errors.Is(err, collab.ErrStale):
 		return codeVersionConflict, "the notepad has already moved past this version"
 	case errors.Is(err, collab.ErrTooLarge):

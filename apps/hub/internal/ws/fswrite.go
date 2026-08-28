@@ -89,7 +89,7 @@ func (h *Handler) runFileWrite(ctx context.Context, c *hub.Client, workspaceID s
 		if !h.mayMutate(ctx, c, workspaceID, p.Path, "write", log) {
 			return
 		}
-		res, err := h.Files.WriteFile(ctx, workspaceID, p.Path, p.Content, p.Encoding)
+		res, err := h.saveFile(ctx, workspaceID, p.Path, p.Content, p.Encoding)
 		if err != nil {
 			log.Warn("file:write failed", "err", err, "workspace_id", workspaceID, "path", p.Path)
 			h.Hub.SendTo(ctx, c, fileErrorFrame("write", p.Path, err))
@@ -154,6 +154,14 @@ func (h *Handler) runFileWrite(ctx context.Context, c *hub.Client, workspaceID s
 			h.Hub.SendTo(ctx, c, fileErrorFrame("rename", p.From, err))
 			return
 		}
+		if h.Docs != nil {
+			// BOTH ENDS. The buffer describes a path that no longer holds this
+			// file, and a flush of it after the move would recreate the file
+			// somebody just renamed away — at the old path, with the old name,
+			// in the tree they were tidying.
+			h.Docs.Forget(workspaceID, from)
+			h.Docs.Forget(workspaceID, to)
+		}
 		log.Info("file:rename served", "workspace_id", workspaceID, "from", from, "to", to,
 			"duration_ms", time.Since(started).Milliseconds())
 		h.Hub.Broadcast(ctx, workspaceID, hub.MustFrame(contract.ServerFileRenamed, fileRenamedPayload{
@@ -177,6 +185,11 @@ func (h *Handler) runFileWrite(ctx context.Context, c *hub.Client, workspaceID s
 			log.Warn("file:delete failed", "err", err, "workspace_id", workspaceID, "path", p.Path)
 			h.Hub.SendTo(ctx, c, fileErrorFrame("delete", p.Path, err))
 			return
+		}
+		if h.Docs != nil {
+			// Dropped, not flushed: persisting a buffer for a deleted file is
+			// how a delete undoes itself 750 ms later.
+			h.Docs.Forget(workspaceID, rel)
 		}
 		log.Info("file:delete served", "workspace_id", workspaceID, "path", rel, "type", kind,
 			"duration_ms", time.Since(started).Milliseconds())
@@ -215,6 +228,23 @@ func (h *Handler) mayMutate(ctx context.Context, c *hub.Client, workspaceID, raw
 		Message:   fmt.Sprintf("%s is editing this file", holder.Username),
 	}))
 	return false
+}
+
+// saveFile is `file:write`'s one write, routed through the buffer when a
+// buffer for that path is open.
+//
+// THE EXPLICIT SAVE AND THE DEBOUNCED PERSIST WRITE THE SAME FILE IN THE SAME
+// CONTAINER, and they must not interleave: a Ctrl+S that lands between the
+// buffer's read of its own content and its `docker exec` would be overwritten by
+// bytes that predate it, and the user would watch their save disappear.
+// internal/doc serialises the two and reconciles the buffer with what was
+// saved — see Store.Save, which is also where the reason a save does NOT consume
+// a revision is written down.
+func (h *Handler) saveFile(ctx context.Context, workspaceID, path, content, encoding string) (*fs.WriteResult, error) {
+	if h.Docs != nil {
+		return h.Docs.Save(ctx, workspaceID, path, content, encoding)
+	}
+	return h.Files.WriteFile(ctx, workspaceID, path, content, encoding)
 }
 
 // touchLock pushes the holder's TTL forward after a successful write — the

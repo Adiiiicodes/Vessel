@@ -80,6 +80,43 @@ func (s *Service) WriteFile(ctx context.Context, workspaceID, inputPath, content
 	return &WriteResult{Path: rel, Type: "file", Size: info.Size, Revision: info.ModTime.UnixMilli()}, nil
 }
 
+// OverwriteFile replaces the bytes of a file that is already there, in ONE
+// `docker exec`.
+//
+// WHY IT EXISTS BESIDE WriteFile. WriteFile is FOUR execs: a stat to refuse a
+// directory, an mkdir for the parents, the write, and a second stat for the size
+// and mtime it reports to the room. Each one is a process on the host — measured
+// at ~700 ms on the development laptop, so one save is three seconds. That is
+// fine for Ctrl+S, which happens when a person asks for it, and it is not fine
+// for the debounced persist behind `file:change` (internal/doc), which runs 750
+// ms after somebody stops typing and exists precisely so the file on disk keeps
+// up with the editor. Measured on this host: 3.0 s for WriteFile against ~0.7 s
+// for this.
+//
+// The three checks it drops are the three its ONLY caller has already made.
+// internal/doc overwrites a path it READ into a buffer, so the parents exist and
+// it is not a directory; and nothing in the persist path uses the size or the
+// mtime, because a buffer's revision is the hub's counter and not the file's.
+// Anything that has not established those things must use WriteFile.
+func (s *Service) OverwriteFile(ctx context.Context, workspaceID, inputPath, content string) (int64, error) {
+	rel, abs, err := CleanFilePath(inputPath)
+	if err != nil {
+		return 0, err
+	}
+	body := []byte(content)
+	if int64(len(body)) > TextContentCap {
+		return 0, &TooLargeError{Path: rel, Size: int64(len(body)), Limit: TextContentCap}
+	}
+	target, err := s.opt.Resolver.Resolve(ctx, workspaceID)
+	if err != nil {
+		return 0, err
+	}
+	if err := s.putBytes(ctx, target, abs, body); err != nil {
+		return 0, err
+	}
+	return int64(len(body)), nil
+}
+
 // Create makes a new file or directory, and REFUSES to overwrite.
 //
 // The difference from WriteFile is the whole point: `file:create` is "this did

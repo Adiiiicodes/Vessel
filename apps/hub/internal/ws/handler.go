@@ -121,6 +121,14 @@ type Handler struct {
 	// See fs.go. Nil answers the six file events with `not_implemented`.
 	Files FileService
 
+	// Docs is the revision authority for the files somebody has open (T081b):
+	// one buffer per (workspace, path), the counter that orders incremental
+	// edits, and the debounce that puts them on disk. See fschange.go. Nil
+	// answers `file:change` with `not_implemented` and leaves every other file
+	// event reading and writing the container directly, which is what the hub
+	// did through M3.
+	Docs DocStore
+
 	// Collab coalesces cursor and selection updates, owns the typing indicator,
 	// and refreshes the sender's file lock on activity (T071). See collab.go.
 	//
@@ -285,6 +293,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if h.Assist != nil {
 			h.Assist.CloseConnection(client.ID)
 		}
+		// Then the open documents. A buffer is held for as long as somebody has
+		// the file open, so the last tab closing is what puts the unsaved bytes
+		// on disk — and a socket that has gone is a tab that has closed. Before
+		// Unregister for the same reason the terminals are: this connection is
+		// still in the room, and a flush that fails is worth logging against a
+		// workspace that still exists.
+		if h.Docs != nil {
+			h.Docs.CloseConnection(cleanupCtx, client.ID)
+		}
 		h.Hub.Unregister(cleanupCtx, client, hub.ReasonDisconnected)
 		// The notepad LAST and only if the room is now empty: it belongs to the
 		// workspace, not to this connection, and flushing it while somebody else
@@ -424,6 +441,8 @@ func (h *Handler) route(ctx context.Context, c *hub.Client, env contract.Envelop
 	case contract.ClientFileWrite, contract.ClientFileCreate,
 		contract.ClientFileRename, contract.ClientFileDelete:
 		h.handleFileWrite(ctx, c, env, log)
+	case contract.ClientFileChange:
+		h.handleFileChange(ctx, c, env, log)
 	case contract.ClientNotepadUpdate:
 		h.handleNotepad(ctx, c, env, log)
 	case contract.ClientTerminalCreate, contract.ClientTerminalInput,
@@ -542,6 +561,13 @@ func (h *Handler) handleLeave(ctx context.Context, c *hub.Client, env contract.E
 	// still generating against it.
 	if h.Assist != nil {
 		h.Assist.CloseConnection(c.ID)
+	}
+	// A buffer belongs to a room, not to a socket: a connection that has left
+	// the workspace has no business keeping its files in this hub's memory, and
+	// its unsaved bytes belong on disk now rather than whenever somebody
+	// happens to open the file next.
+	if h.Docs != nil {
+		h.Docs.CloseConnection(ctx, c.ID)
 	}
 	h.Hub.Leave(ctx, c, hub.ReasonLeft)
 	h.releaseNotepad(ctx, workspaceID, true)
