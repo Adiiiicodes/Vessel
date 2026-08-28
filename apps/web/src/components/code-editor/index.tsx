@@ -294,16 +294,42 @@ const CodeEditor = memo(function CodeEditor({
       // insert the remote change twice.
       if (!isPrimaryFor(data.path)) return;
 
-      const editor = editorState;
       const monacoInstance = monacoInstanceRef.current;
       if (!monacoInstance) return;
+
+      // THE EDIT GOES TO THE MODEL, NOT THROUGH THE EDITOR — T081.
+      //
+      // `editor.executeEdits` begins with
+      //     if (this._configuration.options.get(EditorOption.readOnly)) {
+      //         // read only editor cannot be modified
+      //         return false;
+      //     }
+      // and read-only is exactly the state of a client that does not hold the
+      // file's lock. So the ONE person who has the file open purely to watch
+      // somebody else work on it — the observer, the reviewer, the pair — was
+      // the one person for whom live editing did not happen. Nothing failed and
+      // nothing logged: `executeEdits` returns a boolean nobody read, so the
+      // frame arrived, the revision advanced, and the text on the screen simply
+      // stayed where it was.
+      //
+      // A model has no `readOnly`; the option belongs to the view and its job is
+      // to stop the USER typing, which it still does. `pushEditOperations` is the
+      // model-level equivalent — same edits, same undo participation, and it
+      // does not consult a view option to decide whether a remote change is
+      // allowed to exist.
+      //
+      // Two browsers is the only place this shows up. A single-client test
+      // holds every lock it opens, so it is never read-only, so it never takes
+      // this branch.
+      const model = getModel(data.path);
+      if (!model) return;
 
       // The contract sends EDITS, not the whole file. codex broadcast the
       // entire content on every keystroke plus an untyped `diff` nothing read,
       // which is what made two people typing overwrite each other.
       skipUpdateRef.current = true;
-      editor.executeEdits(
-        'remote',
+      model.pushEditOperations(
+        null,
         data.edits.map((change) => ({
           range: new monacoInstance.Range(
             change.start.line,
@@ -313,6 +339,7 @@ const CodeEditor = memo(function CodeEditor({
           ),
           text: change.text,
         })),
+        () => null,
       );
       skipUpdateRef.current = false;
     };

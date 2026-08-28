@@ -47,8 +47,32 @@ import {
 /**
  * The default terminal's id. The contract lets the CLIENT choose it so output
  * can be routed before the server has answered; a second tab is a second id.
+ *
+ * IT HAS TO BE UNIQUE WITHIN THE WORKSPACE, not within the tab. The hub keys
+ * ptys by (workspaceId, terminalId) — `sessions map[string]*Session //
+ * workspaceID \x00 terminalID` in apps/hub/internal/pty — so when two people
+ * opened the same workspace, the second panel's `terminal:create {terminalId:
+ * "main"}` came back as `conflict: a terminal with that id is already open`,
+ * and WHICH of the two lost depended on who finished loading first. T081 found
+ * it with two browsers in one room.
+ *
+ * The connection id is the natural discriminator: the hub mints one per socket
+ * and hands it over on `workspace:joined`, which has already happened by the
+ * time this panel mounts (the workbench renders behind `WorkspaceGate`). Eight
+ * hex characters of a uuid is plenty to separate the handful of people who can
+ * be in one workspace, and keeping the `main-` stem means the tab is still
+ * recognisable in a log.
+ *
+ * The bare constant remains the fallback for a store with no connection id —
+ * which is every unit test, and nothing in a running app.
  */
 export const DEFAULT_TERMINAL_ID = 'main';
+
+function defaultTerminalId(connectionId: string | null): string {
+  return connectionId
+    ? `${DEFAULT_TERMINAL_ID}-${connectionId.slice(0, 8)}`
+    : DEFAULT_TERMINAL_ID;
+}
 
 const newTerminalId = () => `t-${Math.random().toString(36).slice(2, 10)}`;
 
@@ -134,12 +158,14 @@ function TerminalTab({
 }
 
 export function TerminalPanel({
-  terminalId = DEFAULT_TERMINAL_ID,
+  terminalId: terminalIdProp,
 }: {
   terminalId?: string;
-}) {
+} = {}) {
   useRenderCount('terminal-panel');
 
+  const connectionId = useWorkspaceStore((s) => s.connectionId);
+  const terminalId = terminalIdProp ?? defaultTerminalId(connectionId);
   const order = useWorkspaceStore((s) => s.terminalOrder);
   const activeId = useWorkspaceStore((s) => s.activeTerminalId);
   const socket = useWorkspaceStore(selectSocket);

@@ -44,9 +44,52 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 // it cannot be HttpOnly, and the real fix is still a Next Route Handler that
 // sets it server-side.
 
-/** Normalise the backend user shape — backend returns `userId`, we expose `id`. */
+/**
+ * Normalise the auth service's user onto the shape the app reads.
+ *
+ * Two fields, and neither is cosmetic. `id` because some responses say `userId`
+ * and every component says `id`. `username` because authd sends `handle` and
+ * NOTHING sends `username` — the avatar strip, the dashboard header and the
+ * notepad's author label all read `user.username`, so before this they rendered
+ * `undefined` for every signed-in user. `handle` is preferred over `name`
+ * deliberately: the hub labels presence, locks and cursors with the handle, and
+ * a user whose avatar says "Ada Lovelace" while the lock badge says
+ * "ada-1787_7618ac" is two people as far as anybody reading the screen knows.
+ */
 function normalizeUser(raw: User): User {
-  return { ...raw, id: raw.userId ?? raw.id };
+  return {
+    ...raw,
+    id: raw.userId ?? raw.id,
+    username: raw.username || raw.handle || raw.name || raw.email || 'unknown',
+  };
+}
+
+/**
+ * The access token, from wherever this response put it.
+ *
+ * THIS IS THE BUG T081 FOUND. `AuthResponse` declared `{message, token, user}`
+ * — the shape of the TypeScript auth implementation deleted in T059 — while the
+ * Go service that replaced it answers `{user, tokens:{accessToken, refreshToken,
+ * expiresIn}}`. `setToken(data.token)` therefore wrote the STRING "undefined"
+ * into localStorage and into the `vessel-token` cookie the middleware gates on.
+ * The result was a login that looked like it worked: the form navigated to
+ * /dashboard, the middleware saw a cookie and let it through, and the first API
+ * call 401'd — so the user landed back on /login with no error to read. It
+ * type-checked because `token` was declared and `undefined` is assignable to a
+ * `string` parameter under no `exactOptionalPropertyTypes`.
+ *
+ * Throwing is the point. A session with no token is not a partial success to be
+ * carried into the app; it is a failure the form can show.
+ */
+function accessTokenOf(data: AuthResponse): string {
+  const token = data.tokens?.accessToken ?? data.token;
+  if (!token) {
+    throw {
+      error: 'The sign-in response carried no access token',
+      status: 500,
+    };
+  }
+  return token;
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -87,23 +130,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (email: string, password: string): Promise<void> => {
     const data = await api.post<AuthResponse>('/auth/login', { email, password });
+    const token = accessTokenOf(data);
     const normalized = normalizeUser(data.user);
 
-    setToken(data.token);
+    setToken(token);
     setStoredUser(normalized);
 
-    setState({ user: normalized, token: data.token, isLoading: false, isAuthenticated: true });
+    setState({ user: normalized, token, isLoading: false, isAuthenticated: true });
   }, []);
 
   const register = useCallback(
     async (email: string, username: string, password: string): Promise<void> => {
-      const data = await api.post<AuthResponse>('/auth/register', { email, username, password });
+      // `name`, not `username`: authd's schema requires `name` and rejects a
+      // body without it with a 400 naming the field. The handle it shows the
+      // rest of the platform is derived server-side from the email and the new
+      // user id, so there is nothing to send for it.
+      const data = await api.post<AuthResponse>('/auth/register', {
+        email,
+        name: username,
+        password,
+      });
+      const token = accessTokenOf(data);
       const normalized = normalizeUser(data.user);
 
-      setToken(data.token);
+      setToken(token);
       setStoredUser(normalized);
 
-      setState({ user: normalized, token: data.token, isLoading: false, isAuthenticated: true });
+      setState({ user: normalized, token, isLoading: false, isAuthenticated: true });
     },
     [],
   );

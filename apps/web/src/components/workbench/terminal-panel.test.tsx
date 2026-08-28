@@ -44,6 +44,16 @@ import { TerminalPanel } from './terminal-panel';
 
 const s = () => useWorkspaceStore.getState();
 
+/**
+ * The id the panel derives for its first terminal, given `seed()`'s connection.
+ *
+ * It is not the bare constant any more. The hub keys ptys by (workspaceId,
+ * terminalId), so a workspace-wide default meant the SECOND browser in a room
+ * had its `terminal:create` refused — see the header of `terminal-panel.tsx`
+ * and the regression test at the bottom of this file.
+ */
+const FIRST = 'main-c-me';
+
 function seed(): FakeSocket {
   const socket = createFakeSocket();
   act(() => {
@@ -68,10 +78,10 @@ describe('the first terminal', () => {
     render(<TerminalPanel />);
 
     expect(framesOf(socket, 'terminal:create')).toEqual([
-      { terminalId: 'main', cols: 80, rows: 24, name: 'bash' },
+      { terminalId: FIRST, cols: 80, rows: 24, name: 'bash' },
     ]);
-    expect(s().activeTerminalId).toBe('main');
-    expect(screen.getByTestId('terminal-tab-main')).not.toBeNull();
+    expect(s().activeTerminalId).toBe(FIRST);
+    expect(screen.getByTestId(`terminal-tab-${FIRST}`)).not.toBeNull();
   });
 
   it('does not ask for a second pty when output re-renders the panel', () => {
@@ -79,7 +89,7 @@ describe('the first terminal', () => {
     render(<TerminalPanel />);
 
     for (let i = 0; i < 10; i += 1) {
-      act(() => s().appendTerminalOutput('main', 'stdout', `line ${i}\n`, i));
+      act(() => s().appendTerminalOutput(FIRST, 'stdout', `line ${i}\n`, i));
     }
 
     expect(framesOf(socket, 'terminal:create')).toHaveLength(1);
@@ -192,32 +202,32 @@ describe('renaming', () => {
     seed();
     render(<TerminalPanel />);
 
-    fireEvent.doubleClick(screen.getByTestId('terminal-tab-main'));
-    const input = screen.getByTestId('terminal-rename-main') as HTMLInputElement;
+    fireEvent.doubleClick(screen.getByTestId(`terminal-tab-${FIRST}`));
+    const input = screen.getByTestId(`terminal-rename-${FIRST}`) as HTMLInputElement;
     fireEvent.change(input, { target: { value: 'build' } });
     fireEvent.keyDown(input, { key: 'Enter' });
 
-    expect(s().terminals.main.name).toBe('build');
-    expect(screen.getByTestId('terminal-tab-main').textContent).toContain('build');
+    expect(s().terminals[FIRST].name).toBe('build');
+    expect(screen.getByTestId(`terminal-tab-${FIRST}`).textContent).toContain('build');
   });
 
   it('Escape leaves the name alone', () => {
     seed();
     render(<TerminalPanel />);
 
-    fireEvent.doubleClick(screen.getByTestId('terminal-tab-main'));
-    const input = screen.getByTestId('terminal-rename-main') as HTMLInputElement;
+    fireEvent.doubleClick(screen.getByTestId(`terminal-tab-${FIRST}`));
+    const input = screen.getByTestId(`terminal-rename-${FIRST}`) as HTMLInputElement;
     fireEvent.change(input, { target: { value: 'discarded' } });
     fireEvent.keyDown(input, { key: 'Escape' });
 
-    expect(s().terminals.main.name).toBe('bash');
+    expect(s().terminals[FIRST].name).toBe('bash');
   });
 
   it('refuses a blank name rather than showing a nameless tab', () => {
     seed();
     render(<TerminalPanel />);
-    act(() => s().renameTerminal('main', '   '));
-    expect(s().terminals.main.name).toBe('bash');
+    act(() => s().renameTerminal(FIRST, '   '));
+    expect(s().terminals[FIRST].name).toBe('bash');
   });
 });
 
@@ -227,9 +237,42 @@ describe('the error detective', () => {
     render(<TerminalPanel />);
     expect(screen.queryByTestId('error-detective')).toBeNull();
 
-    act(() => s().setTerminalExit('main', 2));
-    fireEvent.click(screen.getByTestId('terminal-diagnose-main'));
+    act(() => s().setTerminalExit(FIRST, 2));
+    fireEvent.click(screen.getByTestId(`terminal-diagnose-${FIRST}`));
 
     expect(screen.getByTestId('error-detective')).not.toBeNull();
+  });
+});
+
+describe('two people, one workspace', () => {
+  it('does not ask the hub for the same terminal id twice', () => {
+    // THE T081 REGRESSION. `sessions map[string]*Session // workspaceID \x00
+    // terminalID` (apps/hub/internal/pty) means a terminal id is unique per
+    // WORKSPACE, not per browser. Both panels asked for 'main', so the second
+    // one's `terminal:create` came back as
+    // `conflict: a terminal with that id is already open` — and which of the two
+    // people lost their terminal depended on who finished loading first. Two
+    // real browsers in one room is the only place this shows up, which is why a
+    // suite this thorough did not have it.
+    const first = seed();
+    render(<TerminalPanel />);
+    const idA = (framesOf(first, 'terminal:create')[0] as { terminalId: string })
+      .terminalId;
+
+    cleanup();
+    act(() => useWorkspaceStore.getState().reset());
+
+    const socketB = createFakeSocket();
+    act(() => {
+      s().setSocket(socketB.socket);
+      s().setIdentity({ userId: 'u2', username: 'ada' }, 'c-ada-99');
+    });
+    render(<TerminalPanel />);
+    const idB = (framesOf(socketB, 'terminal:create')[0] as { terminalId: string })
+      .terminalId;
+
+    expect(idA).toBe('main-c-me');
+    expect(idB).toBe('main-c-ada-99');
+    expect(idA).not.toBe(idB);
   });
 });

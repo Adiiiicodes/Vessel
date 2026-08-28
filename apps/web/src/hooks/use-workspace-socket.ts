@@ -64,15 +64,36 @@ import {
 } from '@/lib/socket';
 import { useWorkspaceStore } from '@/stores/workspace';
 
-/** The `GET /projects/:id` body. The API still calls a workspace a project. */
-interface ProjectResponse {
-  project: {
-    projectId: string;
-    name: string;
-    teamId: string;
-    type: string;
-    container?: { status?: string; error?: string };
-  };
+/**
+ * The `GET /projects/:id` body. The API still calls a workspace a project.
+ *
+ * IT IS THE PROJECT ROW, FLAT. This interface used to declare
+ * `{ project: { projectId, name, teamId, type } }` — the shape of the platform
+ * this frontend was first built for — and the API answers with
+ * `{ id, title, status, engine, platform, container:{…}, messages:[…] }` at the
+ * top level (`ProjectDetailSchema`, apps/api/…/project.dto.ts). So
+ * `const { project } = …` bound `undefined`, `project.projectId` threw a
+ * TypeError inside the try, and the catch retried three times before settling on
+ * "Failed to load the workspace." — a page that could never open against the
+ * real API, and the reason T083–T089 all had to stub this one route.
+ *
+ * There is deliberately no `teamId` here: the API does not expose one on either
+ * the detail or the list response. It is carried as '' rather than invented,
+ * and `ProjectMeta.teamId` is only ever written, never read.
+ */
+interface ProjectDetailResponse {
+  id: string;
+  title: string;
+  status: string;
+  /** 'web' | 'mobile' | 'both' | null — which generation engine owns it. */
+  engine?: string | null;
+  /** Supersedes `engine` post-cutover; the more reliable signal of the two. */
+  platform?: string | null;
+  container?: {
+    status?: string | null;
+    previewUrl?: string | null;
+    port?: number | null;
+  } | null;
 }
 
 const JOIN_TIMEOUT_MS = 15_000;
@@ -235,6 +256,34 @@ function buildHandlers(): Registration[] {
         // Only the person who pressed Ctrl+S wants to be told about it.
         if (data.writtenBy.userId === s.self?.userId) {
           toast.success(`Saved ${data.path.split('/').pop() ?? data.path}`);
+          return;
+        }
+
+        // SOMEBODY ELSE SAVED A FILE WE HAVE OPEN — T081.
+        //
+        // The frame carries a size and a revision and NO CONTENT, so a client
+        // that recorded the revision and stopped there went on showing text
+        // that no longer existed on disk. Two browsers found it: the file in the
+        // container changed, both were told, and the observer's editor did not
+        // move — and could not be made to, because reopening the tab is a no-op
+        // for a file that is already open (`useFileLocks.openFile` returns
+        // early), so there was no gesture that fetched it.
+        //
+        // Asking for the bytes is what closes it. `file:read` needs no lock, and
+        // the cost is one read per SAVE per observer — bounded by how often
+        // people press Ctrl+S, not by how fast they type.
+        //
+        // A DIRTY buffer is still safe: `setFileContent` writes the store's
+        // copy, and the editor's content-sync effect refuses to overwrite a file
+        // with unsaved changes. The observer keeps their edits and their tab
+        // stops lying about the rest of the file.
+        //
+        // This is not live collaborative editing and is not a substitute for it
+        // — `file:change` is answered `not_implemented` by the hub, so a
+        // KEYSTROKE still reaches nobody. It is save-granularity sync, which is
+        // what this deployment can actually do today.
+        if (s.openFiles[data.path]) {
+          s.socket?.emit(ClientEvents.FileRead, { path: data.path });
         }
       },
     ],
@@ -344,8 +393,30 @@ function buildHandlers(): Registration[] {
     // ── lifecycle ──
     [
       ServerEvents.WorkspaceStatus,
-      (data: WorkspaceStatusPayload) =>
-        store().setContainerState(data.state, data.previewUrl),
+      (data: WorkspaceStatusPayload) => {
+        const s = store();
+        const before = s.containerState;
+        s.setContainerState(data.state, data.previewUrl);
+
+        // THE WORKSPACE CAN WAKE UP UNDERNEATH THIS PAGE — T081.
+        //
+        // Joining a workspace whose container the reaper has stopped makes the
+        // hub RESUME it (T073) and answer everything else in the meantime with
+        // `workspace_not_running`. The `file:tree` this hook emits on join is
+        // one of those: the explorer gets `file:error`, and then nothing ever
+        // asks again, because T089 deliberately removed the refetch-per-event
+        // that used to re-walk the container's filesystem for every broadcast.
+        // The result was an explorer stuck on "Loading files…" over a workspace
+        // that was, by then, perfectly awake.
+        //
+        // A transition INTO `running` is the one moment where asking again
+        // cannot become a storm: it happens once per wake, and a workspace that
+        // was already running when we joined never takes this branch (the state
+        // arrives on `workspace:joined` before any status frame).
+        if (data.state === 'running' && before !== 'running') {
+          s.socket?.emit(ClientEvents.FileTree, {});
+        }
+      },
     ],
     [
       ServerEvents.WorkspaceError,
@@ -401,22 +472,22 @@ export function useWorkspaceSocket(workspaceId: string): void {
       store().setConnection(isRetry ? 'reconnecting' : 'connecting');
 
       try {
-        const { project } = await api.get<ProjectResponse>(`/projects/${workspaceId}`);
+        const detail = await api.get<ProjectDetailResponse>(`/projects/${workspaceId}`);
         if (!mounted) return;
 
         store().setProject({
-          projectId: project.projectId,
-          name: project.name,
-          teamId: project.teamId,
-          type: project.type,
+          projectId: detail.id,
+          name: detail.title,
+          // Not on the wire. See the note on ProjectDetailResponse.
+          teamId: '',
+          type: detail.platform ?? detail.engine ?? 'web',
         });
 
         // No container ⇒ nothing to edit or run. The dashboard already refuses
         // to open an errored project; this covers a shared link straight to the
         // workspace URL.
-        if (project.container?.status === 'error') {
+        if (detail.container?.status === 'error') {
           const message =
-            project.container.error ||
             'Container setup failed. Please recreate the project.';
           store().setConnection('error', message);
           toast.error(message);

@@ -45,7 +45,14 @@ COPY packages/shared/package.json packages/shared/
 
 # `@vessel/web...` is the app AND its workspace dependencies — it keeps the
 # API's own dependency tree (aws-sdk, dockerode, bcrypt) out of this image.
+#
+# PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD, because `--filter` installs devDependencies
+# and @vessel/web has @playwright/test among them (the e2e suite, T081). Its
+# postinstall would pull ~500 MB of browser builds into an image whose only job
+# is to run `next dev`, and would make this build need the network for something
+# it never executes. The browsers live on the machine that runs the suite.
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
+    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
     pnpm install --frozen-lockfile --filter @vessel/web...
 
 # ── the contract ─────────────────────────────────────────────────────────────

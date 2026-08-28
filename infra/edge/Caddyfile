@@ -36,6 +36,73 @@ api.vessel.localhost {
 	# longer the API's either: it belongs to vessel-hub :4100, in the block
 	# below this one.
 	handle /auth/* {
+		# ── CORS, and why it is HERE and not in authd (T081) ─────────────
+		#
+		# THE WEB APP COULD NOT SIGN IN. `apps/auth` has no CORS layer at
+		# all — `grep -ri origin apps/auth --include=*.go` finds a comment
+		# and a cookie — so its router answered the browser's preflight
+		#
+		#     OPTIONS /auth/login   Origin: https://app.vessel.localhost
+		#     → 405 {"code":"METHOD_NOT_ALLOWED",
+		#            "message":"OPTIONS is not allowed on /auth/login"}
+		#
+		# with no `Access-Control-Allow-Origin` on it, while the API one
+		# `handle` block down answers the same preflight 204 with the full
+		# set. The app is served from `app.vessel.localhost` and the auth
+		# routes from `api.vessel.localhost`, so EVERY call from the login
+		# form is cross-origin by construction of this very file, and the
+		# browser refused all of them: "Failed to fetch", no request on the
+		# wire, no line in any server log. Two browsers could not join a
+		# workspace because neither could get a token (T081).
+		#
+		# T079 saw half of this and read it as deployment noise —
+		# "/auth/refresh and /auth/logout answer 401 WITHOUT CORS headers,
+		# so the browser blocks the response body" — because its check
+		# stubbed /auth/me and never sent a preflighted POST.
+		#
+		# THE PERMANENT HOME IS `apps/auth/internal/httpapi`, beside the
+		# rate limiter, reading the `CORS_ORIGINS` that authd's own env_file
+		# already carries. It is here instead because that is a Go change
+		# and an image build, and this host is at 98% of its disk; a
+		# Caddyfile edit needs neither. Whoever moves it should delete this
+		# block in the same commit.
+		#
+		# The ops use `>` (SET, not add) for exactly that handover: if authd
+		# grows its own CORS layer while this is still here, the browser
+		# still sees ONE of each header rather than two, and duplicated
+		# `Access-Control-Allow-Origin` fails CORS outright.
+		#
+		# The origin is ECHOED, never `*`, and only from an allow-list:
+		# `Access-Control-Allow-Credentials: true` is required for the
+		# refresh cookie to ride along on `POST /auth/refresh`, and a
+		# wildcard origin is invalid with credentials. The three entries
+		# mirror the API's own `CORS_ORIGINS` (infra/compose,
+		# docker-compose.yml) — the edge origin plus the two `next dev`
+		# ports for running the frontend outside the stack.
+		@auth_cors header_regexp authorigin Origin ^(https://app\.vessel\.localhost|http://localhost:3000|http://localhost:3001)$
+		header @auth_cors {
+			>Access-Control-Allow-Origin {http.request.header.Origin}
+			>Access-Control-Allow-Credentials true
+			>Access-Control-Allow-Methods "GET, POST, OPTIONS"
+			>Access-Control-Allow-Headers "Content-Type, Authorization"
+			>Access-Control-Max-Age 86400
+			>Vary Origin
+			# The header ops have to be applied when the response is written,
+			# not when this handler runs: the upstream's own headers are
+			# copied over the ResponseWriter afterwards and would erase them.
+			defer
+		}
+
+		# The preflight is answered HERE and never forwarded. authd's router
+		# has no OPTIONS handler to reach, and its rate limiter counts what
+		# does reach it — a preflight per login would halve the 10/min the
+		# contract sets for a login.
+		@auth_preflight {
+			method OPTIONS
+			header_regexp authorigin2 Origin ^(https://app\.vessel\.localhost|http://localhost:3000|http://localhost:3001)$
+		}
+		respond @auth_preflight 204
+
 		reverse_proxy auth:4000 {
 			# The refresh cookie is set for the host the BROWSER asked for, so
 			# a rewritten Host here would issue it for `auth` and the browser

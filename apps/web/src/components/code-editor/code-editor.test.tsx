@@ -10,6 +10,12 @@
  * at all, once the editor exists". Monaco itself is replaced by a stub that
  * calls `onMount` the way the real one does; what is under test is this
  * component's wiring, not theirs.
+ *
+ * T081 added the second half of the same question: attached, and applied to
+ * WHAT. A remote edit used to go through `editor.executeEdits`, which monaco
+ * refuses outright on a read-only editor — the state of everyone who does not
+ * hold the file's lock, which is to say every observer. It goes to the model
+ * now, and the last case below is the one two browsers found.
  */
 import { render, act, cleanup } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -33,6 +39,8 @@ const stub = vi.hoisted(() => {
     // T086 registers a focus listener to decide which editor group is active.
     onDidFocusEditorWidget: vi.fn(() => ({ dispose: vi.fn() })),
   };
+  // The open file's model. Remote edits land here, not on the editor.
+  const model = { pushEditOperations: vi.fn() };
   class Range {
     constructor(
       readonly startLineNumber: number,
@@ -41,7 +49,19 @@ const stub = vi.hoisted(() => {
       readonly endColumn: number,
     ) {}
   }
-  return { editor, monaco: { Range }, mounts: { count: 0 } };
+  return { editor, model, monaco: { Range }, mounts: { count: 0 } };
+});
+
+// Only `getModel` is replaced. The registry's real disposal bookkeeping still
+// runs, because this component retains and releases it on mount and unmount and
+// a stub for that would test the stub.
+vi.mock('./model-registry', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./model-registry')>();
+  return {
+    ...actual,
+    getModel: (path: string | null) =>
+      path === 'src/app.ts' ? stub.model : undefined,
+  };
 });
 
 // The real package fetches the whole of monaco-editor at runtime. As far as
@@ -92,6 +112,18 @@ const REMOTE_EVENTS = [
   ServerEvents.PresenceLeft,
 ];
 
+function remoteChange(): FileChangedPayload {
+  return {
+    path: FILE,
+    revision: 4,
+    edits: [
+      { start: { line: 1, column: 1 }, end: { line: 1, column: 1 }, text: 'hello' },
+    ],
+    userId: 'u2',
+    connectionId: 'c2',
+  };
+}
+
 function renderEditor(socket: ReturnType<typeof createFakeSocket>) {
   return render(
     <CodeEditor
@@ -117,28 +149,50 @@ describe('CodeEditor remote listeners', () => {
     }
   });
 
-  it('applies a remote edit to the editor', () => {
+  it('applies a remote edit to the open file’s model', () => {
     const fake = createFakeSocket();
     renderEditor(fake);
 
-    const change: FileChangedPayload = {
-      path: FILE,
-      revision: 4,
-      edits: [
-        { start: { line: 1, column: 1 }, end: { line: 1, column: 1 }, text: 'hello' },
-      ],
-      userId: 'u2',
-      connectionId: 'c2',
-    };
-    act(() => fake.dispatch(ServerEvents.FileChanged, change));
+    act(() => fake.dispatch(ServerEvents.FileChanged, remoteChange()));
 
-    expect(stub.editor.executeEdits).toHaveBeenCalledTimes(1);
-    const [source, edits] = stub.editor.executeEdits.mock.calls[0] as [
-      string,
-      Array<{ text: string }>,
+    expect(stub.model.pushEditOperations).toHaveBeenCalledTimes(1);
+    const [before, edits] = stub.model.pushEditOperations.mock.calls[0] as [
+      unknown,
+      Array<{ text: string; range: { startLineNumber: number } }>,
     ];
-    expect(source).toBe('remote');
+    expect(before).toBeNull();
+    expect(edits).toHaveLength(1);
     expect(edits[0].text).toBe('hello');
+    expect(edits[0].range.startLineNumber).toBe(1);
+    // And NOT through the editor, which is the thing that used to be true and
+    // is the reason an observer never saw anybody else type.
+    expect(stub.editor.executeEdits).not.toHaveBeenCalled();
+  });
+
+  it('applies a remote edit even when the editor is read-only', () => {
+    // THE T081 REGRESSION. `readOnly` is set for exactly one reason: somebody
+    // else holds this file's lock. `editor.executeEdits` returns false without
+    // doing anything in that state ("read only editor cannot be modified"), so
+    // the person watching — the only person who cannot type — was also the only
+    // person who never saw a remote edit arrive. A model has no readOnly.
+    const fake = createFakeSocket();
+    render(
+      <CodeEditor
+        groupId="left"
+        monacoRef={vi.fn()}
+        editorRef={vi.fn()}
+        cursorPosition={vi.fn()}
+        setCode={vi.fn()}
+        socket={fake.socket}
+        currentFile={FILE}
+        readOnly
+      />,
+    );
+
+    act(() => fake.dispatch(ServerEvents.FileChanged, remoteChange()));
+
+    expect(stub.editor.updateOptions).toHaveBeenCalledWith({ readOnly: true });
+    expect(stub.model.pushEditOperations).toHaveBeenCalledTimes(1);
   });
 
   it('ignores an edit to a file that is not open', () => {
@@ -157,7 +211,7 @@ describe('CodeEditor remote listeners', () => {
       } satisfies FileChangedPayload),
     );
 
-    expect(stub.editor.executeEdits).not.toHaveBeenCalled();
+    expect(stub.model.pushEditOperations).not.toHaveBeenCalled();
   });
 
   it('draws a remote caret', () => {

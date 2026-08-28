@@ -20,11 +20,19 @@ import { useWorkspaceStore } from '@/stores/workspace';
 const harness = vi.hoisted(() => ({
   socket: null as FakeSocket | null,
   replace: (path: string) => void path,
+  // THE REAL `GET /projects/:id` BODY — the project row, flat. This stub used
+  // to be `{projectId, name, teamId, type}` wrapped in a `project` key, which
+  // is the shape of the platform apps/web was first built for and not the shape
+  // apps/api sends (`ProjectDetailSchema`: `{id, title, status, engine,
+  // platform, container, messages}`). A stub that agrees with the code instead
+  // of with the server is how a hook that always threw kept a green suite.
   project: {
-    projectId: 'ws-1',
-    name: 'demo',
-    teamId: 't-1',
-    type: 'node',
+    id: 'ws-1',
+    title: 'demo',
+    status: 'ready',
+    engine: 'web',
+    platform: null,
+    container: { status: 'running', previewUrl: null, port: 3000 },
   } as Record<string, unknown>,
 }));
 
@@ -34,7 +42,7 @@ vi.mock('next/navigation', () => ({
 }));
 
 vi.mock('@/lib/api-client', () => ({
-  api: { get: vi.fn(async () => ({ project: harness.project })) },
+  api: { get: vi.fn(async () => harness.project) },
   getToken: () => 'a-token',
 }));
 
@@ -85,7 +93,14 @@ async function mount() {
 
 beforeEach(() => {
   useWorkspaceStore.getState().reset();
-  harness.project = { projectId: 'ws-1', name: 'demo', teamId: 't-1', type: 'node' };
+  harness.project = {
+    id: 'ws-1',
+    title: 'demo',
+    status: 'ready',
+    engine: 'web',
+    platform: null,
+    container: { status: 'running', previewUrl: null, port: 3000 },
+  };
 });
 
 afterEach(cleanup);
@@ -111,25 +126,37 @@ describe('joining', () => {
     expect(Object.keys(s.locks)).toEqual(['src/app.ts']);
     expect(s.notepadVersion).toBe(2);
     expect(s.containerState).toBe('running');
-    expect(s.project?.teamId).toBe('t-1');
+    // The detail response carries no team id — see ProjectDetailResponse.
+    expect(s.project).toEqual({
+      projectId: 'ws-1',
+      name: 'demo',
+      teamId: '',
+      type: 'web',
+    });
   });
 
   it('refuses to connect to a workspace whose container errored', async () => {
     const seen: string[] = [];
     harness.replace = (path) => void seen.push(path);
     harness.project = {
-      projectId: 'ws-1',
-      name: 'demo',
-      teamId: 't-1',
-      type: 'node',
-      container: { status: 'error', error: 'image build failed' },
+      id: 'ws-1',
+      title: 'demo',
+      status: 'ready',
+      engine: 'web',
+      platform: null,
+      // `container.error` is not in ProjectDetailSchema — fast-json-stringify
+      // strips anything the schema does not name — so the message is this
+      // client's, not the API's.
+      container: { status: 'error', previewUrl: null, port: null },
     };
 
     await mount();
 
     expect(seen).toEqual(['/dashboard']);
     expect(useWorkspaceStore.getState().connection).toBe('error');
-    expect(useWorkspaceStore.getState().connectionError).toBe('image build failed');
+    expect(useWorkspaceStore.getState().connectionError).toBe(
+      'Container setup failed. Please recreate the project.',
+    );
     expect(harness.socket!.emitted).toHaveLength(0);
     harness.replace = () => {};
   });
@@ -199,6 +226,60 @@ describe('inbound frames', () => {
     const file = useWorkspaceStore.getState().openFiles['src/main.ts'];
     expect(file.dirty).toBe(false);
     expect(file.revision).toBe(2);
+    // Our OWN save. Nothing to fetch — we have the bytes; we sent them.
+    expect(
+      fake.emitted.filter((e) => e.event === 'file:read'),
+    ).toHaveLength(0);
+  });
+
+  it('asks for the bytes when SOMEBODY ELSE saves a file we have open', async () => {
+    // T081, found with two browsers. `file:written` carries a size and a
+    // revision and no content, so an observer recorded the new revision and
+    // carried on rendering text that no longer existed on disk — with no
+    // gesture that would fetch it, because reopening an already-open tab is a
+    // no-op. The file in the container had changed and the screen had not.
+    await mount();
+    const fake = harness.socket!;
+    act(() => fake.dispatch(ServerEvents.WorkspaceJoined, joined()));
+
+    act(() => {
+      const s = useWorkspaceStore.getState();
+      s.openFile('src/main.ts');
+      s.setFileContent('src/main.ts', 'before', 1);
+    });
+
+    act(() =>
+      fake.dispatch(ServerEvents.FileWritten, {
+        path: 'src/main.ts',
+        size: 6,
+        revision: 9,
+        writtenBy: { userId: 'u2', username: 'ada' },
+      }),
+    );
+
+    expect(fake.emitted.filter((e) => e.event === 'file:read')).toEqual([
+      { event: 'file:read', payload: { path: 'src/main.ts' } },
+    ]);
+  });
+
+  it('does not chase a file nobody here has open', async () => {
+    // The broadcast reaches everyone in the workspace. A client that re-read
+    // every path anybody saved would turn one person's `pnpm format` into a
+    // `docker exec cat` per file per browser in the room.
+    await mount();
+    const fake = harness.socket!;
+    act(() => fake.dispatch(ServerEvents.WorkspaceJoined, joined()));
+
+    act(() =>
+      fake.dispatch(ServerEvents.FileWritten, {
+        path: 'src/never-opened.ts',
+        size: 1,
+        revision: 3,
+        writtenBy: { userId: 'u2', username: 'ada' },
+      }),
+    );
+
+    expect(fake.emitted.filter((e) => e.event === 'file:read')).toHaveLength(0);
   });
 
   it('opens a locked file read-only instead of refusing to show it', async () => {
