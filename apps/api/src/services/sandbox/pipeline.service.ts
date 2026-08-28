@@ -7,7 +7,6 @@ import type { AppConfig } from '../../config/index.js';
 import type { StorageService } from './storage.service.js';
 import type { ContainerService, WarmContainerPool } from './container.service.js';
 import { isBuiltin } from 'node:module';
-import { randomUUID } from 'node:crypto';
 import {
   resolveImageAssets,
   renderImageAssetsPrompt,
@@ -43,15 +42,13 @@ import {
 } from './verify-build.js';
 import { GenerationCancelRegistry } from './cancel-registry.js';
 import {
-  detectClonedRepoRunner,
   type DevServerStrategy,
 } from './dev-server.strategy.js';
 import {
   detectStack,
   type StackDetection,
 } from './stack-detector.js';
-import { introspectRuntime, type IntrospectPhase, type RuntimeInfo } from './runtime-introspector.js';
-import { buildCleanEnvDetachedCommand } from './install-runner.js';
+import { type IntrospectPhase, type RuntimeInfo } from './runtime-introspector.js';
 import { VolumeService } from './volume.service.js';
 import {
   EXPO_WEB_TRIO,
@@ -102,7 +99,6 @@ import {
   tsOnlyFinding,
   tsOnlyGateWorkspaces,
 } from './ts-only-gate.js';
-import { requiresDevServerRestart, ChangedFileTracker } from './dev-server-restart.js';
 import { SideCallRecorder, type SpendStage } from '../usage/side-call-recorder.js';
 import {
   type VisionVerdict,
@@ -116,8 +112,6 @@ import {
 } from './app-credentials.js';
 import { envWriteVerified } from './env-file-write.js';
 import {
-  summarizeTimeline,
-  renderTimeline,
   type TimelineEntry,
 } from './resume-timeline.js';
 
@@ -130,12 +124,27 @@ import {
   readDataIntentMode,
 } from '../generation/questions/data-intent.js';
 import type { Question } from '../generation/questions/questions.types.js';
-import { buildProjectContextPrimer } from './project-context.js';
 import { WORKSPACE_USER } from './workspace-user.js';
+import { runRefinementAstra } from '../run/refine.js';
+import {
+  armLatePreviewWatcher,
+  armMobileLaneWatcher,
+  cancelMobileLaneWatcher,
+  deferUnbootableLatch,
+  detectResumeLayout,
+  devServerProcessAlive,
+  failUnbootableWorkspace,
+  hydrateAndBootPreview,
+  hydrateAndBootPreviewInner,
+} from '../run/resume-boot.js';
+import {
+  introspectClonedRuntime,
+  provisionDevWorkspace,
+  waitForEngineServices,
+} from '../run/dev-workspace.js';
 import {
   SCROLL_VIDEO_FINALIZE_GRACE_MS,
   sceneBlockEligible,
-  sceneMatchIsFallback,
   scrollVideoEligible,
   userRequestedFilm,
 } from '../run/media-policy.js';
@@ -176,9 +185,6 @@ import {
   restructureExistingEngineDir,
 } from '../run/layout.js';
 import { PINNED_HEAL_DEP_VERSIONS } from './heal-pins.js';
-import {
-  isWorkspaceNotBootableError,
-} from './workspace-bootable.js';
 import { bootPreviewBestEffort } from '../run/boot.js';
 import {
   TERMINAL_LATCH_MAX,
@@ -251,7 +257,6 @@ export type Lane = 'web' | 'mobile';
 import { resolveSandboxContainer } from './container-launcher.js';
 import {
   buildPreviewUrl,
-  buildMobilePreviewUrl,
 } from '../../utils/preview-url.util.js';
 import {
   planRestructure,
@@ -864,18 +869,6 @@ try {
 // The once-only latch's bound moved with the latch, into run/finalize.ts.
 export { TERMINAL_LATCH_MAX } from '../run/finalize.js';
 
-/**
- * FIX-1a — bounds on the late-registration mobile-lane watcher. 10 minutes is
- * generous relative to the observed 42-161s PER ATTEMPT cold Metro re-bundle
- * (several attempts, plus the heal loop's own restarts, can plausibly exceed
- * the primary 180s readiness budget without indicating a truly dead lane);
- * bounded so a genuinely broken lane still goes terminal instead of polling
- * forever. 12s between polls is cheap (one `GET /` on the host) and frequent
- * enough that the user doesn't wait much past the moment Metro actually binds.
- */
-const MOBILE_LANE_WATCHER_MAX_MS = 10 * 60_000;
-const MOBILE_LANE_WATCHER_POLL_MS = 12_000;
-
 /** Read a positive-integer millisecond budget from the env, falling back to `fallback`. */
 function envMs(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -911,25 +904,6 @@ const DEV_SERVER_READY_TIMEOUT_MS = envMs('PREVIEW_READY_TIMEOUT_MS', 180_000);
 const EXPO_READY_TIMEOUT_MS = envMs('EXPO_PREVIEW_READY_TIMEOUT_MS', 420_000);
 const READY_PROGRESS_GRACE_MS = envMs('PREVIEW_READY_PROGRESS_GRACE_MS', 60_000);
 const READY_PROGRESS_MAX_EXTENSIONS = envMs('PREVIEW_READY_PROGRESS_MAX_EXTENSIONS', 3);
-
-/**
- * FIX-A4 — sentinel-prefixed dev-server process probe.
- *
- * The "is this lane still alive?" question is asked from paths whose `exec` is
- * frequently a stub, so the answer must not be inferable from arbitrary output:
- * every matched `ps` line is prefixed with this token and ONLY prefixed lines
- * count. An exec that returns something else (or nothing) reads as "not alive",
- * which is the conservative direction — it latches the failure exactly as before.
- */
-const DEV_PROC_SENTINEL = 'MD_DEVPROC ';
-
-/** `ps` for a live dev server/bundler, prefixing each hit with DEV_PROC_SENTINEL. */
-function buildDevServerAliveProbe(): string {
-  return (
-    "ps aux | grep -E '[e]xpo start|[m]etro|[n]ext dev|[n]ext-server|[n]pm run dev|[v]ite|[p]ython3 -m http.server' " +
-    `| head -5 | sed 's|^|${DEV_PROC_SENTINEL}|' || true`
-  );
-}
 
 /**
  * Split a dev-server launch command we produced — `[<env> ]nohup <cmd> > <log>
@@ -1115,18 +1089,9 @@ export function companionBackendEngine(opts: {
   return opts.isDual ? 'web' : 'mobile';
 }
 
-/**
- * Parse the `.vessel-motion` marker stageStarterTemplate writes beside a staged
- * workspace. This is the ONLY reliable source of a built app's motion level:
- * 'animated' and '3d' stage the SAME template, so package.json cannot tell them
- * apart, and a cloned user repo can declare gsap/framer-motion while having none
- * of our components. Anything unrecognized ⇒ 'standard' (⇒ unchanged prompt).
- * Exported for unit testing.
- */
-export function parseMotionMarker(raw: string): MotionLevel {
-  const found = /(standard|animated|3d)/.exec(raw.trim())?.[1];
-  return (found as MotionLevel | undefined) ?? 'standard';
-}
+// The `.vessel-motion` marker parser moved to run/refine.ts, which is the only
+// caller left once staging owns writing it. Re-exported for motion-routing.test.ts.
+export { parseMotionMarker } from '../run/refine.js';
 
 // The scroll film's pure rules moved to run/media-policy.ts, beside the I/O in
 // run/media.ts that acts on them. Re-exported: scroll-video-wiring.test.ts and
@@ -1231,7 +1196,7 @@ export { WORKSPACE_USER, containerUserForUid } from './workspace-user.js';
 export { buildRestructureScript, classifyRestructureOutcome } from './workspace-layout.js';
 
 export class SandboxPipelineService {
-  private readonly volumes: VolumeService;
+  readonly volumes: VolumeService;
   readonly neon: NeonClient;
   /**
    * HOST-SIDE database access for schema verification + the DDL fallback apply.
@@ -1254,7 +1219,7 @@ export class SandboxPipelineService {
    * the container it was armed for is no longer the project's live one. See
    * armMobileLaneWatcher.
    */
-  private readonly mobileLaneWatchers = new Map<string, AbortController>();
+  readonly mobileLaneWatchers = new Map<string, AbortController>();
   /**
    * FIX-A4 — the same shape as `mobileLaneWatchers` but for the PRIMARY preview
    * port, armed when a readiness budget expires on a lane whose dev server is
@@ -1262,7 +1227,7 @@ export class SandboxPipelineService {
    * a mobile-lane watcher (its own port) and a late primary-preview watcher, and
    * arming one must never cancel the other. See armLatePreviewWatcher.
    */
-  private readonly latePreviewWatchers = new Map<string, AbortController>();
+  readonly latePreviewWatchers = new Map<string, AbortController>();
   /**
    * ONE {@link RunContext} per project with a run in flight.
    *
@@ -3484,74 +3449,7 @@ export class SandboxPipelineService {
     analysis: AnalysisResult,
     opts: { onPhase?: (phase: IntrospectPhase) => void } = {},
   ): Promise<RuntimeInfo> {
-    try {
-      const exec = (cmd: string): Promise<{ stdout: string; stderr: string; exitCode: number }> =>
-        this.container.execCapture(containerId, cmd);
-
-      const filesOut = await exec(
-        "find /app -maxdepth 3 -type f -not -path '*/node_modules/*' -not -path '*/.git/*' -printf '%P\\n' 2>/dev/null | head -800",
-      );
-      const files = new Set(filesOut.stdout.split('\n').map((s) => s.trim()).filter(Boolean));
-
-      const pkgRaw = (await exec('cat /app/package.json 2>/dev/null || true')).stdout;
-      let packageJson: Parameters<typeof detectClonedRepoRunner>[0]['packageJson'] = null;
-      if (pkgRaw.trim()) {
-        try {
-          packageJson = JSON.parse(pkgRaw) as NonNullable<typeof packageJson>;
-        } catch {
-          packageJson = null;
-        }
-      }
-      const reqTxt = (await exec('cat /app/requirements.txt 2>/dev/null || true')).stdout || null;
-      const pyproject = (await exec('cat /app/pyproject.toml 2>/dev/null || true')).stdout || null;
-
-      const runner = detectClonedRepoRunner({
-        files,
-        packageJson,
-        manifests: { requirementsTxt: reqTxt, pyprojectToml: pyproject, goMod: null },
-      });
-
-      const result = await introspectRuntime(
-        {
-          exec,
-          // SECURITY: the boot runs the cloned repo's OWN start script — just as
-          // untrusted as the install — so scrub the container's platform secrets
-          // (env -i + allowlist) before launching it, exactly like the install.
-          startDevServer: (cmd: string): Promise<void> =>
-            this.container.execDetached(containerId, buildCleanEnvDetachedCommand(cmd, { cwd: '/app' })),
-          ...(opts.onPhase ? { onPhase: opts.onPhase } : {}),
-        },
-        {
-          runner,
-          files,
-          candidateRoutes: analysis.present.routes.map((r) => ({ method: r.method, path: r.path })),
-          bootTimeoutSeconds: 45,
-          logPath: '/app/.dev.log',
-        },
-      );
-
-      // Adopt a runtime-discovered schema only when static analysis found none.
-      if (analysis.present.db_schema.length === 0 && result.db_schema.length > 0) {
-        analysis.present.db_schema = result.db_schema;
-      }
-
-      this.log.info(
-        {
-          containerId,
-          runtime_ran: result.runtime.ran,
-          reason: result.runtime.reason,
-          services: result.runtime.services_started,
-          live_routes: result.live_routes.length,
-          reachable: result.live_routes.filter((r) => r.reachable).length,
-          detected_runtime: runner.runtime,
-        },
-        'partial_gen_runtime_introspect',
-      );
-      return result.runtime;
-    } catch (err) {
-      this.log.warn({ err, containerId }, 'partial_gen_runtime_introspect_failed');
-      return { ran: false, reason: 'runtime introspection unavailable', services_started: [], health: [] };
-    }
+    return await introspectClonedRuntime(this, containerId, analysis, opts);
   }
 
   /**
@@ -3559,7 +3457,7 @@ export class SandboxPipelineService {
    * check `OpencodeClient.ping()` uses (Controller). Never throws. opencode
    * has no `/health` route (that was Anton/Dax/IC's convention).
    */
-  private async probeAstraHealth(bridgeIp: string, port: number, timeoutMs = 2_000): Promise<boolean> {
+  async probeAstraHealth(bridgeIp: string, port: number, timeoutMs = 2_000): Promise<boolean> {
     return await probeAstraHealth(bridgeIp, port, timeoutMs);
   }
 
@@ -3578,17 +3476,7 @@ export class SandboxPipelineService {
     ports: { agent: number },
     opts: { timeoutMs?: number; intervalMs?: number } = {},
   ): Promise<void> {
-    const timeoutMs = opts.timeoutMs ?? 60_000;
-    const intervalMs = opts.intervalMs ?? 500;
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      if (await this.probeAstraHealth(host, ports.agent)) break;
-      if (Date.now() >= deadline) {
-        throw new Error(`astra (opencode) not ready within ${timeoutMs}ms on ${host}:${ports.agent}`);
-      }
-      await new Promise((res) => setTimeout(res, intervalMs));
-    }
-    this.log.info({ host, port: ports.agent }, 'engine_services_ready');
+    return await waitForEngineServices(this, host, ports, opts);
   }
 
   /**
@@ -3746,7 +3634,7 @@ export class SandboxPipelineService {
    * exactly as it did before — refusing to release a working app because a
    * `docker exec` failed would be a worse bug than the one this prevents.
    */
-  private async enforceCleanBuild(spec: {
+  async enforceCleanBuild(spec: {
     containerId: string;
     bridgeIp: string | null;
     port: number;
@@ -4350,7 +4238,7 @@ export class SandboxPipelineService {
    * way to get a warm start is for every check to affirmatively pass, ending with
    * a live `GET /session/:id` against the engine we are about to drive.
    */
-  private async decideRefineSessionReuse(input: {
+  async decideRefineSessionReuse(input: {
     projectId: string;
     platform: AstraPlatform;
     containerId: string;
@@ -4413,655 +4301,7 @@ export class SandboxPipelineService {
     onEvent?: ((eventName: string, data: string) => void) | undefined;
     abortSignal?: AbortSignal | undefined;
   }): Promise<{ outcome: AstraOutcome }> {
-    /** Wall clock for the terminal event — see `logGenerationTerminal`. */
-    const refineStartedAt = Date.now();
-    // Wave C — image context for refine. Stage any attached reference image(s)
-    // into the container, vision-transcribe them into a UI spec, and source real
-    // Unsplash photos, then fold all three into the engine prompt via
-    // buildAstraPrompt with NO scaffold (the workspace is an ALREADY-built app,
-    // not a fresh template). Every step is BEST-EFFORT / degraded-safe: a
-    // staging/transcribe/unsplash failure degrades to a warning and the refine
-    // proceeds on the raw prompt (same pinned semantics as the main-gen path).
-    let attachmentPaths: string[] = [];
-    let imageSpec: string | null = null;
-    if (this.attachmentService && spec.attachments && spec.attachments.length > 0) {
-      try {
-        attachmentPaths = await this.attachmentService.stageIntoContainer(
-          spec.containerId,
-          spec.projectId,
-          spec.generationId,
-          spec.attachments,
-        );
-      } catch (err) {
-        this.log.warn(
-          { err, projectId: spec.projectId, generationId: spec.generationId },
-          'refine_attachment_stage_failed_continuing',
-        );
-      }
-      spec.onChunk?.('[attachments] analyzing reference image(s)…\n');
-      try {
-        imageSpec = await this.attachmentService.describeForGeneration(spec.attachments, {
-          apiKey: this.config.openrouter.apiKey,
-          model: this.config.openrouter.visionModel,
-          timeoutMs: this.config.openrouter.visionTimeoutMs,
-          appUrl: this.config.github.frontendUrl,
-        });
-      } catch (err) {
-        this.log.warn(
-          { err, projectId: spec.projectId, generationId: spec.generationId },
-          'refine_attachment_describe_failed_continuing',
-        );
-      }
-    }
-
-    // Verbatim asset staging (Feature A) — same layout-aware ADDITIONAL
-    // staging the main-gen path does, applied to the already-built workspace.
-    // Layout-aware via detectResumeLayout's own filesystem probe (the refine
-    // request carries only spec.platform, which cannot by itself say whether
-    // the project is dual): a dual project gets BOTH the web and mobile
-    // attachment dirs staged even though this turn drives only one engine, so
-    // the file is available regardless of which half the user's next prompt
-    // touches. Best-effort — mirrors the block above.
-    let verbatimAssetPaths: string[] = [];
-    if (this.attachmentService && spec.attachments && spec.attachments.length > 0) {
-      try {
-        const layout = await this.detectResumeLayout(spec.containerId, spec.projectId);
-        const targetDirs = layout.isDual
-          ? ['/app/website/public/attachments', '/app/mobile-app/assets/attachments']
-          : [spec.platform === 'mobile' ? '/app/assets/attachments' : '/app/public/attachments'];
-        verbatimAssetPaths = await this.attachmentService.stageAttachmentsIntoAssets(
-          spec.containerId,
-          spec.attachments,
-          targetDirs,
-        );
-      } catch (err) {
-        this.log.warn(
-          { err, projectId: spec.projectId, generationId: spec.generationId },
-          'refine_attachment_verbatim_stage_failed_continuing',
-        );
-      }
-    }
-
-    // Real-image sourcing (Unsplash) — same best-effort, key-gated path as main gen.
-    let imageAssets: ImageAsset[] = [];
-    if (this.config.unsplash.enabled) {
-      try {
-        imageAssets = await resolveImageAssets(spec.prompt, {
-          ...(((): { onUsage?: (u: RecordedUsage) => void } => {
-            const sink = this.sideCallSink(
-              {
-                generationId: spec.generationId,
-                projectId: spec.projectId,
-                userId: spec.userId,
-                // This is the REFINE path, so its side calls belong to a
-                // refinement. Omitting it defaulted them to false while the
-                // engine turns of the same generation recorded true — the
-                // generation then disagreed with itself in the ledger (seen on
-                // 5dfc2d2f: image_plan false, all ten engine rows true).
-                // sideCallSink caches one recorder per generation, so this is
-                // the call that decides the tag for every side call here.
-                isRefinement: true,
-              },
-              'image_plan',
-            );
-            return sink ? { onUsage: sink } : {};
-          })()),
-          enabled: this.config.unsplash.enabled,
-          accessKey: this.config.unsplash.accessKey,
-          timeoutMs: this.config.unsplash.timeoutMs,
-          maxImages: this.config.unsplash.maxImages,
-          openrouterApiKey: this.config.openrouter.apiKey,
-          classifierModel: this.config.openrouter.classifierModel,
-          llmTimeoutMs: this.config.openrouter.timeoutMs,
-          appUrl: this.config.github.frontendUrl,
-          log: this.log,
-        });
-      } catch (err) {
-        this.log.warn(
-          { err, projectId: spec.projectId, generationId: spec.generationId },
-          'refine_image_assets_failed_continuing',
-        );
-      }
-    }
-
-    // Motion grounding on REFINE: there is no scaffold preamble here, so a
-    // motion build would silently lose MOTION_RULE/THREE_D_RULE on every
-    // follow-up turn and the model would start hand-rolling raw animation. The
-    // composer's selector isn't persisted on the project row, so the LEAST
-    // invasive correct signal is the workspace's OWN package.json — one cheap
-    // exec read with the same helper the rest of this class uses. Web-only, and
-    // best-effort: any failure ⇒ 'standard' ⇒ the prompt is unchanged.
-    let motionLevel: MotionLevel = 'standard';
-    if (spec.platform !== 'mobile') {
-      try {
-        // Read the marker stageStarterTemplate wrote, NOT the declared deps:
-        //  • 'animated' and '3d' share one template, so package.json cannot tell
-        //    them apart — a deps probe would call every animated app '3d' and
-        //    order a 3D hero onto a 2D site.
-        //  • A dual web+mobile project keeps the web app in /app/website, so /app
-        //    has no package.json at all and the probe would silently read nothing.
-        //  • A cloned/imported user repo may well declare gsap or framer-motion
-        //    without having ANY of our components — pointing it at
-        //    components/motion/* would send it importing modules that don't exist.
-        // Only OUR staged workspaces carry .vessel-motion, so this is exact.
-        const raw = await this.makeExec(spec.containerId)(
-          'cat /app/.vessel-motion 2>/dev/null || cat /app/website/.vessel-motion 2>/dev/null || echo standard',
-        );
-        motionLevel = parseMotionMarker(raw);
-        // Same promotion as a fresh build: "add a rotating 3D model of the
-        // product" is a 3D request whether it arrives in the first prompt or the
-        // fifth. The workspace is already the web-experience template either
-        // way, so this changes nothing on disk — only whether the model gets the
-        // scene catalog and the 3D rules to do it properly.
-        const promoted = effectiveMotionLevel(motionLevel, spec.prompt);
-        if (promoted.promoted) {
-          motionLevel = promoted.motionLevel;
-          this.log.info(
-            { projectId: spec.projectId, generationId: spec.generationId, match: promoted.match },
-            'refine_three_d_intent_promoted_from_prompt',
-          );
-        }
-      } catch (err) {
-        this.log.warn(
-          { err, projectId: spec.projectId, generationId: spec.generationId },
-          'refine_motion_level_probe_failed_continuing',
-        );
-      }
-    }
-
-    // Deterministic 3D scene grounding on REFINE. Same conditions as the main
-    // gen (web + '3d'; a refine is never partial and never the admin-panel
-    // toggle) and free — matchScene is pure string work, no network, no clock.
-    //
-    // ONE extra guard the main gen does not need: a refine prompt is an
-    // INSTRUCTION ("make the hero bolder"), not a brief, so it routinely matches
-    // no scene at all. Injecting the fallback there would order the model to
-    // re-skin a site that already made a deliberate scene choice, on every
-    // follow-up turn. So the block is emitted only when the prompt actually names
-    // a subject — see sceneMatchIsFallback.
-    let sceneMatchBlock = '';
-    if (
-      sceneBlockEligible({
-        platform: spec.platform,
-        motionLevel,
-        isPartial: false,
-        adminPanel: false,
-      })
-    ) {
-      const match = matchScene(spec.prompt);
-      if (!sceneMatchIsFallback(match)) {
-        sceneMatchBlock = renderSceneMatchPrompt(match);
-        this.log.info(
-          { projectId: spec.projectId, generationId: spec.generationId, scene: match.scene },
-          'refine_scene_match_injected',
-        );
-      }
-    }
-
-    // WARM-START DECISION. This is the difference between a refinement that
-    // costs a few thousand tokens and one that re-reads the entire project
-    // first. Continue the build's opencode session when it is provably still
-    // live and has headroom; otherwise open a fresh one but hand it a
-    // deterministic workspace index so it STILL does not have to explore.
-    // WHERE THIS PROJECT'S WEB APP ACTUALLY LIVES.
-    //
-    // Everything downstream used to hardcode '/app', which is right for a
-    // single-engine project and wrong for a dual one: a dual project's website
-    // is at /app/website, so the restore swept the wrong directory and the
-    // restart booted a dev server from a path with no package.json in it —
-    // chooseDevServer matched nothing and the "restart" silently did nothing at
-    // all. Probe the layout instead of assuming it, exactly as resume does.
-    //
-    // Computed HERE, before the session-reuse decision, because the workspace
-    // primer below needs it too: indexing '/app' on a dual project describes
-    // the wrapper directory rather than the app the turn is about to edit, so
-    // the one turn that most needs an accurate index gets the least useful one.
-    const refineLayout = await this.detectResumeLayout(spec.containerId, spec.projectId).catch(
-      (err: unknown) => {
-        this.log.warn(
-          { err, projectId: spec.projectId, generationId: spec.generationId },
-          'refine_layout_probe_failed_assuming_single',
-        );
-        return null;
-      },
-    );
-    const refineWebDir = refineLayout?.webDir ?? '/app';
-
-    const reuse = await this.decideRefineSessionReuse({
-      projectId: spec.projectId,
-      platform: spec.platform,
-      containerId: spec.containerId,
-      bridgeIp: spec.bridgeIp,
-      port: spec.port,
-    });
-    let projectContext = '';
-    if (!reuse.resumeSessionId) {
-      projectContext = await buildProjectContextPrimer({
-        workDir: refineWebDir,
-        exec: this.makeExec(spec.containerId),
-        log: this.log,
-      });
-    }
-    this.log.info(
-      {
-        projectId: spec.projectId,
-        generationId: spec.generationId,
-        reason: reuse.reason,
-        warmStart: !!reuse.resumeSessionId,
-        primerChars: projectContext.length,
-      },
-      'refine_session_start',
-    );
-
-    // Records every path the turn writes, off the events we already forward, so
-    // the restart decision below is made from what happened rather than guessed.
-    const changed = new ChangedFileTracker();
-
-    // NO scaffold — the refine target is an already-built app, not a template.
-    const promptForEngine = buildAstraPrompt(spec.prompt, {
-      imageSpec: imageSpec ?? undefined,
-      attachmentPaths,
-      verbatimAssetPaths,
-      imageAssetsBlock: renderImageAssetsPrompt(imageAssets, spec.platform),
-      motionLevel,
-      ...(sceneMatchBlock ? { sceneMatchBlock } : {}),
-      ...(projectContext ? { projectContext } : {}),
-      // A continued session already holds the whole build conversation, so the
-      // edit request is all it needs. Say so explicitly — otherwise the standing
-      // build directives read as a fresh brief and invite a re-survey.
-      ...(reuse.resumeSessionId ? { refineWarmStart: true } : {}),
-    });
-
-    const driveTurn = async (prompt: string, warm: boolean): Promise<AstraEngineRun> =>
-      this.runOneEngineAstra({
-        ...(warm && reuse.resumeSessionId
-          ? { resumeSessionId: reuse.resumeSessionId, requireResume: true }
-          : {}),
-        bridgeIp: spec.bridgeIp,
-        port: spec.port,
-        containerId: spec.containerId,
-        engine: spec.platform === 'mobile' ? 'mobile' : 'web',
-        platform: spec.platform,
-        // Probed from the workspace marker above — a refine of a motion project
-        // rebuilds the same heavy template, so it needs the raised budgets too.
-        motionLevel,
-        // This method IS the refinement path. Stated rather than inferred,
-        // because a refine whose warm session vanished (the cold retry below)
-        // has NO resumable session and the old heuristic would have called it a
-        // fresh generation.
-        isRefinement: true,
-        // …and SAY SO IN THE LEDGER. Without this every refine engine row landed
-        // under the default `astra_build`, indistinguishable from the original
-        // build's turns in any per-stage breakdown. `is_refinement` alone is not
-        // enough: the repair and audit turns of a refinement carry it too, so
-        // "what did the user's edit request itself cost" had no answer.
-        stage: 'astra_refine',
-        projectId: spec.projectId,
-        generationId: spec.generationId,
-        userId: spec.userId,
-        prompt,
-        outputDir: '/app',
-        onChunk: spec.onChunk,
-        // Tee the structured events: the browser gets them unchanged, and we keep
-        // the written paths so we can tell whether the dev server has to restart.
-        onEvent: (name, data) => {
-          changed.observe(name, data);
-          spec.onEvent?.(name, data);
-        },
-        abortSignal: spec.abortSignal,
-      });
-
-    let res = await driveTurn(promptForEngine, true);
-
-    // The session died between our probe and the engine's. Nothing ran, so this
-    // costs one probe and no tokens — but the prompt we built told the model it
-    // already knew this project and gave it no index, which in a blank session
-    // is worse than never having claimed a warm start. Rebuild cold and retry.
-    if (res.resumeUnavailable) {
-      this.log.warn(
-        { projectId: spec.projectId, generationId: spec.generationId },
-        'refine_warm_session_vanished_retrying_cold',
-      );
-      const coldContext = await buildProjectContextPrimer({
-        workDir: refineWebDir,
-        exec: this.makeExec(spec.containerId),
-        log: this.log,
-      });
-      res = await driveTurn(
-        buildAstraPrompt(spec.prompt, {
-          imageSpec: imageSpec ?? undefined,
-          attachmentPaths,
-          verbatimAssetPaths,
-          imageAssetsBlock: renderImageAssetsPrompt(imageAssets, spec.platform),
-          motionLevel,
-          ...(sceneMatchBlock ? { sceneMatchBlock } : {}),
-          ...(coldContext ? { projectContext: coldContext } : {}),
-        }),
-        false,
-      );
-    }
-
-    // P1 — the refine turn just ran a verification build against the LIVE preview.
-    // Sweep .next-verify and, if the dev server stopped serving, restart it.
-    await this.restorePreviewAfterModelBuild({
-      containerId: spec.containerId,
-      projectId: spec.projectId,
-      previewPort: spec.previewPort,
-      workDir: refineWebDir,
-    });
-
-    // A LIVE-BUT-STALE process. The probe above only catches a server that fell
-    // over; one that is serving happily from code or config it read at startup
-    // answers it perfectly and gets left alone. Then the user reloads, sees the
-    // old behaviour, and asks for the same change again — paying twice.
-    //
-    // Decided PER PROCESS. The frontend hot-reloads nearly everything so it is
-    // bounced only for the files Next reads once; the companion backend runs
-    // under `tsx` with no watcher, so any change to its source means the running
-    // process is serving code that no longer exists on disk. Restarting them
-    // together would make every backend tweak cost a blank preview and a full
-    // recompile for no reason.
-    if (!res.killed) {
-      const decision = requiresDevServerRestart(changed.list());
-      if (!decision.restart && changed.truncated) {
-        // The path list hit its cap, so "no trigger found" is not authoritative
-        // — a config file could have been evicted past it. Not restarting is
-        // still the right default (a needless restart costs every ordinary
-        // refinement), but the uncertainty belongs in the log rather than nowhere.
-        this.log.warn(
-          { projectId: spec.projectId, generationId: spec.generationId },
-          'refine_restart_decision_on_truncated_change_set',
-        );
-      }
-
-      if (decision.restart) {
-        this.log.info(
-          {
-            projectId: spec.projectId,
-            generationId: spec.generationId,
-            reason: decision.reason,
-            targets: decision.targets,
-            workDir: refineWebDir,
-          },
-          'refine_dev_server_restart_required',
-        );
-      }
-
-      // ── The companion Node backend ───────────────────────────────────────
-      // Restarted FIRST: when a turn changed both halves, the frontend should
-      // come back against an API that is already serving the new code, not race
-      // it. bootMobileBackendBestEffort pkills the running `tsx` and relaunches
-      // it under the supervisor, so it is already a restart; `resume: true`
-      // stops it re-provisioning a database that has not changed.
-      if (decision.targets.includes('backend')) {
-        const row = await this.container
-          .getProjectContainerRow(spec.projectId)
-          .catch(() => null);
-        const backendPort = row?.backend_port ?? undefined;
-        spec.onChunk?.(`[api] ${decision.reason} — restarting the backend\n`);
-        await this.bootMobileBackendBestEffort(
-          this.makeExec(spec.containerId),
-          spec.containerId,
-          spec.projectId,
-          refineWebDir,
-          backendPort,
-          true,
-        ).catch((err: unknown) =>
-          this.log.warn(
-            { err, projectId: spec.projectId, generationId: spec.generationId },
-            'refine_backend_restart_failed',
-          ),
-        );
-        if (backendPort !== undefined) {
-          const healthy = await this.probeBackendHealthy(
-            await this.reachableHost(spec.containerId),
-            backendPort,
-          );
-          if (healthy) {
-            spec.onEvent?.(
-              'backend_restarted',
-              JSON.stringify({ engine: 'web', data: { reason: decision.reason } }),
-            );
-          } else {
-            // Say it out loud. A backend that did not come back is the exact
-            // failure that reads to the user as "the app is broken and nobody
-            // told me" — the whole reason this path stopped being silent.
-            const tail = await this.makeExec(spec.containerId)(
-              `tail -30 ${refineWebDir}/server/.backend.log 2>/dev/null || true`,
-            ).catch(() => '');
-            this.log.warn(
-              {
-                projectId: spec.projectId,
-                generationId: spec.generationId,
-                backendPort,
-                backendLog: tail.slice(-1500),
-              },
-              'refine_backend_restart_unhealthy',
-            );
-            spec.onChunk?.(
-              '[api] the backend did not come back cleanly — see the Logs tab (BACKEND) for why\n',
-            );
-          }
-        }
-      }
-
-      // ── The app's own dev server ─────────────────────────────────────────
-      if (decision.targets.includes('frontend') && spec.previewPort) {
-        spec.onChunk?.(`[preview] ${decision.reason} — restarting the dev server\n`);
-        // `forceRestart` is not optional here. The double-start guard inside
-        // bootPreviewBestEffort skips the relaunch whenever the port answers
-        // <500 — and a stale server answers perfectly. Without it this call
-        // returns having done nothing, which is precisely the bug.
-        const restarted = await this.bootPreviewBestEffort(
-          spec.containerId,
-          spec.previewPort,
-          spec.projectId,
-          refineWebDir,
-          true,
-          undefined,
-          false,
-          'web',
-          true,
-        ).catch((err: unknown) => {
-          this.log.warn({ err, projectId: spec.projectId }, 'refine_dev_server_restart_failed');
-          return null;
-        });
-        // Only tell the browser to reload if the server actually came back.
-        // Announcing a restart that threw sends the iframe at a dead port and
-        // replaces a stale-but-working preview with a broken one.
-        if (
-          restarted &&
-          (await this.probePreviewPortHealthy(
-            await this.reachableHost(spec.containerId),
-            spec.previewPort,
-          ))
-        ) {
-          spec.onEvent?.(
-            'preview_restarted',
-            JSON.stringify({ engine: 'web', data: { reason: decision.reason } }),
-          );
-        } else {
-          this.log.warn(
-            { projectId: spec.projectId, generationId: spec.generationId },
-            'refine_dev_server_restart_unhealthy_no_reload',
-          );
-          spec.onChunk?.('[preview] the dev server did not come back cleanly — reload manually\n');
-        }
-      }
-    }
-
-    // Prove the refined app still compiles and serves before the user looks at
-    // it. A refinement is where this matters most: the user is watching a live
-    // preview of something that already worked, so a turn that breaks the build
-    // turns a working app into a broken one in front of them.
-    // WEB ONLY. A mobile template declares `typecheck` but no `build:verify`, so
-    // an unguarded gate would run tsc over React Native code and spend paid
-    // repair turns on it — using repair instructions written about `next build`.
-    // Every other mobile-sensitive step in this function is guarded the same way.
-    const repairSession = sameInvocationResumeSessionId({
-      sessionId: res.sessionId,
-      contextTokens: res.contextTokens,
-    });
-    // One-shot: asserted on the first gate attempt and then spent, so the loop
-    // is not held open by a stale fact after the work has landed.
-    let refineTruncationPending = res.truncated;
-    if (refineTruncationPending) {
-      this.log.warn(
-        { projectId: spec.projectId, generationId: spec.generationId },
-        'astra_refine_turn_truncated_routing_to_repair',
-      );
-    }
-    const refineTruncationFinding = async (): Promise<CleanBuildFinding[]> => {
-      if (!refineTruncationPending) return [];
-      refineTruncationPending = false;
-      return [truncatedTurnFinding()];
-    };
-    if (!res.killed && res.exitCode === 0 && spec.platform !== 'mobile') {
-      // Guarded exactly like the main-generation call site. Without this an
-      // exception in verification propagates out of the whole method, so the
-      // dehydrate below never runs: a refinement that actually SUCCEEDED gets
-      // reported as failed AND its edit is not persisted to the project volume.
-      await this.enforceCleanBuild({
-        containerId: spec.containerId,
-        bridgeIp: spec.bridgeIp,
-        port: spec.port,
-        projectId: spec.projectId,
-        generationId: spec.generationId,
-        userId: spec.userId,
-        platform: spec.platform,
-        engine: 'web',
-        workDir: '/app',
-        previewPort: spec.previewPort,
-        motionLevel,
-        // Repairs continue the turn that made the mess, so the model is fixing
-        // an edit it remembers rather than a file it has to read first.
-        ...(repairSession ? { resumeSessionId: repairSession } : {}),
-        // A refine turn can be cut off by the output cap exactly as a build turn
-        // can, and it matters MORE here: the user is watching a live preview of
-        // something that already worked, so a half-applied edit turns a working
-        // app into a broken one in front of them. Reported once - session.ts
-        // continues the repair turn's own truncations.
-        //
-        // The page-wiring check deliberately does NOT run on this path: a
-        // refinement that adds a component without touching the home page is
-        // doing exactly what was asked (see shouldCheckPageWiring).
-        ...(res.truncated ? { extraFindings: refineTruncationFinding } : {}),
-        onChunk: spec.onChunk,
-        onEvent: spec.onEvent,
-        abortSignal: spec.abortSignal,
-      }).catch((err: unknown) => {
-        this.log.warn(
-          { err, projectId: spec.projectId, generationId: spec.generationId },
-          'clean_build_gate_failed_continuing',
-        );
-        return null;
-      });
-    }
-
-    const outcome: AstraOutcome = res.killed
-      ? 'cancelled'
-      : res.exitCode === 0
-        ? 'completed'
-        : 'failed';
-
-    // REFINE GAP (train #17) — re-check the schema NOW that the model's own turn
-    // is done. The resume boot's provisionAppDatabase already verified-applied
-    // whatever schema.ts held at hydrate time, before this turn ran; if the model
-    // just edited it (adding a column, say), that edit is unwitnessed until this
-    // runs. Content-hash-gated (see reapplySchemaAfterModelEdit) so the common case
-    // — a refine that never touches the schema — costs nothing. Web only: a mobile
-    // refine's companion backend, when it has one, is provisioned by a separate
-    // path. Runs BEFORE dehydrate and before this returns, so the caller's
-    // pipeline_complete/refine_completed can never race ahead of a shipped-but-
-    // unapplied schema (the exact window Kilnhouse d866ed96 hit).
-    if (outcome === 'completed' && spec.platform !== 'mobile') {
-      const layout = await this.detectResumeLayout(spec.containerId, spec.projectId);
-      await this.reapplySchemaAfterModelEdit(spec.containerId, spec.projectId, layout.webDir);
-    }
-
-    // NO DEHYDRATE (ADR-0002). The refined code and the opencode session DB are
-    // already on the workspace volume and survive the next stop/resume by
-    // construction. Copying /app to the volume when /app IS the volume is a
-    // whole-workspace read-and-write-back on every completed turn, through a
-    // staging swap, for no gain.
-    // A refinement makes non-engine calls too — the vision pre-pass when the
-    // turn carries an attached image. Without this flush those rows were built
-    // into a recorder nobody drained: the spend was invisible AND the map leaked
-    // one entry per refinement, so a long-lived process accumulated them for the
-    // life of every project it touched.
-    await this.flushPipelineSideCalls(spec.generationId, spec.projectId);
-
-    // THE AUTHORITATIVE COST FRAME — for a REFINEMENT.
-    //
-    // `runGenerationInWarmContainer` has emitted one of these since run-cost.ts
-    // was written; this path never did. So a refinement's chat card was still
-    // showing the LAST per-step `cost_update` — one opencode step out of dozens
-    // — which is the exact bug that frame exists to fix, left live on half the
-    // product. Measured on 2026-08-02: the card said "18k tokens · $0.008" for a
-    // refinement the ledger records as 684,239 tokens · $0.094397. ~12x low, on
-    // the first number the user sees.
-    //
-    // Read back from `llm_call_events` rather than re-summed from the turns
-    // in scope here, because the ledger is what the usage panel reads. Summing
-    // locally would mean two independent additions of the same money — the
-    // arrangement that produced the discrepancy in the first place — and this
-    // path spends across the main turn AND the clean-build repair rounds, which
-    // return separately. Best-effort: a reporting frame never fails a refinement.
-    let refineTotal: { llmUsd: number; tokens: RunTokenTotals } | undefined;
-    if (this.llmUsage) {
-      try {
-        const totals = await this.llmUsage.getGenerationTotals(spec.generationId);
-        if (totals.hasData) {
-          const engine = spec.platform === 'mobile' ? 'mobile' : 'web';
-          const tokens: RunTokenTotals = {
-            input: totals.inputTokens,
-            output: totals.completionTokens,
-            // The ledger stores output+reasoning together in completion_tokens,
-            // so reasoning is already counted above.
-            reasoning: 0,
-            cache: { read: totals.cachedInputTokens, write: totals.cacheCreationTokens },
-            billable: totals.inputTokens + totals.completionTokens,
-            total: totals.totalTokens,
-          };
-          const llmUsd = Number(totals.costUsd ?? 0);
-          refineTotal = { llmUsd, tokens };
-          spec.onEvent?.(
-            COST_UPDATE_EVENT,
-            renderCostUpdate(
-              engine,
-              {
-                tokens,
-                llmUsd,
-                // fal spend already has its own rows in the same ledger, so it
-                // is inside costUsd — counting it again here would double it.
-                mediaUsd: 0,
-                cost: llmUsd,
-                calls: totals.numCalls,
-              },
-              // This method IS the refine path.
-              true,
-            ),
-          );
-        }
-      } catch (err) {
-        this.log.warn(
-          { err, projectId: spec.projectId, generationId: spec.generationId },
-          'refine_cost_total_failed',
-        );
-      }
-    }
-
-    this.logGenerationTerminal({
-      projectId: spec.projectId,
-      generationId: spec.generationId,
-      userId: spec.userId,
-      reason: outcome === 'completed' ? 'completed' : outcome === 'cancelled' ? 'cancelled' : 'failed',
-      startedAt: refineStartedAt,
-      perEngine: [res],
-      ...(refineTotal ? { total: refineTotal } : {}),
-    });
-
-    return { outcome };
+    return await runRefinementAstra(this, spec);
   }
 
   /**
@@ -5598,7 +4838,7 @@ export class SandboxPipelineService {
     return await persistProjectBrief(this, containerId, outputDir, brief);
   }
 
-  private async stageStarterTemplate(
+  async stageStarterTemplate(
     containerId: string,
     engine: Lane,
     outputDir: string,
@@ -5801,7 +5041,7 @@ export class SandboxPipelineService {
    * SAME project cannot overlap — the resume advisory lock already serialises
    * them — so one entry per project is sufficient.
    */
-  private readonly resumeTimelines = new Map<string, TimelineEntry[]>();
+  readonly resumeTimelines = new Map<string, TimelineEntry[]>();
 
   /**
    * One side-call recorder per generation, keyed by generationId.
@@ -5871,7 +5111,7 @@ export class SandboxPipelineService {
    * generation and the outcome is a field rather than an event name. Never
    * throws — a log line is not worth failing a generation over.
    */
-  private logGenerationTerminal(input: {
+  logGenerationTerminal(input: {
     projectId: string;
     generationId: string;
     userId?: string | null;
@@ -5972,7 +5212,7 @@ export class SandboxPipelineService {
    * Write this generation's pipeline-side calls to the ledger and drop the
    * recorder. Best-effort and idempotent — a second call finds nothing to do.
    */
-  private async flushPipelineSideCalls(generationId: string, projectId: string): Promise<void> {
+  async flushPipelineSideCalls(generationId: string, projectId: string): Promise<void> {
     return await flushPipelineSideCalls(this, generationId, projectId);
   }
 
@@ -5990,7 +5230,7 @@ export class SandboxPipelineService {
    * Degraded-safe — any probe failure reports the single `/app` layout, which is
    * exactly the pre-existing behaviour.
    */
-  private async detectResumeLayout(
+  async detectResumeLayout(
     containerId: string,
     projectId: string,
   ): Promise<{
@@ -6006,49 +5246,7 @@ export class SandboxPipelineService {
      */
     backendDir: string | null;
   }> {
-    let hasWebsiteDir = false;
-    let hasMobileDir = false;
-    let hasBackendDir = false;
-    try {
-      const out = await this.makeExec(containerId)(
-        'if [ -f /app/website/package.json ]; then echo HAS_WEBSITE; fi; ' +
-          'if [ -f /app/mobile-app/package.json ]; then echo HAS_MOBILE_APP; fi; ' +
-          'if [ -d /app/backend ]; then echo HAS_BACKEND; fi; ' +
-          'echo LAYOUT_PROBE_DONE',
-      );
-      hasWebsiteDir = out.includes('HAS_WEBSITE');
-      hasMobileDir = out.includes('HAS_MOBILE_APP');
-      hasBackendDir = out.includes('HAS_BACKEND');
-    } catch (err) {
-      this.log.warn({ err, projectId, containerId }, 'resume_layout_probe_failed');
-    }
-    let declaredDual = false;
-    if (this.projectsRepo) {
-      const engine = await this.projectsRepo.getEngine(projectId).catch((err: unknown) => {
-        this.log.warn({ err, projectId }, 'resume_get_engine_failed');
-        return null;
-      });
-      declaredDual = engine === 'both';
-    }
-    // Both dirs present IS the dual layout. The declared engine can't override
-    // the probe in either direction: claiming 'both' for a volume that restored
-    // only one app dir would point the boot at a directory that isn't there, and
-    // a stale non-'both' row must not cost a real dual project its previews.
-    const isDual = hasWebsiteDir && hasMobileDir;
-    if (declaredDual !== isDual) {
-      this.log.warn(
-        { projectId, containerId, declaredDual, hasWebsiteDir, hasMobileDir, hasBackendDir },
-        'resume_layout_disagrees_with_project_engine',
-      );
-    }
-    return {
-      isDual,
-      // Independent of `isDual` on purpose: a project whose website restored but
-      // whose mobile half did not still boots its web preview from /app/website.
-      webDir: hasWebsiteDir ? '/app/website' : '/app',
-      mobileDir: hasMobileDir ? '/app/mobile-app' : null,
-      backendDir: hasBackendDir ? '/app/backend' : null,
-    };
+    return await detectResumeLayout(this, containerId, projectId);
   }
 
   async hydrateAndBootPreview(
@@ -6059,39 +5257,7 @@ export class SandboxPipelineService {
     /** Host-published backend port (container :5000) — re-boots a mobile app's companion backend on resume. */
     backendPort?: number,
   ): Promise<string | null> {
-    // Open the step collector for this resume. Everything `timedStep` records
-    // between here and the summary at the end lands in it — see the `finally`
-    // that closes it, which must run on every exit path including the throws
-    // below, or the Map would leak an entry per failed resume.
-    const timelineStartedAt = Date.now();
-    this.resumeTimelines.set(projectId, []);
-    try {
-      return await this.hydrateAndBootPreviewInner(
-        containerId,
-        projectId,
-        userId,
-        previewPort,
-        backendPort,
-      );
-    } finally {
-      const entries = this.resumeTimelines.get(projectId) ?? [];
-      this.resumeTimelines.delete(projectId);
-      const summary = summarizeTimeline(entries, Date.now() - timelineStartedAt);
-      this.log.info(
-        {
-          op: 'resume.timeline',
-          projectId,
-          containerId,
-          totalMs: summary.totalMs,
-          measuredMs: summary.measuredMs,
-          unaccountedMs: summary.unaccountedMs,
-          slowest: summary.slowest?.step ?? null,
-          slowestMs: summary.slowest?.ms ?? 0,
-          steps: summary.slices,
-        },
-        renderTimeline(summary),
-      );
-    }
+    return await hydrateAndBootPreview(this, containerId, projectId, userId, previewPort, backendPort);
   }
 
   /** The real body of {@link hydrateAndBootPreview}; wrapped there for timing. */
@@ -6102,308 +5268,7 @@ export class SandboxPipelineService {
     previewPort: number,
     backendPort?: number,
   ): Promise<string | null> {
-    // hydrateWorkspace THROWS on a real restore failure (helper crash, broken
-    // pipe, missing helper image) — let it propagate so resume rolls back rather
-    // than booting a preview over a garbage /app. An EMPTY restore (fileCount 0:
-    // nothing was ever persisted to the volume) is equally unbootable here, so
-    // we turn it into an explicit error too — a resume must never report success
-    // with a blank preview.
-    // NO RESTORE ON RESUME (ADR-0002) — ONLY THE CHECK THAT MADE IT SAFE.
-    //
-    // `/app` IS the workspace volume, bound at container creation, so the code
-    // is already there the moment the container starts. Restoring it copied the
-    // volume ON TOP OF ITSELF: tar it out through a helper, chown the copy to
-    // 1100, stream it back into the directory it came from. **17.4 s** of a 30 s
-    // wake budget, measured on the T046 resume, to arrive at the bytes that were
-    // already in place.
-    //
-    // Its two side effects are also obsolete. The ownership remap existed
-    // because the volume stored /app as root and the sandbox could not chown
-    // (T042: one owner, and CAP_CHOWN is granted). The exec-bit restore existed
-    // because tar dropped the modes on the way through — there is no tar now.
-    //
-    // The one thing worth keeping is the guard it carried: a volume with nothing
-    // in it is unbootable, and a resume must never report success over a blank
-    // preview. That was never the copy's doing — it was the entry count taken
-    // afterwards, which is a single `ls -A | wc -l`.
-    const fileCount = await this.timedStep(projectId, 'verify_workspace', true, () =>
-      this.volumes.countAppEntries(containerId),
-    );
-    if (fileCount === 0) {
-      throw new Error(
-        `resume: project ${projectId} has an empty /app — ` +
-          `no persisted code to preview (was anything ever successfully generated?)`,
-      );
-    }
-
-    // REOPEN THE SESSION DB — the single biggest lever on refinement cost.
-    //
-    // The warm container booted `opencode serve` against an EMPTY /app, so it is
-    // holding a fresh, empty session DB open. The hydrate above just dropped the
-    // project's REAL /app/.opencode/opencode.db in underneath that running
-    // process, which never re-reads it. So `GET /session/:id` 404s for every
-    // session this project ever had, `decideRefineSessionReuse` correctly
-    // fails cold, and EVERY refinement opens a fresh session that re-reads
-    // AGENTS.md and re-walks the tree before it can do anything.
-    //
-    // Measured on the audit seam (see session-reuse.ts): a cold session runs
-    // ~54% prompt-cache hit rate against ~89% warm, and ~3.8x the uncached input
-    // tokens. Paying a few seconds here buys that back on every refine for the
-    // life of the project.
-    //
-    // `restartOpencode` has existed and been correct for a while but was called
-    // from nowhere — it was wired once, its health poll timed out under load, and
-    // it was removed rather than given a longer fuse. It is safe to call now
-    // because it is BEST-EFFORT here: entrypoint.sh supervises the server
-    // and relaunches it unconditionally, so a poll that gives up early means "not
-    // back YET", not "dead". A miss costs this project's next refine a cold
-    // session, which is exactly today's behaviour — never a failed resume.
-    //
-    // Started here and NEVER awaited on the wake path — see the note where it
-    // used to be collected. It is a container process restart worth ~50 s, and
-    // the only thing that needs it is the next refine, which gates itself.
-    // Called through a typeof guard, not a bare `.catch()`: a container service
-    // without this method (older wiring, and every test double) would throw
-    // SYNCHRONOUSLY on the call itself, before there is a promise to attach a
-    // catch to — so the resume would die on a best-effort optimisation.
-    const opencodeRestart: Promise<boolean> =
-      typeof this.container.restartOpencode === 'function'
-        ? this.container.restartOpencode(containerId).catch((err: unknown) => {
-            this.log.warn({ err, projectId, containerId }, 'resume_opencode_restart_threw');
-            return false;
-          })
-        : Promise.resolve(false);
-    // Boot the preview BEST-EFFORT *per lane*: one slow / unhealthy dev server must
-    // not ROLL BACK the resume. bootPreviewBestEffort THROWS on the 180s readiness
-    // timeout, and resume once let that propagate → rollback → 'failed', so a
-    // project whose preview was slow could never be resumed even though its code
-    // restored fine. So each lane's failure is caught and the resume continues.
-    //
-    // That is per-lane tolerance, NOT unconditional success. If EVERY lane ends up
-    // with no preview the workspace is not runnable at all, and the terminal check
-    // after the mobile lane fails the project row instead of recording the
-    // container as running — see failUnbootableWorkspace.
-    // LAYOUT-AWARE from here on (FIX-DR). This used to hardcode '/app', which is
-    // right for a single-engine project and WRONG for a dual one: a dual project's
-    // website lives at /app/website, so chooseDevServer found no package.json at
-    // /app, returned the 'none' strategy, and the resume completed with no preview
-    // at all. Probe the hydrated tree and boot each half from where it actually is.
-    const layout = await this.detectResumeLayout(containerId, projectId);
-    this.log.info(
-      {
-        projectId,
-        containerId,
-        isDual: layout.isDual,
-        webDir: layout.webDir,
-        mobileDir: layout.mobileDir,
-        backendDir: layout.backendDir,
-      },
-      'resume_layout_detected',
-    );
-    // INVALIDATE the dual mobile lane before this container is marked running. A
-    // resume lands in a BRAND NEW container and Docker assigns :3001 a fresh host
-    // port on every create, so any `mobilePort` carried over in the Redis state now
-    // points at a dead — or worse, recycled — port. 0 is falsy, so resolveTarget
-    // 503s and the client simply shows no Mobile tab. A DUAL resume re-arms it
-    // below with the new container's port; a single-engine resume never does, and
-    // the lane correctly stays dark until the next generation registers it.
-    await this.container
-      .setState(projectId, { mobilePort: 0, mobilePreviewUrl: '' })
-      .catch((err: unknown) =>
-        this.log.warn({ err, projectId }, 'resume_mobile_lane_clear_failed'),
-      );
-    // FIX-1a — a NEW resume supersedes whatever mobile-lane watcher a PREVIOUS
-    // resume of this same project may still have running (armed below on a
-    // deadline miss). Cancel it up front rather than relying solely on the
-    // watcher's own staleness check (which would notice the containerId
-    // mismatch on its next poll anyway) — this closes the small window where a
-    // stale watcher could still overwrite this resume's freshly-cleared state.
-    this.cancelMobileLaneWatcher(projectId);
-    let previewUrl: string | null = null;
-    // WHY the failure is remembered rather than just logged: the catch below is
-    // deliberately non-fatal (a slow preview must not roll the resume back), but
-    // "non-fatal" used to mean "invisible" — the container was recorded running
-    // and no row ever became terminal, so a workspace that can never boot looked
-    // exactly like one that is still warming up. Keep the cause so the terminal
-    // decision at the end of this method can be made once, with the mobile lane's
-    // outcome also in hand.
-    let webBootError: unknown = null;
-    try {
-      previewUrl = await this.timedStep(projectId, 'boot_preview', true, () =>
-        this.bootPreviewBestEffort(
-          containerId,
-          previewPort,
-          projectId,
-          layout.webDir,
-          true,
-          backendPort,
-          false,
-          'web',
-          false,
-          undefined,
-          // A WAKE RETURNS ONCE THE DEV SERVER IS LAUNCHED, not once it serves.
-          // ADR-0003: 94 s of a 96.7 s wake was this wait, against 931 ms for
-          // everything else the platform does. The proxy covers the compile with
-          // its self-refreshing interstitial.
-          false,
-        ),
-      );
-    } catch (err) {
-      webBootError = err;
-      this.log.warn(
-        { err, projectId, containerId, webDir: layout.webDir },
-        'resume_preview_boot_failed_continuing',
-      );
-    }
-
-    // DUAL resume — re-arm the `mobile-<projectId>` lane, mirroring finalizeGeneration.
-    //
-    // SERIALIZED ON PURPOSE, exactly as in the generation path: this runs strictly
-    // AFTER the web boot above has resolved. Both boots do a deps reconcile and a
-    // first bundle inside one DOCKER_MEMORY_LIMIT-capped sandbox, and running them
-    // concurrently is the documented way to get the container OOM-killed and lose
-    // BOTH previews. Do not "optimize" this into a Promise.all.
-    //
-    // The :3001 host port is Docker-assigned at container create, so inspect is the
-    // only source of truth for it. Never fatal — the website preview is already
-    // live and is what the default tab shows; a miss just costs the Mobile tab.
-    let mobilePreviewUrl: string | null = null;
-    if (layout.isDual && layout.mobileDir) {
-      const mobilePort = await this.container.inspectMobileHostPort(containerId).catch(() => null);
-      if (!mobilePort) {
-        this.log.warn({ projectId, containerId }, 'resume_dual_mobile_no_published_port');
-        // No :3001 published on THIS container — terminal until the next resume
-        // (a fresh container may publish it). No watcher: there is no port to poll.
-        await this.container
-          .setState(projectId, { mobileLane: 'failed' })
-          .catch((err: unknown) =>
-            this.log.warn({ err, projectId }, 'resume_dual_mobile_lane_state_write_failed'),
-          );
-      } else {
-        try {
-          mobilePreviewUrl = await this.timedStep(projectId, 'boot_mobile_preview', true, () =>
-            this.bootPreviewBestEffort(
-              containerId,
-              mobilePort,
-              projectId,
-              layout.mobileDir as string,
-              true,
-              // No companion backend on this lane — the container has one :5000 and
-              // the web lane above already owns it. Same guard as the dual generation boot.
-              undefined,
-              false,
-              'mobile',
-            ),
-          );
-          this.log.info(
-            { projectId, containerId, mobilePort, mobilePreviewUrl },
-            'resume_dual_mobile_preview_registered',
-          );
-        } catch (err) {
-          const expoLog = await this.makeExec(containerId)(
-            `tail -30 ${layout.mobileDir}/.expo-web.log 2>/dev/null || true`,
-          ).catch(() => '');
-          this.log.warn(
-            { err, projectId, containerId, mobilePort, expoWebLog: expoLog.slice(-2000) },
-            'resume_dual_mobile_preview_boot_failed',
-          );
-          // FIX-1a — a deadline miss here is NOT necessarily a dead lane. Metro's
-          // cold re-bundle on a fresh resume container has been observed taking
-          // 42-161s PER ATTEMPT (well past readyOpts' 180s budget once deps +
-          // hydrate + a couple of heal cycles are accounted for), yet the
-          // supervised `expo start --web` process is still very much alive and
-          // bundling in the background after bootPreviewBestEffort's caller gives
-          // up on it. Resume itself must not block on that (the web lane's UX is
-          // unchanged), so hand the lane to a bounded background watcher instead
-          // of abandoning it — see armMobileLaneWatcher.
-          //
-          // EXCEPT when there is provably no dev-server strategy at all
-          // (WorkspaceNotBootableError — /app/mobile-app isn't an Expo app, or
-          // has none): no amount of waiting produces a strategy that doesn't
-          // exist, so that case is terminal immediately instead of burning a
-          // 10-minute watcher on it.
-          if (isWorkspaceNotBootableError(err)) {
-            await this.container
-              .setState(projectId, { mobileLane: 'failed' })
-              .catch((e: unknown) =>
-                this.log.warn({ err: e, projectId }, 'resume_dual_mobile_lane_state_write_failed'),
-              );
-          } else {
-            this.armMobileLaneWatcher(projectId, containerId, mobilePort);
-          }
-        }
-      }
-    }
-
-    // The session-DB reopen is NOT collected here — it is left to finish on its
-    // own.
-    //
-    // It was awaited at this point on the reasoning above: "it is a container
-    // process restart and they are npm/next work, so overlapping them costs
-    // nothing". That was true while the preview boot took ~95 s and this hid
-    // entirely inside it — the step measured 0 ms. Once the wake stopped waiting
-    // for the dev server, the overlap vanished and this became **50.3 s of a
-    // 53.4 s wake**: the single thing standing between the user and their
-    // workspace, and it has nothing to do with either.
-    //
-    // What it buys is a WARM session for the next refine (~54% prompt-cache hit
-    // cold vs ~89% warm, ~3.8x the uncached input tokens — see the note at the
-    // reopen itself), and that consumer already has its own gate:
-    // `project.routes.ts` awaits `waitForEngineServices` before driving a refine.
-    // So nothing reads this any sooner for having been waited on here.
-    void opencodeRestart
-      .then((reopened) =>
-        this.log.info(
-          { projectId, containerId, reopened },
-          reopened
-            ? 'resume_opencode_session_db_reopened'
-            : 'resume_opencode_session_db_reopen_missed_next_refine_runs_cold',
-        ),
-      )
-      .catch((err: unknown) =>
-        this.log.warn({ err, projectId, containerId }, 'resume_opencode_session_db_reopen_failed'),
-      );
-
-    // TERMINAL CHECK — the resume produced NO preview on ANY lane.
-    //
-    // Everything above is best-effort by design, and that is right for a preview
-    // that is merely slow or for one half of a dual project. It is WRONG as the
-    // final word: with no preview at all there is nothing for the client to poll
-    // into, so recording the container as "running" and returning success left the
-    // project row permanently non-terminal and the UI looping on "Starting your
-    // preview… / Your sandbox is booting" (project ee4c2a0a — an import run killed
-    // mid-generation whose /app/website is a monorepo root with no dev/start
-    // script, so chooseDevServer matched nothing). Fail the row instead, so the
-    // client has a terminal state to render.
-    //
-    // Scoped tightly on purpose: a web preview that booted, or a dual project whose
-    // mobile lane came up, still takes the unchanged success path below.
-    //
-    // FIX-A3/A4 — same deferral as the generation path: a readiness budget that
-    // expired while the dev server is alive and bundling is "preview pending",
-    // not a dead workspace. When the latch is deferred the container is still
-    // recorded running below (the watcher needs it live to poll, and the Code
-    // panel needs it resolvable) — only the terminal project write waits.
-    if (previewUrl === null && mobilePreviewUrl === null) {
-      const deferred = await this.deferUnbootableLatch({
-        projectId,
-        containerId,
-        previewPort,
-        cause: webBootError,
-      });
-      if (!deferred) {
-        await this.failUnbootableWorkspace(projectId, containerId, layout.webDir, webBootError);
-        return null;
-      }
-    }
-
-    await this.container.recordRunningProjectContainer({
-      projectId,
-      containerId,
-      userId,
-      previewPort,
-    });
-    return previewUrl;
+    return await hydrateAndBootPreviewInner(this, containerId, projectId, userId, previewPort, backendPort);
   }
 
   /**
@@ -6436,88 +5301,18 @@ export class SandboxPipelineService {
    * container's lifetime, and the outer MOBILE_LANE_WATCHER_MAX_MS deadline
    * bounds it further even if nothing ever stops the container at all.
    */
-  private armMobileLaneWatcher(
+  armMobileLaneWatcher(
     projectId: string,
     containerId: string,
     mobilePort: number,
     opts: { maxWaitMs?: number; pollIntervalMs?: number } = {},
   ): void {
-    this.cancelMobileLaneWatcher(projectId);
-    const ac = new AbortController();
-    this.mobileLaneWatchers.set(projectId, ac);
-    const maxWaitMs = opts.maxWaitMs ?? MOBILE_LANE_WATCHER_MAX_MS;
-    const pollIntervalMs = opts.pollIntervalMs ?? MOBILE_LANE_WATCHER_POLL_MS;
-    const deadline = Date.now() + maxWaitMs;
-    const laneUrl = buildMobilePreviewUrl(projectId, mobilePort, {
-      hostSuffix: this.config.preview.hostSuffix,
-      publicScheme: this.config.preview.publicScheme,
-      previewBaseUrl: this.config.docker.previewBaseUrl,
-      previewHost: this.config.docker.previewHost,
-    });
-
-    this.container
-      .setState(projectId, { mobileLane: 'starting' })
-      .catch((err: unknown) =>
-        this.log.warn({ err, projectId }, 'resume_dual_mobile_watcher_state_write_failed'),
-      );
-
-    void (async (): Promise<void> => {
-      try {
-        while (Date.now() < deadline && !ac.signal.aborted) {
-          // Staleness guard FIRST, every tick: a new resume (fresh containerId)
-          // or a stop/reap (status off 'running') supersedes this watcher — the
-          // newer owner (a fresh watcher, or nothing at all) is authoritative
-          // now, so stop quietly without writing 'failed' over its state.
-          const state = await this.container.getState(projectId).catch(() => null);
-          if (!state || state.containerId !== containerId || state.status !== 'running') {
-            this.log.info({ projectId, containerId }, 'resume_dual_mobile_watcher_stale_stop');
-            return;
-          }
-          if (await this.probePreviewPortHealthy(await this.reachableHost(containerId), mobilePort)) {
-            if (ac.signal.aborted) return;
-            await this.container.setState(projectId, {
-              mobilePort,
-              mobilePreviewUrl: laneUrl,
-              mobileLane: 'ready',
-            });
-            this.log.info(
-              { projectId, containerId, mobilePort, mobilePreviewUrl: laneUrl },
-              'resume_dual_mobile_watcher_registered',
-            );
-            return;
-          }
-          await new Promise((r) => setTimeout(r, pollIntervalMs));
-        }
-        if (!ac.signal.aborted) {
-          this.log.warn(
-            { projectId, containerId, mobilePort, maxWaitMs },
-            'resume_dual_mobile_watcher_deadline_exceeded',
-          );
-          await this.container
-            .setState(projectId, { mobileLane: 'failed' })
-            .catch((err: unknown) =>
-              this.log.warn({ err, projectId }, 'resume_dual_mobile_watcher_state_write_failed'),
-            );
-        }
-      } catch (err) {
-        this.log.warn({ err, projectId, containerId }, 'resume_dual_mobile_watcher_probe_failed');
-      } finally {
-        // Only clear the registry entry if we're still the current owner —
-        // cancelMobileLaneWatcher already deleted a superseded entry itself.
-        if (this.mobileLaneWatchers.get(projectId) === ac) {
-          this.mobileLaneWatchers.delete(projectId);
-        }
-      }
-    })();
+    return armMobileLaneWatcher(this, projectId, containerId, mobilePort, opts);
   }
 
   /** Idempotent — a no-op when no watcher is running for this project. */
   cancelMobileLaneWatcher(projectId: string): void {
-    const ac = this.mobileLaneWatchers.get(projectId);
-    if (ac) {
-      ac.abort();
-      this.mobileLaneWatchers.delete(projectId);
-    }
+    return cancelMobileLaneWatcher(this, projectId);
   }
 
   /**
@@ -6541,19 +5336,7 @@ export class SandboxPipelineService {
     webDir: string,
     cause: unknown,
   ): Promise<void> {
-    this.log.error(
-      { err: cause, projectId, containerId, webDir },
-      'workspace_not_bootable_failing_project',
-    );
-    if (!this.projectsRepo) return;
-    await this.projectsRepo
-      .updateOnTermination(projectId, {
-        status: 'failed',
-        termination_reason: 'workspace_not_bootable_generation_failed',
-      })
-      .catch((err: unknown) => {
-        this.log.warn({ err, projectId, containerId }, 'unbootable_status_update_failed');
-      });
+    return await failUnbootableWorkspace(this, projectId, containerId, webDir, cause);
   }
 
   /**
@@ -6566,14 +5349,7 @@ export class SandboxPipelineService {
    * toward a project that never reaches a terminal state.
    */
   private async devServerProcessAlive(containerId: string): Promise<boolean> {
-    try {
-      const out = await this.makeExec(containerId)(buildDevServerAliveProbe());
-      return out
-        .split('\n')
-        .some((line) => line.startsWith(DEV_PROC_SENTINEL) && line.length > DEV_PROC_SENTINEL.length);
-    } catch {
-      return false;
-    }
+    return await devServerProcessAlive(this, containerId);
   }
 
   /**
@@ -6606,19 +5382,7 @@ export class SandboxPipelineService {
     previewPort: number;
     cause: unknown;
   }): Promise<boolean> {
-    if (isWorkspaceNotBootableError(spec.cause)) return false;
-    const healthyNow = await this.probePreviewPortHealthy(
-      await this.reachableHost(spec.containerId),
-      spec.previewPort,
-    );
-    const alive = healthyNow || (await this.devServerProcessAlive(spec.containerId));
-    if (!alive) return false;
-    this.log.warn(
-      { projectId: spec.projectId, containerId: spec.containerId, previewPort: spec.previewPort, healthyNow },
-      'preview_late_pending_not_latching_failure',
-    );
-    this.armLatePreviewWatcher(spec.projectId, spec.containerId, spec.previewPort);
-    return true;
+    return await deferUnbootableLatch(this, spec);
   }
 
   /**
@@ -6642,81 +5406,7 @@ export class SandboxPipelineService {
     previewPort: number,
     opts: { maxWaitMs?: number; pollIntervalMs?: number } = {},
   ): void {
-    this.latePreviewWatchers.get(projectId)?.abort();
-    const ac = new AbortController();
-    this.latePreviewWatchers.set(projectId, ac);
-    const maxWaitMs = opts.maxWaitMs ?? MOBILE_LANE_WATCHER_MAX_MS;
-    const pollIntervalMs = opts.pollIntervalMs ?? MOBILE_LANE_WATCHER_POLL_MS;
-    const deadline = Date.now() + maxWaitMs;
-
-    void (async (): Promise<void> => {
-      try {
-        while (Date.now() < deadline && !ac.signal.aborted) {
-          const state = await this.container.getState(projectId).catch(() => null);
-          if (!state || state.containerId !== containerId) {
-            this.log.info({ projectId, containerId }, 'preview_late_watcher_stale_stop');
-            return;
-          }
-          if (await this.probePreviewPortHealthy(await this.reachableHost(containerId), previewPort)) {
-            if (ac.signal.aborted) return;
-            const previewUrl = buildPreviewUrl(projectId, previewPort, {
-              hostSuffix: this.config.preview.hostSuffix,
-              publicScheme: this.config.preview.publicScheme,
-              previewBaseUrl: this.config.docker.previewBaseUrl,
-              previewHost: this.config.docker.previewHost,
-            });
-            await this.container
-              .setState(projectId, {
-                status: 'running',
-                containerId,
-                port: previewPort,
-                startedAt: Date.now(),
-                previewUrl,
-              })
-              .catch((err: unknown) =>
-                this.log.warn({ err, projectId }, 'preview_late_watcher_state_write_failed'),
-              );
-            // Reversible latch: only a row still carrying the unbootable reason
-            // is corrected, so a run that failed for any OTHER reason keeps its
-            // own verdict.
-            const corrected = this.projectsRepo
-              ? await this.projectsRepo
-                  .clearUnbootableTermination(projectId)
-                  .catch((err: unknown) => {
-                    this.log.warn({ err, projectId }, 'preview_late_watcher_latch_clear_failed');
-                    return false;
-                  })
-              : false;
-            this.log.info(
-              { projectId, containerId, previewPort, previewUrl, corrected },
-              'preview_late_watcher_registered',
-            );
-            return;
-          }
-          await new Promise((r) => setTimeout(r, pollIntervalMs));
-        }
-        if (!ac.signal.aborted) {
-          // Deadline passed with nothing serving — NOW the workspace really is
-          // unbootable, so write the terminal state that was deferred earlier.
-          this.log.warn(
-            { projectId, containerId, previewPort, maxWaitMs },
-            'preview_late_watcher_deadline_exceeded',
-          );
-          await this.failUnbootableWorkspace(
-            projectId,
-            containerId,
-            '/app',
-            new Error(`preview never answered on port ${previewPort} within ${maxWaitMs}ms`),
-          );
-        }
-      } catch (err) {
-        this.log.warn({ err, projectId, containerId }, 'preview_late_watcher_probe_failed');
-      } finally {
-        if (this.latePreviewWatchers.get(projectId) === ac) {
-          this.latePreviewWatchers.delete(projectId);
-        }
-      }
-    })();
+    return armLatePreviewWatcher(this, projectId, containerId, previewPort, opts);
   }
 
   /**
@@ -6824,7 +5514,7 @@ export class SandboxPipelineService {
    * (`schema_reapply_*`) rather than thrown — a re-apply hiccup must never turn an
    * otherwise-good refine into a failed one.
    */
-  private async reapplySchemaAfterModelEdit(
+  async reapplySchemaAfterModelEdit(
     containerId: string,
     projectId: string,
     workDir: string,
@@ -7480,74 +6170,7 @@ export class SandboxPipelineService {
     stageMs: number;
     bootMs: number;
   }> {
-    if (!this.warmPool) {
-      throw new Error('provisionDevWorkspace: warm pool not configured');
-    }
-    const generationId = randomUUID();
-
-    const t0 = Date.now();
-    const entry = await this.warmPool.claimContainer(projectId);
-    const { containerId, previewPort } = entry;
-    const claimMs = Date.now() - t0;
-
-    // WRITE THE project_containers ROW, via the same call the resume path uses.
-    //
-    // Skipping this is survivable for a preview — the proxy falls back to the
-    // Redis ContainerState — and invisible until something asks the DATABASE
-    // about this workspace. Then everything does: stop, resume, delete and both
-    // reapers all start from `SELECT * FROM project_containers`, and a workspace
-    // with no row is one they cannot see. It read as "stop is a no-op" (T046).
-    await this.container.provisionContainer({
-      projectId,
-      userId,
-      generationId,
-      entry,
-      bridgeIp: entry.host,
-    });
-
-    await this.container.setState(projectId, {
-      projectId,
-      generationId,
-      userId,
-      status: 'running',
-      containerId,
-    });
-
-    const t1 = Date.now();
-    const staged = await this.stageStarterTemplate(
-      containerId,
-      'web',
-      '/app',
-      { projectId, generationId },
-      false,
-      'standard',
-      false,
-    );
-    const stageMs = Date.now() - t1;
-    this.log.info({ projectId, containerId, ...staged, stageMs }, 'dev_workspace_staged');
-
-    const t2 = Date.now();
-    await this.bootPreviewBestEffort(containerId, previewPort, projectId, '/app');
-    const bootMs = Date.now() - t2;
-
-    const containerIp = await this.reachableHost(containerId);
-    // 'provisioning' → 'running' through the status funnel, which writes the
-    // typed columns and rolls the Redis cache forward together. Without it the
-    // row stays 'provisioning', where the inactivity reaper (running-only) never
-    // looks and the stale-provisioning reaper eventually collects it.
-    await this.container.transitionStatus({ projectId }, 'running', {
-      touchLastActiveAt: true,
-      containerId,
-      previewPort,
-      startedAt: Date.now(),
-    });
-    await this.container.setState(projectId, { containerIp, port: previewPort, status: 'running' });
-
-    this.log.info(
-      { projectId, containerId, containerIp, previewPort, claimMs, stageMs, bootMs },
-      'dev_workspace_ready',
-    );
-    return { containerId, containerIp, previewPort, claimMs, stageMs, bootMs };
+    return await provisionDevWorkspace(this, projectId, userId);
   }
 
   async reachableHost(containerId: string): Promise<string> {
