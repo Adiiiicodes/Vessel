@@ -1,0 +1,264 @@
+// The phases, tested one at a time against a fake RunContext, plus the property
+// that only the sequencer has: WHAT ORDER THEY RAN IN, and where a failure goes.
+//
+// Every phase in here used to be a method on a 15,000-line class whose only
+// entry point took a 169-field spec, opened a Docker container and drove an LLM.
+// That is why none of them had a focused test: reaching `stageStarterTemplate`
+// meant standing up the whole run. They take an explicit input and a declared
+// dependency surface now, so a fake is a plain object.
+
+import { describe, expect, it } from 'vitest';
+import type { FastifyBaseLogger } from 'fastify';
+
+import {
+  RUN_PHASES,
+  createRunContext,
+  terminationReasonForPhaseFailure,
+  type RunContext,
+  type RunFailure,
+  type RunPhaseName,
+} from './run-context.js';
+import { phasesRun, routePhaseFailureToFinalize, runPhase, terminationReasonFor } from './pipeline.js';
+
+/** A logger that records instead of writing. */
+function fakeLogger(): FastifyBaseLogger & { lines: Array<{ msg: string; obj: unknown }> } {
+  const lines: Array<{ msg: string; obj: unknown }> = [];
+  const sink = (obj: unknown, msg?: string): void => {
+    lines.push({ msg: msg ?? '', obj });
+  };
+  const log = {
+    lines,
+    info: sink,
+    warn: sink,
+    error: sink,
+    debug: sink,
+    trace: sink,
+    fatal: sink,
+    silent: sink,
+    level: 'info',
+    child: () => log,
+  } as unknown as FastifyBaseLogger & { lines: Array<{ msg: string; obj: unknown }> };
+  return log;
+}
+
+/**
+ * The finalize hook, as a typed recorder rather than a mock: the assertions
+ * below read the FAILURE the sequencer routed, and a `vi.fn()` hands that back
+ * as `any` — which is how a test stops checking the thing it is about.
+ */
+function recorder(opts: { throws?: Error } = {}): {
+  seen: RunFailure[];
+  finalize: (failure: RunFailure) => Promise<void>;
+} {
+  const seen: RunFailure[] = [];
+  return {
+    seen,
+    finalize: (failure: RunFailure): Promise<void> => {
+      seen.push(failure);
+      return opts.throws ? Promise.reject(opts.throws) : Promise.resolve();
+    },
+  };
+}
+
+function ctxFor(opts: { abort?: AbortSignal } = {}): RunContext {
+  return createRunContext({
+    ids: { projectId: 'p1', generationId: 'g1', userId: 'u1' },
+    logger: fakeLogger(),
+    ...(opts.abort ? { abortSignal: opts.abort } : {}),
+  });
+}
+
+describe('the run context', () => {
+  it('starts with no container, no ports and no phases run', () => {
+    const ctx = ctxFor();
+    expect(ctx.workspace.containerId).toBeNull();
+    expect(ctx.ports).toEqual({ preview: null, mobilePreview: null, backend: null });
+    expect(ctx.timings).toEqual([]);
+    expect(ctx.failure).toBeNull();
+  });
+
+  it('answers one question about cancellation, whichever signal is live', () => {
+    const controller = new AbortController();
+    const ctx = ctxFor({ abort: controller.signal });
+    expect(ctx.cancel.isCancelled()).toBe(false);
+    controller.abort();
+    expect(ctx.cancel.isCancelled()).toBe(true);
+  });
+
+  it('takes a second cancel source — the registry, or a polled Redis flag', () => {
+    let stopped = false;
+    const ctx = createRunContext({
+      ids: { projectId: 'p1', generationId: 'g1', userId: 'u1' },
+      logger: fakeLogger(),
+      isCancelled: () => stopped,
+    });
+    expect(ctx.cancel.isCancelled()).toBe(false);
+    stopped = true;
+    expect(ctx.cancel.isCancelled()).toBe(true);
+  });
+});
+
+describe('a phase failure gets the reason its ending implies', () => {
+  it('a run the user stopped is cancelled, in whatever phase it was in', () => {
+    const controller = new AbortController();
+    controller.abort();
+    const ctx = ctxFor({ abort: controller.signal });
+    for (const phase of RUN_PHASES) {
+      expect(terminationReasonForPhaseFailure(phase, new Error('exec failed'), ctx)).toBe(
+        'cancelled',
+      );
+    }
+  });
+
+  it('an AbortError is a cancel even when nothing polled the signal', () => {
+    const err = new Error('The operation was aborted');
+    err.name = 'AbortError';
+    expect(terminationReasonForPhaseFailure('turn', err)).toBe('cancelled');
+  });
+
+  it('a timeout is a timeout, and a lost container is not a build failure', () => {
+    expect(terminationReasonForPhaseFailure('gates', new Error('the turn timed out'))).toBe(
+      'timed_out',
+    );
+    expect(
+      terminationReasonForPhaseFailure('gates', new Error('container is gone: 404 no such container')),
+    ).toBe('container_lost');
+  });
+
+  it('anything else is failed — an unknown fault is not filed as a normal outcome', () => {
+    expect(terminationReasonForPhaseFailure('boot', new Error('ENOSPC'))).toBe('failed');
+    expect(terminationReasonForPhaseFailure('prepare', 'not even an error')).toBe('failed');
+  });
+});
+
+describe('the orchestrator sequences the phases and records what ran', () => {
+  it('records every phase, in the order it ran', async () => {
+    const ctx = ctxFor();
+    for (const phase of RUN_PHASES) {
+      await runPhase(ctx, phase, () => Promise.resolve(phase));
+    }
+    expect(phasesRun(ctx)).toEqual([...RUN_PHASES]);
+    expect(ctx.timings.every((t) => t.ok)).toBe(true);
+    expect(ctx.failure).toBeNull();
+    expect(terminationReasonFor(ctx, true)).toBe('completed');
+  });
+
+  it('records a phase that THREW, with its duration — the most useful number in the run', async () => {
+    const ctx = ctxFor();
+    await runPhase(ctx, 'prepare', () => Promise.resolve(1));
+    await expect(
+      runPhase(ctx, 'turn', () => Promise.reject(new Error('opencode died'))),
+    ).rejects.toThrow('opencode died');
+    expect(phasesRun(ctx)).toEqual(['prepare', 'turn']);
+    expect(ctx.timings[1]?.ok).toBe(false);
+    expect(ctx.failure?.phase).toBe('turn');
+    expect(ctx.failure?.reason).toBe('failed');
+  });
+
+  it('the FIRST failure owns the reason — a later phase records its symptom, not the cause', async () => {
+    const controller = new AbortController();
+    const ctx = ctxFor();
+    await expect(
+      runPhase(ctx, 'turn', () => Promise.reject(new Error('the turn timed out'))),
+    ).rejects.toThrow();
+    controller.abort();
+    await expect(
+      runPhase(ctx, 'gates', () => Promise.reject(new Error('container is gone'))),
+    ).rejects.toThrow();
+    expect(ctx.failure?.phase).toBe('turn');
+    expect(ctx.failure?.reason).toBe('timed_out');
+    expect(phasesRun(ctx)).toEqual(['turn', 'gates']);
+  });
+
+  it('routes a phase failure to finalize with that reason, then rethrows', async () => {
+    const ctx = ctxFor();
+    const { seen, finalize } = recorder();
+    const ran: RunPhaseName[] = [];
+
+    await expect(
+      routePhaseFailureToFinalize(
+        ctx,
+        async () => {
+          for (const phase of RUN_PHASES) {
+            await runPhase(ctx, phase, async () => {
+              ran.push(phase);
+              if (phase === 'gates') throw new Error('clean build never went clean');
+              return undefined;
+            });
+          }
+        },
+        finalize,
+      ),
+    ).rejects.toThrow('clean build never went clean');
+
+    // Stopped AT the failing phase: nothing after it ran.
+    expect(ran).toEqual(['prepare', 'stage', 'turn', 'gates']);
+    expect(phasesRun(ctx)).toEqual(['prepare', 'stage', 'turn', 'gates']);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ phase: 'gates', reason: 'failed' });
+  });
+
+  it('routes a STOP during the turn as cancelled, which is what keeps it unbilled', async () => {
+    const controller = new AbortController();
+    const ctx = ctxFor({ abort: controller.signal });
+    const { seen, finalize } = recorder();
+
+    await expect(
+      routePhaseFailureToFinalize(
+        ctx,
+        async () => {
+          await runPhase(ctx, 'prepare', () => Promise.resolve(undefined));
+          await runPhase(ctx, 'turn', () => {
+            controller.abort();
+            return Promise.reject(new Error('engine exec ended'));
+          });
+        },
+        finalize,
+      ),
+    ).rejects.toThrow();
+
+    expect(seen[0]).toMatchObject({ phase: 'turn', reason: 'cancelled' });
+  });
+
+  it('attributes a throw from BETWEEN phases to the last phase that ran', async () => {
+    const ctx = ctxFor();
+    const { seen, finalize } = recorder();
+    await expect(
+      routePhaseFailureToFinalize(
+        ctx,
+        async () => {
+          await runPhase(ctx, 'prepare', () => Promise.resolve(undefined));
+          // the layout decision, the engine routing — real code that sits
+          // between two phases and can still throw
+          throw new Error('no engine could be resolved');
+        },
+        finalize,
+      ),
+    ).rejects.toThrow('no engine could be resolved');
+    expect(seen[0]).toMatchObject({ phase: 'prepare', reason: 'failed' });
+  });
+
+  it('a failing terminal guarantee never replaces the error the run died of', async () => {
+    const ctx = ctxFor();
+    const { finalize } = recorder({ throws: new Error('redis is down') });
+    await expect(
+      routePhaseFailureToFinalize(
+        ctx,
+        () => runPhase(ctx, 'boot', () => Promise.reject(new Error('dev server never came up'))),
+        finalize,
+      ),
+    ).rejects.toThrow('dev server never came up');
+  });
+
+  it('does not call finalize at all when every phase succeeds', async () => {
+    const ctx = ctxFor();
+    const { seen, finalize } = recorder();
+    const out = await routePhaseFailureToFinalize(
+      ctx,
+      () => runPhase(ctx, 'finalize', () => Promise.resolve('done')),
+      finalize,
+    );
+    expect(out).toBe('done');
+    expect(seen).toHaveLength(0);
+  });
+});

@@ -251,11 +251,17 @@ import {
   dataIntentNeedsDatabase,
   dataIntentNeedsAdminPanel,
   readDataIntentMode,
-  type DataIntentMode,
 } from '../generation/questions/data-intent.js';
 import type { Question } from '../generation/questions/questions.types.js';
 import { buildProjectContextPrimer } from './project-context.js';
 import { OpencodeClient } from '../controller/opencode-client.js';
+import {
+  createRunContext,
+  type RunContext,
+  type RunPhaseName,
+} from '../run/run-context.js';
+import { routePhaseFailureToFinalize } from '../run/pipeline.js';
+import type { WarmRunResult, WarmRunSpec } from '../run/warm-run.types.js';
 // The prompt POLICY moved out of this file in T100: every rule constant, every
 // injected block, and the ORDER they are assembled in now live in ../run/policy.ts.
 // A rule and the block that contradicts it have to be readable side by side —
@@ -1985,6 +1991,71 @@ export class SandboxPipelineService {
    * arming one must never cancel the other. See armLatePreviewWatcher.
    */
   private readonly latePreviewWatchers = new Map<string, AbortController>();
+  /**
+   * ONE {@link RunContext} per project with a run in flight.
+   *
+   * Keyed by projectId rather than generationId because the phases do not all
+   * receive one: `bootPreviewBestEffort` has never taken a generation id, and
+   * giving it one to record a timing would change six call sites for no other
+   * reason. A project has at most one generation in flight - the project lock
+   * and the cancel registry both already rely on that - so the key is sound.
+   *
+   * Bounded the way `terminalEmitted` is, and released in
+   * `runGenerationInWarmContainer`'s `finally`: a Map keyed by a live id is a
+   * leak the moment one release path is missed.
+   */
+  private readonly runContexts = new Map<string, RunContext>();
+
+  /**
+   * The run context for this project, creating it if this is the first phase
+   * to ask. Phases call it at their delegator; the orchestrator calls it first
+   * and supplies the ids and the intent, so every later caller gets that one.
+   */
+  private phaseContext(
+    projectId: string,
+    init?: {
+      generationId?: string;
+      userId?: string;
+      platform?: AstraPlatform | null;
+      lanes?: Lane[];
+      motionLevel?: MotionLevel;
+      interactive3d?: boolean;
+      scrollFilmRequested?: boolean;
+      abortSignal?: AbortSignal | null;
+    },
+  ): RunContext {
+    const existing = this.runContexts.get(projectId);
+    if (existing) return existing;
+    if (this.runContexts.size > TERMINAL_LATCH_MAX) this.runContexts.clear();
+    const ctx = createRunContext({
+      ids: {
+        projectId,
+        generationId: init?.generationId ?? '',
+        userId: init?.userId ?? '',
+      },
+      logger: this.log,
+      ...(init?.platform !== undefined ? { platform: init.platform } : {}),
+      ...(init?.lanes ? { lanes: init.lanes } : {}),
+      ...(init?.motionLevel ? { motionLevel: init.motionLevel } : {}),
+      ...(init?.interactive3d !== undefined ? { interactive3d: init.interactive3d } : {}),
+      ...(init?.scrollFilmRequested !== undefined
+        ? { scrollFilmRequested: init.scrollFilmRequested }
+        : {}),
+      ...(init?.abortSignal !== undefined ? { abortSignal: init.abortSignal } : {}),
+    });
+    this.runContexts.set(projectId, ctx);
+    return ctx;
+  }
+
+  /** Drop a finished run's context. Safe to call twice. */
+  private releaseRunContext(projectId: string): void {
+    this.runContexts.delete(projectId);
+  }
+
+  /** Which phases a project's in-flight run has entered, in order. */
+  phasesRunForProject(projectId: string): RunPhaseName[] {
+    return (this.runContexts.get(projectId)?.timings ?? []).map((t) => t.phase);
+  }
 
   constructor(
     private readonly storage: StorageService,
@@ -2249,234 +2320,63 @@ export class SandboxPipelineService {
    * pipeline's stdout via onChunk (headless pipelines log to stdout, so that is
    * the live progress channel). The container stays warm for iteration.
    */
-  async runGenerationInWarmContainer(spec: {
-    projectId: string;
-    userId: string;
-    generationId: string;
-    /**
-     * Explicit platform target (composer website/mobile selector). Optional:
-     * when omitted, falls back to the project's persisted Astra platform
-     * (`projects.platform`, set by a prior run's `onSessionId` callback), else
-     * defaults to 'web'. A project targets ONE platform per engine (D3) — this
-     * replaced the old IC-classify routing (`staticEnginesReason?` / `classify?`)
-     * entirely; the only multi-engine input left is the EXPLICIT `engines` below,
-     * which the composer's "Web + mobile app" build type sets. The safety BLOCK
-     * gate now runs PRE-CLAIM in the route (Controller's `evaluatePromptSafety`),
-     * before this method is ever invoked, so there is no in-pipeline block
-     * path anymore.
-     */
-    platform?: AstraPlatform;
-    /**
-     * EXPLICIT ENGINE SET — the one-shot `target: 'both'` path. `AstraPlatform` is
-     * 'web' | 'mobile' and a project's PLATFORM stays per-engine, so "both" cannot
-     * be expressed as a platform; it travels here instead. When present it wins
-     * over `platform` for engine selection (the platform each engine runs under is
-     * still derived per-engine below: dax ⇒ mobile, anton ⇒ web).
-     * Absent ⇒ engines are derived from `platform` exactly as before.
-     */
-    engines?: Lane[];
-    /**
-     * Composer "Admin panel" toggle. Forces the `web-crud-db` scaffold (the hosted
-     * panel needs a real database) regardless of what promptNeedsDatabase inferred,
-     * and appends the content-manifest section to the build prompt so every
-     * user-facing string lands in `content/site.json` — the panel's editing
-     * surface. Authorization (kill switch + plan feature) is enforced in the
-     * ROUTE, before this is ever set. Absent/false ⇒ unchanged generation.
-     */
-    adminPanel?: boolean;
-    /**
-     * What the user answered when asked what should happen to form submissions
-     * (questions/data-intent.ts). This is the ONLY signal that catches a data
-     * surface which came from the DOMAIN rather than the prompt — a clinic site
-     * gets a booking form whether or not the word "database" was ever typed, and
-     * `promptNeedsDatabase` is a keyword match on the prompt, so it never could.
-     *
-     * 'database'/'database_admin' force a real database scaffold; 'ui_only' is
-     * an explicit decision that submissions are not stored, which the build
-     * prompt then states outright so the model does not fake a backend to look
-     * finished. Absent ⇒ unchanged inference.
-     */
-    dataIntent?: DataIntentMode;
-    /**
-     * The expanded brief (questions/brief-expander.ts), when the request was
-     * thin enough to warrant one. Written to `.vessel/brief.md` in the workspace
-     * so it survives into the project volume and every later refinement can read
-     * what this product IS without re-deriving it from the code. Absent ⇒ nothing
-     * written.
-     */
-    expandedBrief?: string;
-    /**
-     * Motion level from the composer's standard/animated/3D selector. WEB-ONLY —
-     * forced back to 'standard' for a mobile platform. 'animated'/'3d' stage the
-     * `web-experience` template (which takes precedence over the DB template: a
-     * motion site is a landing/marketing site) and inject the motion directives.
-     * Absent ⇒ 'standard' ⇒ zero behavior change.
-     */
-    motionLevel?: MotionLevel;
-    /**
-     * "3D" build type sub-options, sent as a pair by the route when (and only
-     * when) `motionLevel` is '3d'.
-     *
-     * `interactive3d` absent ⇒ true (a bare 3D run builds scenes).
-     * `scrollFilmRequested` absent ⇒ false — a film is a spend, so it is opted
-     * into, never defaulted into. See `userRequestedFilm`.
-     */
-    interactive3d?: boolean;
-    scrollFilmRequested?: boolean;
-    prompt: string;
-    /**
-     * The operator's own email, used as `ADMIN_EMAIL` for any sign-in the
-     * generated app ships (app-credentials.ts).
-     *
-     * Optional: absent falls back to a neutral `admin@yourapp.local`, never to
-     * the auth skill's `owner@example.com` example — which is the literal
-     * address users have been finding baked into their generated apps.
-     */
-    userEmail?: string | undefined;
-    llmEnv: Record<string, string>;
-    /** Figma frame attachment (optional — absent → zero behavior change). */
-    figmaFileKey?: string | undefined;
-    figmaNodeId?: string | undefined;
-    /**
-     * Resolved image attachments (optional — absent → zero behavior change).
-     * Staged into the container at /app/.attachments/<id>.<ext> and their
-     * in-container paths passed to the Anton engine dispatch. Web-only for
-     * now (Dax's internal endpoint takes no image fields) — see
-     * roadmap/phase6.md "refine support deferred (main generation only)".
-     */
-    attachments?: AttachmentRecord[];
-    /**
-     * The SAME emitter the route already builds for `runPreBuildQuestionGate`
-     * (live SSE write + durable persist). Threaded so the media pipeline can ASK
-     * the user which photo should drive the scroll-video hero. The pipeline
-     * already owns `this.redis`, so only the emitter needs to travel.
-     *
-     * ABSENT ⇒ the feature degrades to auto-picking the top-relevance candidate;
-     * it never crashes and never blocks. Routes that start a PARTIAL/extend
-     * generation deliberately do not pass one — media is greenfield-only.
-     */
-    questionEmitter?: QuestionEmitter | undefined;
-    /**
-     * Fired ONCE, from the background media job, the moment a fal clip has
-     * actually been produced (and only then — never on the not-wanted, no-source,
-     * cancelled or fal-failed paths). The ROUTE owns what this means in money:
-     * this service deliberately knows nothing about credits.
-     *
-     * ABSENT ⇒ the clip is produced and logged as UNMETERED, exactly as it was
-     * before this hook existed. Must not throw and must not block: it is called
-     * synchronously from a fire-and-forget job (see meterScrollVideoClip).
-     */
-    onMediaClipGenerated?: (() => void) | undefined;
-    onChunk?: (engine: Lane, text: string) => void;
-    /**
-     * Per-engine STRUCTURED SSE relay — the route forwards these (real Anton/Dax
-     * event names + payloads) to the browser so the live agent feed populates.
-     */
-    onEvent?: (engine: Lane, eventName: string, data: string) => void;
-    /** Called once the engines are resolved (lets the route emit routing/project SSE). */
-    onEnginesResolved?: (engines: Lane[], reason: string) => void;
-    /** Abort → force-kill the in-flight engine exec(s) (inline cancel path). */
-    abortSignal?: AbortSignal | undefined;
-    /**
-     * Partial App Generation mode (B-M1-25). When set: clone the source repo into
-     * /app (extend target), run a SINGLE Anton engine in extend mode (web FE+BE is
-     * one engine — NOT dual; no IC routing, the gap scope fixes the engine) at the
-     * single-engine /app layout, and pass existing_code_context (built from the
-     * analysis + frozen spec) + partial_scope + module_spec to the engine. Absent
-     * ⇒ ordinary greenfield generation, unchanged.
-     */
-    partial?:
-      | {
-          analysis: AnalysisResult;
-          confirmedSpec: ConfirmedSpec;
-          repoFullName: string;
-          branch: string;
-          isPublic?: boolean;
-          getInstallationToken?: (userId: string) => Promise<string>;
-          /**
-           * Conversion mode: sample the cloned repo's design/purpose-signal files
-           * (threaded to prepareForGeneration). Absent/false ⇒ no sampling.
-           */
-          sampleDesign?: boolean;
-        }
-      | undefined;
-    /**
-     * Explicit companion-backend override. Undefined ⇒ derived: a data-driven
-     * greenfield MOBILE app gets a Fastify+Drizzle+Neon backend in <appDir>/server,
-     * and a PARTIAL run gets one when the gap scope is the backend itself (D1 —
-     * see partialNeedsCompanionBackend). The convert flow passes `false`: a web→app conversion
-     * builds an ON-DEVICE app (its prompt seeds local sample data and explicitly
-     * says "no backend in this build"), so the always-present "persist it
-     * on-device"/"sign in" phrasing must NOT trip promptNeedsDatabase into staging
-     * a companion backend the converted app would never call.
-     */
-    mobileBackend?: boolean | undefined;
-    /**
-     * CONVERT mode (FIX-H2): the source app's own data files, staged read-only
-     * into `/app/.source/<path>` before the agent runs so it can transform real
-     * rows verbatim rather than re-imagining their bodies. A conversion is a
-     * GREENFIELD run — there is no clone at generate time — so these travel on
-     * the persisted ConversionSpec from analyze. Absent/empty ⇒ no staging.
-     */
-    conversionSourceFiles?: Array<{ path: string; content: string }> | undefined;
-  }): Promise<{
-    ok: boolean;
-    /** true ⇢ IC BLOCKed the prompt; nothing ran. `engines` is empty. */
-    blocked: boolean;
-    blockReason: string | null;
-    engines: Lane[];
-    containerId: string | null;
-    previewPort: number;
-    previewUrl: string | null;
-    /**
-     * Second preview URL of a DUAL web+mobile project — the `mobile-<projectId>`
-     * host serving the Expo web build from /app/mobile-app. null for every
-     * single-engine project, and for a dual project whose mobile lane didn't come
-     * up. Purely additive: callers that only read `previewUrl` keep working.
-     */
-    mobilePreviewUrl: string | null;
-    zipKey: string | null;
-    perEngine: AstraEngineRun[];
-    /** true if the client disconnected and an engine was force-killed. */
-    cancelled: boolean;
-    /**
-     * true if ANY engine's HTTP drive was killed by the INTERNAL total-duration
-     * timeout (engine-http.client's timeoutCtl) rather than the client — a
-     * wedged engine, not a user cancel. NOT billed; the route maps this to
-     * termination reason 'timed_out' (status 'failed', same as failed_pipeline).
-     */
-    timedOut: boolean;
-    /**
-     * Sign-in credentials this run provisioned into the app's `.env.local`, for
-     * the post-generation chat message that tells the user what they are.
-     *
-     * Null when the run has no web half or the env write failed. The
-     * SESSION_SECRET is deliberately not carried: it signs the cookie, the user
-     * never types it, and widening where it travels only adds places it can be
-     * logged.
-     */
-    appCredentials: { email: string; password: string } | null;
-    /**
-     * DELIVERY GROUNDING (night3/admin-db-precedence, 2026-08-05) — facts the
-     * post-generation summary message is gated on, so it can never claim more
-     * than the run actually delivered. Both null when the underlying check never
-     * ran (cancelled/timed-out run, mobile-only run for the gate, no web lane for
-     * the DB check) — the route only consults these when `warmTerminationReason
-     * === 'completed'`, so a null here is never mistaken for a negative finding.
-     */
-    adminDbProvisioned: boolean | null;
-    /**
-     * `clean_build_gate`'s own verdict for this run — false when the gate ran out
-     * its repair budget without reaching a clean build (`clean_build_gate_unresolved`),
-     * true when it reported clean, null when the gate is disabled or never ran
-     * (mobile-only run, engine exited non-zero before the gate block, or the
-     * gate threw and was swallowed). `warmTerminationReason` is derived from
-     * engine exit codes alone and does NOT already carry this — a run can exit
-     * 0 and still never have gotten a clean, verified build.
-     */
-    cleanBuildVerified: boolean | null;
-  }> {
+  async runGenerationInWarmContainer(spec: WarmRunSpec): Promise<WarmRunResult> {
+    // ONE context per run, created before the first phase and reachable from
+    // every phase that follows by `projectId` — see `phaseContext`. It is what
+    // makes "which phase did this run die in" a question with an answer.
+    const runCtx = this.phaseContext(spec.projectId, {
+      generationId: spec.generationId,
+      userId: spec.userId,
+      platform: spec.platform ?? null,
+      lanes: spec.engines ?? [],
+      motionLevel: spec.motionLevel ?? 'standard',
+      interactive3d: spec.interactive3d !== false,
+      scrollFilmRequested: spec.scrollFilmRequested === true,
+      abortSignal: spec.abortSignal ?? null,
+    });
+    try {
+      return await routePhaseFailureToFinalize(
+        runCtx,
+        () => this.runGenerationPhases(runCtx, spec),
+        // THE TERMINAL GUARANTEE, reached from the one frame that knows which
+        // phase died. The route's `finally` still calls this too and the
+        // `terminalEmitted` latch makes the second call a no-op — but the route
+        // only knows that something failed, so it files everything as `failed`.
+        // Here a Stop during the agent turn is `cancelled` and a container that
+        // vanished under the gates is `container_lost`, which is the difference
+        // between billing a run and not billing it.
+        (failure) =>
+          this.ensureGenerationTerminal({
+            projectId: spec.projectId,
+            generationId: spec.generationId,
+            userId: spec.userId,
+            reason: failure.reason,
+            startedAt: runCtx.startedAt,
+          }),
+      );
+    } finally {
+      this.releaseRunContext(spec.projectId);
+    }
+  }
+
+  /**
+   * The phases of one generation, in order: prepare, stage, turn, gates, boot,
+   * finalize. Each is entered through `runPhase` at its delegator (see the
+   * `run/` modules), so `runCtx.timings` is the record of what actually ran and
+   * `runCtx.failure` names the first phase that did not.
+   *
+   * Still one long function, and honestly so: the phases share the run's forty
+   * or so decisions — which engines, which layout, which template, which
+   * credentials — and moving the SEQUENCE before the WORK would have produced a
+   * shorter file and a longer argument list. What moved is each phase's
+   * implementation; what stayed is the order they happen in.
+   */
+  private async runGenerationPhases(runCtx: RunContext, spec: WarmRunSpec): Promise<WarmRunResult> {
     const { projectId, userId, generationId, prompt } = spec;
+    // Not read directly below: the phases reach this same object through
+    // `phaseContext(projectId)`. Named here so the sequence is visible at the
+    // top of the function that owns it.
+    void runCtx;
     /** Wall clock for the terminal event — see `logGenerationTerminal`. */
     const runStartedAt = Date.now();
 
