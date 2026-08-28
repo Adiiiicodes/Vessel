@@ -15,6 +15,25 @@ import { createFakeSocket, type FakeSocket } from '@/test/fake-socket';
 import { useWorkspaceStore } from '@/stores/workspace';
 
 import { EditorTabs } from './editor-tabs';
+import { useDefaultCommands } from '@/commands/defaults';
+import { useKeybindings } from '@/commands/keybindings';
+import { resetCommands } from '@/commands/registry';
+
+/**
+ * The keybinding service, as a component.
+ *
+ * Mod+W and Mod+\ used to be a `keydown` listener inside `EditorTabs`, so a
+ * test could press them by rendering the tab strip alone. They are registry
+ * commands now (T090) and the listener that dispatches them belongs to the
+ * workbench, which is the correct arrangement and does mean these tests have to
+ * mount the dispatcher as well as the thing it acts on. Rendering it beside the
+ * tab strip is the smallest honest way to say "the workbench is running".
+ */
+function Keys() {
+  useDefaultCommands(() => {});
+  useKeybindings();
+  return null;
+}
 
 const A = 'src/a.ts';
 const B = 'src/b.css';
@@ -38,7 +57,10 @@ const closedPaths = (socket: FakeSocket) =>
     .map((e) => (e.payload as { path: string }).path);
 
 beforeEach(() => useWorkspaceStore.getState().reset());
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetCommands();
+});
 
 describe('rendering', () => {
   it('shows one tab per open file, by basename, in open order', () => {
@@ -175,7 +197,12 @@ describe('closing', () => {
 
   it('Ctrl+W closes the active tab', () => {
     const socket = seed();
-    render(<EditorTabs />);
+    render(
+      <>
+        <Keys />
+        <EditorTabs />
+      </>,
+    );
 
     fireEvent.keyDown(window, { key: 'w', ctrlKey: true });
 
@@ -185,7 +212,12 @@ describe('closing', () => {
 
   it('Cmd+W closes the active tab too', () => {
     seed();
-    render(<EditorTabs />);
+    render(
+      <>
+        <Keys />
+        <EditorTabs />
+      </>,
+    );
 
     fireEvent.keyDown(window, { key: 'w', metaKey: true });
 
@@ -194,7 +226,12 @@ describe('closing', () => {
 
   it('a bare w does not close anything', () => {
     seed();
-    render(<EditorTabs />);
+    render(
+      <>
+        <Keys />
+        <EditorTabs />
+      </>,
+    );
 
     fireEvent.keyDown(window, { key: 'w' });
 

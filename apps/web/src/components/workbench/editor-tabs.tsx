@@ -117,40 +117,14 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
    * briefly bound to nothing is worse than one that is bound twice and agrees
    * with itself.
    */
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const key = event.key.toLowerCase();
-      const store = useWorkspaceStore.getState();
-      if (store.activeGroupId !== groupId) return;
-
-      if (key === 'w') {
-        const chord = (event.ctrlKey || event.metaKey) && !event.shiftKey;
-        const altChord = event.altKey && !event.ctrlKey && !event.metaKey;
-        if (!chord && !altChord) return;
-        const path = store.groups[groupId].activePath;
-        if (!path) return;
-        event.preventDefault();
-        event.stopPropagation();
-        // Both groups' listeners sit on `window`, and handling the chord can
-        // change which group is active — so the second listener would see
-        // ITSELF as the active group and close a second tab. `stopPropagation`
-        // does not help: it stops other NODES, not other listeners on this one.
-        event.stopImmediatePropagation();
-        closeFile(path, groupId);
-        return;
-      }
-
-      if (key === '\\' && (event.ctrlKey || event.metaKey) && !event.shiftKey) {
-        if (!store.groups[groupId].activePath) return;
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-        store.splitEditor();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [closeFile, groupId]);
+  // Mod+W, Alt+W and Mod+\ used to be a `keydown` listener here, and the
+  // `stopImmediatePropagation` in it was the tell: this component is mounted
+  // ONCE PER EDITOR GROUP, so both copies listened on `window`, and the second
+  // one saw the first one's effect on `activeGroupId` and closed a second tab.
+  // A component defending itself against a copy of itself is what a missing
+  // dispatcher looks like. They are `editor.close` and `editor.split` in
+  // `commands/defaults.ts` now — registered once, not once per group, and both
+  // read the active group at dispatch time.
 
   // Dismiss the context menu on anything that is not the menu.
   useEffect(() => {

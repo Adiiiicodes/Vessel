@@ -34,6 +34,8 @@ import { PreviewPane } from './preview-pane';
 import { SideBar } from './side-bar';
 import { StatusBarPanel } from './status-bar-panel';
 import { TitleBar } from './title-bar';
+
+import { CommandPalette } from '@/components/command-palette';
 import { WorkspaceGate } from './workspace-gate';
 
 /** Panel height as a fraction of the editor column. Not persisted: dragging it
@@ -47,8 +49,6 @@ export function Workbench({ workspaceId }: { workspaceId: string }) {
   const connectionError = useWorkspaceStore(selectConnectionError);
   const joined = useWorkspaceStore((s) => s.connectionId !== null);
   const panelCollapsed = useWorkbenchUi((s) => s.panelCollapsed);
-  const toggleSideBar = useWorkbenchUi((s) => s.toggleSideBar);
-  const togglePanel = useWorkbenchUi((s) => s.togglePanel);
 
   // Read the persisted layout AFTER the first client render, so the markup
   // React hydrates matches the markup the server sent. See the header of
@@ -57,23 +57,12 @@ export function Workbench({ workspaceId }: { workspaceId: string }) {
     void useWorkbenchUi.persist.rehydrate();
   }, []);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
-      const key = event.key.toLowerCase();
-      if (key === 'b') {
-        event.preventDefault();
-        event.stopPropagation();
-        toggleSideBar();
-      } else if (key === 'j') {
-        event.preventDefault();
-        event.stopPropagation();
-        togglePanel();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [toggleSideBar, togglePanel]);
+  // Mod+B and Mod+J used to be a `keydown` listener here. They are
+  // `view.toggleSideBar` and `view.togglePanel` in `commands/defaults.ts` now,
+  // dispatched by the one listener `<CommandPalette/>` installs — which is also
+  // what makes them findable in the palette by someone who does not know the
+  // chord. See the header of `commands/registry.ts` for why five listeners was
+  // not a style problem.
 
   return (
     <main
@@ -114,6 +103,10 @@ export function Workbench({ workspaceId }: { workspaceId: string }) {
       </div>
 
       <StatusBarPanel />
+      {/* Mounted last and rendered nothing until it opens. It also registers
+          the command table and installs the application's single keydown
+          listener — see its header. */}
+      <CommandPalette />
     </main>
   );
 }

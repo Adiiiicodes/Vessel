@@ -17,6 +17,25 @@ import { createFakeSocket, type FakeSocket } from '@/test/fake-socket';
 import { useWorkspaceStore } from '@/stores/workspace';
 
 import { EditorTabs } from './editor-tabs';
+import { useDefaultCommands } from '@/commands/defaults';
+import { useKeybindings } from '@/commands/keybindings';
+import { resetCommands } from '@/commands/registry';
+
+/**
+ * The keybinding service, as a component.
+ *
+ * This file is the reason T090 exists. Mod+\ used to be a `keydown` listener
+ * inside `EditorTabs`, and `renderBoth` mounts TWO of those — so there were two
+ * listeners on `window` for one chord, which is the arrangement that made
+ * Mod+W close two tabs and forced a `stopImmediatePropagation` into the strip.
+ * The dispatcher is registered ONCE now however many strips are on screen,
+ * which is what this probe stands for.
+ */
+function Keys() {
+  useDefaultCommands(() => {});
+  useKeybindings();
+  return null;
+}
 
 const A = 'src/a.ts';
 const B = 'src/b.css';
@@ -39,6 +58,7 @@ function seed(): FakeSocket {
 function renderBoth() {
   return render(
     <>
+      <Keys />
       <EditorTabs groupId="left" />
       <EditorTabs groupId="right" />
     </>,
@@ -78,7 +98,10 @@ const closedPaths = (socket: FakeSocket) =>
     .map((e) => (e.payload as { path: string }).path);
 
 beforeEach(() => useWorkspaceStore.getState().reset());
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetCommands();
+});
 
 describe('the split action', () => {
   it('the tab bar button opens the active file in the other group', () => {
