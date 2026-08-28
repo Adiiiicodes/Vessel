@@ -359,17 +359,28 @@ services:
       # reads this variable (comma-separated) into `allowedDevOrigins`.
       NEXT_DEV_ORIGIN: app.vessel.localhost
       NEXT_TELEMETRY_DISABLED: "1"
+      # Where this container keeps its Turbopack cache. RELATIVE, because Next
+      # resolves distDir against the project directory (/app/apps/web), so this
+      # is /app/.next-web — outside the bind mount below, and therefore outside
+      # the host's working tree. next.config.ts reads it into `distDir`.
+      NEXT_DIST_DIR: ../../.next-web
     volumes:
       # Hot reload. The whole app directory, so a change to next.config.ts or
       # tailwind.config.ts reloads too — not just src.
       - ../../apps/web:/app/apps/web
-      # These two MUST shadow the bind mount, or the host's node_modules (pnpm
-      # symlinks into /home/…, meaningless in here) and the host's .next would
-      # replace the ones the image built. Named, so they survive a recreate;
-      # after a dependency change, rebuild and `up -d --force-recreate -V web`
-      # to renew them.
+      # node_modules MUST shadow the bind mount, or the host's (pnpm symlinks
+      # into /home/…, meaningless in here) would replace the one the image
+      # built. Named, so it survives a recreate; after a dependency change,
+      # rebuild and `up -d --force-recreate -V web` to renew it.
       - web_node_modules:/app/apps/web/node_modules
-      - web_next:/app/apps/web/.next
+      # The dev cache is mounted OUT HERE, not at /app/apps/web/.next where it
+      # used to be. Docker creates a missing mount point on the HOST side of a
+      # bind mount, and it creates it as root: mounting the cache inside the
+      # bind mount planted a root-owned apps/web/.next in the working tree, and
+      # `next build` on the host then died on EACCES .next/trace until someone
+      # deleted it from a root container. Out here it shadows nothing, so the
+      # host's own .next is the host's own business.
+      - web_next:/app/.next-web
     restart: unless-stopped
     networks: [backend]
 
