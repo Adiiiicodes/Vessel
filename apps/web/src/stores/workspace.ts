@@ -51,6 +51,7 @@ import type {
   FileNode,
   Presence,
   Selection,
+  TextEdit,
   WorkspaceState,
 } from '@vessel/contract';
 
@@ -59,6 +60,7 @@ import type * as monacoNs from 'monaco-editor';
 
 import { detectLanguage } from '@/lib/language';
 import type { Socket } from '@/lib/socket';
+import { applyTextEdits } from '@/lib/text-edits';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Value types
@@ -297,6 +299,13 @@ export interface WorkspaceStore {
   setFileContent(path: string, content: string, revision: number): void;
   setBaselineContent(path: string, content: string): void;
   setFileRevision(path: string, revision: number): void;
+  /**
+   * Somebody else's keystrokes: move `content` AND `revision` in one write.
+   *
+   * The two must not be separable. See the implementation for why splitting
+   * them is what made live editing appear not to work at all.
+   */
+  applyRemoteEdits(path: string, edits: readonly TextEdit[], revision: number): void;
   markFileDirty(path: string, dirty: boolean): void;
   setFileViewState(groupId: GroupId, path: string, viewState: unknown): void;
   setFileLockedBy(path: string, lockedBy: ActorRef | null): void;
@@ -897,6 +906,47 @@ export const useWorkspaceStore = create<WorkspaceStore>()((set, get) => ({
       if (!file || file.revision === revision) return state;
       return {
         openFiles: { ...state.openFiles, [path]: { ...file, revision } },
+      };
+    }),
+
+  /**
+   * A REMOTE EDIT MOVES THE TEXT, NOT ONLY THE NUMBER — T081c, defect (iii).
+   *
+   * `file:changed` used to be answered with `setFileRevision` alone, and every
+   * part of that was locally reasonable: the frame's edits go to the Monaco
+   * model, the model is the thing on screen, so the store only needs to learn
+   * what revision our next edit is based on. What it missed is that
+   * `setFileRevision` returns a NEW `openFiles[path]` object — it must, or
+   * nothing re-renders — whose `content` is now one revision behind the model.
+   *
+   * The editor's content-sync effect depends on `[activePath, file]`. A new
+   * `file` object runs it; it finds `model.getValue() !== file.content`,
+   * concludes the model is stale, and calls `model.setValue(file.content)`.
+   * So the remote keystroke was applied to the model and then, in the same
+   * tick, deleted from it — by the code whose entire job is to keep the two in
+   * agreement. The hub was right, the wire was right, the editor applied the
+   * edit, and the observer saw nothing.
+   *
+   * Applying the same edits to `content` here is what makes the two agree, and
+   * agreement is what makes the sync effect's `getValue() === content` guard
+   * bail instead of flush. It also keeps that effect doing its real job: a file
+   * open in a tab you are not looking at has no model to push edits into, so
+   * its content advances HERE and the effect legitimately writes it into the
+   * model when you switch to the tab.
+   *
+   * `dirty` is deliberately untouched. A remote edit is not our unsaved work
+   * and does not become it; a file we were already editing stays dirty, and
+   * `content` — the baseline — moving underneath is the same optimism
+   * `setBaselineContent` already documents.
+   */
+  applyRemoteEdits: (path, edits, revision) =>
+    set((state) => {
+      const file = state.openFiles[path];
+      if (!file) return state;
+      const content = applyTextEdits(file.content, edits);
+      if (content === file.content && file.revision === revision) return state;
+      return {
+        openFiles: { ...state.openFiles, [path]: { ...file, content, revision } },
       };
     }),
 

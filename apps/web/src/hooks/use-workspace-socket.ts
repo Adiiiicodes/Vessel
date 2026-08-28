@@ -240,8 +240,12 @@ function buildHandlers(): Registration[] {
         store().setFileContent(data.path, data.content, data.revision),
     ],
     [
+      // Somebody else's KEYSTROKE. `setFileRevision` was here, and recording
+      // the revision without the text is what made the editor's content-sync
+      // effect flush the edit straight back out — see `applyRemoteEdits`.
       ServerEvents.FileChanged,
-      (data: FileChangedPayload) => store().setFileRevision(data.path, data.revision),
+      (data: FileChangedPayload) =>
+        store().applyRemoteEdits(data.path, data.edits, data.revision),
     ],
     [
       // The save acknowledgement. This is what clears the dirty dot — not the
