@@ -31,5 +31,16 @@ for v in $(docker volume ls -q -f dangling=true | grep '^vsl-ws-' || true); do
   docker volume rm "$v" >/dev/null 2>&1 || true
 done
 
+# WIPE_WEB_CACHE=1: after an ENOSPC, the web container's Turbopack cache is
+# usually corrupt ("Failed to restore task data (corrupted database)") and
+# `next dev` then HANGS on every request rather than failing. Wipe it and
+# restart the container.
+if [ "${WIPE_WEB_CACHE:-0}" = "1" ]; then
+  (cd "$(dirname "$0")/../infra/compose" \
+    && docker compose exec -T web sh -c 'rm -rf /app/apps/web/.next' >/dev/null 2>&1 \
+    && docker compose restart web >/dev/null 2>&1 \
+    && echo "docker-clean: web Turbopack cache wiped, web restarted") || true
+fi
+
 after=$(df --output=avail -h / | tail -1 | tr -d ' ')
 echo "docker-clean: free ${before} -> ${after}"
