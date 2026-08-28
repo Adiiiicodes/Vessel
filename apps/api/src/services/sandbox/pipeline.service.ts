@@ -6,7 +6,6 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { AppConfig } from '../../config/index.js';
 import type { StorageService } from './storage.service.js';
 import type { ContainerService, WarmContainerPool } from './container.service.js';
-import { isBuiltin } from 'node:module';
 import {
   resolveImageAssets,
   renderImageAssetsPrompt,
@@ -33,36 +32,15 @@ import {
 
 import type { QuestionEmitter } from '../generation/questions/pre-build-gate.js';
 import { matchScene, renderSceneMatchPrompt } from './scene-catalog.js';
-import {
-  VERIFY_DIST_DIR,
-  buildVerifyDistCleanupCommand,
-  buildProdChunksProbeCommand,
-  buildLiveDistResetCommand,
-  sawProdChunksInLiveDist,
-} from './verify-build.js';
 import { GenerationCancelRegistry } from './cancel-registry.js';
 import {
   type DevServerStrategy,
 } from './dev-server.strategy.js';
 import {
-  detectStack,
   type StackDetection,
 } from './stack-detector.js';
 import { type IntrospectPhase, type RuntimeInfo } from './runtime-introspector.js';
 import { VolumeService } from './volume.service.js';
-import {
-  EXPO_WEB_TRIO,
-  buildDeltaInstallScript,
-  buildDeltaListScript,
-  buildMissingProbeScript,
-  buildSymlinkFarmScript,
-  collectDeclaredDeps,
-  deltaInstallOk,
-  farmOk,
-  parseDeltaNewPackages,
-  parseMissingNames,
-  planResumeDeps,
-} from './resume-deps.js';
 import {
   createSchemaDb,
   type SchemaColumnDb,
@@ -124,7 +102,42 @@ import {
   readDataIntentMode,
 } from '../generation/questions/data-intent.js';
 import type { Question } from '../generation/questions/questions.types.js';
-import { WORKSPACE_USER } from './workspace-user.js';
+import {
+  earlyRegisterPreviewWhenHealthy,
+  probeBackendHealthy,
+  probeHealthPath,
+  probePreviewPortHealthy,
+  reachableHost,
+  restorePreviewAfterModelBuild,
+  waitForDevServer,
+  waitForDevServerReady,
+} from '../run/preview.js';
+import {
+  basePackageName,
+  ensureCompatibleDeps,
+  ensureExpoProjectLocalEntry,
+  extractMissingModules,
+  healExpoEntryRoute,
+  healGeneratedImports,
+  healTailwindV4Theme,
+  installResumeDeltaPackages,
+  isExpoApp,
+  launchSupervisedDevServer,
+  materializeNodeModulesIfSymlinked,
+  pickTemplateForWorkspace,
+  readDevLogTail,
+  reconcileResumeNodeModules,
+  retargetStrategyCwd,
+  seedResumeNodeModulesFromTemplate,
+} from '../run/workspace-deps.js';
+import {
+  detectWorkspaceStack,
+  detectWorkspaceUser,
+  downloadFileFromContainer,
+  inspectAppDir,
+  makeExec,
+  timedStep,
+} from '../run/exec.js';
 import { runRefinementAstra } from '../run/refine.js';
 import {
   armLatePreviewWatcher,
@@ -184,7 +197,6 @@ import {
   expandEngine,
   restructureExistingEngineDir,
 } from '../run/layout.js';
-import { PINNED_HEAL_DEP_VERSIONS } from './heal-pins.js';
 import { bootPreviewBestEffort } from '../run/boot.js';
 import {
   TERMINAL_LATCH_MAX,
@@ -254,10 +266,6 @@ export {
 export type { CompanionBackendMode, MotionLevel } from '../run/policy.js';
 /** Lane label carried through the pipeline; renamed from the retired engine names in T016. */
 export type Lane = 'web' | 'mobile';
-import { resolveSandboxContainer } from './container-launcher.js';
-import {
-  buildPreviewUrl,
-} from '../../utils/preview-url.util.js';
 import {
   planRestructure,
   type RestructurePlan,
@@ -286,7 +294,6 @@ import type { ProjectEngine } from '../project/types/project.types.js';
 import type { ConfirmedSpec, PartialScope } from '../generation/types/partial-gen.types.js';
 import { buildExistingCodeContext } from '../generation/partial/existing-context.js';
 import type { AnalysisResult } from '../ingestion/types.js';
-import { publishPreviewReadiness } from './preview-readiness.js';
 
 /** In-container path of the staged Figma context (pinned cross-repo contract). */
 const FIGMA_CONTEXT_CONTAINER_PATH = '/app/.figma/figma-context.json';
@@ -350,521 +357,15 @@ export interface AstraEngineRun {
   tokens: RunTokenTotals;
 }
 
-/**
- * Node scanner run INSIDE the container to install undeclared dependencies. It
- * walks the app source, extracts bare import specifiers, resolves each to its
- * base package name (`@scope/pkg/sub` → `@scope/pkg`, `pkg/sub` → `pkg`), skips
- * relative/absolute/`@/`-alias paths and always-present packages, and
- * `npm install`s any that are missing from node_modules — pinning the ones in
- * `__PIN__` to a known-compatible version. Package names are validated against a
- * strict npm-name regex before they ever reach `npm install`. Delivered base64
- * to sidestep shell-escaping the regex. Emits `INSTALLED <spec>` /
- * `INSTALL_FAILED <spec>` lines the caller parses.
- *
- * `__INSTALL__` is the routing switch (see buildDepScanScript): `false` makes this
- * a pure SCAN — it still prints `INSTALL_MISSING <spec>` for every gap but never
- * runs npm, so the host can install through the resume delta prefix instead of
- * writing into a node_modules that is a symlink/farm over the read-only template.
- */
-const DEP_SCAN_SCRIPT = `
-const fs = require('fs'), path = require('path'), cp = require('child_process');
-const PIN = __PIN__;
-const APP_DIR = __APPDIR__;
-// Always-present framework packages PLUS every Node built-in (path, url, fs, os,
-// http, ...). Without the built-ins a bare \`import 'path'\` was scanned as a
-// missing npm package and \`npm install path\` was attempted and failed
-// (preview_dep_scan_all_failed). node:-prefixed specs are already rejected by
-// NAME_RE (the colon), so only the bare built-ins needed excluding here.
-const BUILTIN = new Set(['next', 'react', 'react-dom', ...require('module').builtinModules]);
-const NAME_RE = /^(@[a-z0-9][a-z0-9._-]*\\/)?[a-z0-9][a-z0-9._-]*$/;
-const SKIP_DIRS = new Set(['node_modules', '.next', '.git', 'dist', 'build', '.turbo', 'coverage', '.vercel']);
-// A nested package.json is a SEPARATE npm workspace: node resolves its imports
-// against ITS node_modules, not this one, so its files must not be scanned here.
-// Without this, every full-stack mobile project scanned /app/server/src (the
-// companion Fastify backend) against the Expo app's node_modules and reported
-// fastify, @fastify/cors, drizzle-orm, @neondatabase/serverless, zod and
-// drizzle-kit as "missing" — the backend template's entire dependency set.
-// Generation 9dd12d42 then tried to install all six into the APP's delta prefix
-// (resume_delta_install_failed → preview_dep_scan_via_delta ok:false). Had it
-// SUCCEEDED it would have been worse: six backend packages spliced into the
-// Expo app's symlink farm, a second copy of shared deps at a different realpath.
-function isNestedWorkspace(p) {
-  try { return fs.existsSync(path.join(p, 'package.json')); } catch (e) { return false; }
-}
-function walk(dir, acc) {
-  let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return acc; }
-  for (const e of ents) {
-    if (SKIP_DIRS.has(e.name)) continue;
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) { if (!isNestedWorkspace(p)) walk(p, acc); }
-    else if (/\\.(tsx?|jsx?|mjs|cjs)$/.test(e.name)) acc.push(p);
-  }
-  return acc;
-}
-// Walk the WHOLE app tree (skipping vendored/build dirs) so an undeclared bare
-// import anywhere — src/store, src/hooks, lib/, etc. — is caught, not just the
-// few hardcoded roots an app might not use.
-const files = fs.existsSync(APP_DIR) ? walk(APP_DIR, []) : [];
-const mods = new Set();
-const re = /(?:from|require\\(|import\\()\\s*['"]([^'"]+)['"]/g;
-for (const f of files) {
-  let s; try { s = fs.readFileSync(f, 'utf8'); } catch (e) { continue; }
-  let m;
-  while ((m = re.exec(s)) !== null) {
-    const spec = m[1];
-    if (!spec || spec[0] === '.' || spec[0] === '/' || spec.startsWith('@/')) continue;
-    const pkg = spec[0] === '@' ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0];
-    // BUILTIN is the ONLY exclusion set — it already contains every Node built-in
-    // (see above). A second set was referenced here but never declared, so this
-    // line threw ReferenceError on the FIRST non-framework import of every app,
-    // killing the scanner before SCAN_DONE and silently disabling this whole pass
-    // (the caller parses for INSTALLED/INSTALL_FAILED; a crash produces neither).
-    if (pkg && NAME_RE.test(pkg) && !BUILTIN.has(pkg)) mods.add(pkg);
-  }
-}
-for (const pkg of mods) {
-  if (fs.existsSync(path.join(APP_DIR, 'node_modules', pkg))) continue;
-  const spec = PIN[pkg] ? pkg + '@' + PIN[pkg] : pkg;
-  console.log('INSTALL_MISSING ' + spec);
-  // Scan-only: the host installs these through the delta prefix instead, because
-  // node_modules here is a symlink/farm over the read-only baked template.
-  if (!__INSTALL__) continue;
-  try { cp.execSync('npm install ' + spec, { cwd: APP_DIR, stdio: ['ignore', 'ignore', 'pipe'] }); console.log('INSTALLED ' + spec); }
-  catch (e) {
-    // Capture WHY npm failed (registry/network/EACCES) so a wholesale failure is
-    // diagnosable instead of an opaque list. Collapse to one capped line; the
-    // caller still parses the bare 'INSTALL_FAILED <spec>' prefix.
-    const reason = String((e && e.stderr) || (e && e.message) || '').replace(/\\s+/g, ' ').trim().slice(0, 200);
-    console.log('INSTALL_FAILED ' + spec + (reason ? ' :: ' + reason : ''));
-  }
-}
-console.log('SCAN_DONE');
-`;
-
-/**
- * Materialize DEP_SCAN_SCRIPT for one workspace.
- *
- * `install: true`  — the scanner npm-installs each gap itself, inside the app.
- *                    Only correct when node_modules is a REAL, writable tree.
- * `install: false` — report-only: the scanner prints `INSTALL_MISSING <spec>` and
- *                    stops there, so the host can install through the resume delta
- *                    prefix and re-splice the symlink farm. This is the mode used
- *                    whenever node_modules is a symlink/farm over the read-only
- *                    baked template, where an in-app `npm install` would reify
- *                    over the farm and re-download the whole tree.
- */
-export function buildDepScanScript(args: { workDir: string; install: boolean }): string {
-  return DEP_SCAN_SCRIPT.replace('__PIN__', JSON.stringify(PINNED_HEAL_DEP_VERSIONS))
-    .replace('__APPDIR__', JSON.stringify(args.workDir))
-    .replace('__INSTALL__', args.install ? 'true' : 'false');
-}
-
-/**
- * Specs the scanner reported as missing. Returns null when `SCAN_DONE` is absent
- * (a crashed / truncated scan) so a broken scan can never read as "nothing
- * missing" — that is exactly how the NODE_BUILTINS ReferenceError hid for so long.
- */
-export function parseScannedMissingSpecs(raw: string): string[] | null {
-  if (!raw.includes('SCAN_DONE')) return null;
-  const out: string[] = [];
-  for (const line of raw.split(/\r?\n/)) {
-    const m = /^INSTALL_MISSING\s+(\S+)$/.exec(line.trim());
-    if (m && m[1] && !out.includes(m[1])) out.push(m[1]);
-  }
-  return out;
-}
-
-// In-container heal for the generated app's BROKEN module imports — the #1 cause
-// of a dev-server 500 / blank preview. The LLM frequently emits `@/`-aliased
-// imports that either (a) have the WRONG CASING — e.g. `@/components/ui/Button`
-// when the real shadcn file is `button.tsx`, which resolves on a case-insensitive
-// macOS box but 404s on the case-sensitive Linux container — or (b) point at a
-// module it never generated (`@/lib/schemas`, `@/components/ui/Link`). Both make
-// `next dev` throw "Module not found" and 500 every request. Runs after deps are
-// installed and BEFORE the dev server boots: rewrites case-mismatched specifiers
-// to the real file's casing (only a single unambiguous match, only for imports
-// that don't already resolve), and stubs the truly-missing modules with a
-// permissive placeholder so the app COMPILES and renders instead of crashing.
-// Best-effort: only ever touches non-resolving imports + creates files at paths
-// that don't exist, so a working app is left untouched. `@/` aliases `src/`.
-const IMPORT_HEAL_SCRIPT = `
-const fs = require('fs'), path = require('path');
-const APP_DIR = __APPDIR__;
-const SRC = path.join(APP_DIR, 'src');
-const SKIP = new Set(['node_modules','.next','.git','dist','build','.turbo','coverage','.vercel']);
-const SRC_RE = /\\.(tsx?|jsx?|mjs|cjs)$/;
-const EXTS = ['','.tsx','.ts','.jsx','.js','.mjs','.cjs','/index.tsx','/index.ts','/index.jsx','/index.js'];
-function walk(dir, acc) {
-  let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return acc; }
-  for (const e of ents) {
-    if (SKIP.has(e.name)) continue;
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) walk(p, acc);
-    else if (SRC_RE.test(e.name)) acc.push(p);
-  }
-  return acc;
-}
-function resolvesAt(base) {
-  for (const e of EXTS) { try { if (fs.statSync(base + e).isFile()) return true; } catch (x) {} }
-  return false;
-}
-// Re-case a path under SRC segment-by-segment when each segment has a UNIQUE
-// case-insensitive match; returns the corrected SRC-relative path (no extension).
-function caseFix(sub) {
-  const segs = sub.split('/').filter(Boolean);
-  let cur = SRC;
-  for (let i = 0; i < segs.length; i++) {
-    const want = segs[i], last = i === segs.length - 1;
-    let ents; try { ents = fs.readdirSync(cur); } catch (x) { return null; }
-    if (ents.indexOf(want) !== -1) { cur = path.join(cur, want); continue; }
-    const lw = want.toLowerCase();
-    const matches = ents.filter(function (n) {
-      if (n.toLowerCase() === lw) return true;
-      if (last) return n.replace(SRC_RE, '').toLowerCase() === lw;
-      return false;
-    });
-    if (matches.length !== 1) return null;
-    cur = path.join(cur, matches[0]);
-  }
-  return path.relative(SRC, cur).split(path.sep).join('/').replace(SRC_RE, '');
-}
-const files = fs.existsSync(SRC) ? walk(SRC, []) : [];
-const missing = new Map();
-function recordMissing(spec, clause) {
-  if (!missing.has(spec)) missing.set(spec, new Set());
-  const set = missing.get(spec);
-  const named = clause.match(/\\{([^}]*)\\}/);
-  if (named) named[1].split(',').forEach(function (p) {
-    const parts = p.trim().split(/\\s+as\\s+/);
-    const nm = parts[parts.length - 1].trim();
-    if (/^[A-Za-z_$][\\w$]*$/.test(nm)) set.add(nm);
-  });
-  const def = clause.replace(/\\{[^}]*\\}/, '').replace(/\\*\\s+as\\s+[\\w$]+/, '').split(',')[0].trim();
-  if (/^[A-Za-z_$][\\w$]*$/.test(def)) set.add('__default__');
-}
-const importRe = /import\\s+([^;]+?)\\s+from\\s*['"](@\\/[^'"]+)['"]/g;
-const anyRe = /(from\\s*['"]|import\\(\\s*['"]|require\\(\\s*['"])(@\\/[^'"]+)(['"])/g;
-let fixed = 0;
-for (const f of files) {
-  let s; try { s = fs.readFileSync(f, 'utf8'); } catch (e) { continue; }
-  let im;
-  while ((im = importRe.exec(s)) !== null) {
-    const clause = im[1], spec = im[2];
-    if (resolvesAt(path.join(SRC, spec.slice(2)))) continue;
-    if (caseFix(spec.slice(2))) continue;
-    recordMissing(spec, clause);
-    console.log('IMPORT_MISSING ' + spec);
-  }
-  let changed = false;
-  s = s.replace(anyRe, function (m, pre, spec, post) {
-    if (resolvesAt(path.join(SRC, spec.slice(2)))) return m;
-    const c = caseFix(spec.slice(2));
-    if (c && ('@/' + c) !== spec) { console.log('IMPORT_FIXED ' + spec + ' -> @/' + c); fixed++; changed = true; return pre + '@/' + c + post; }
-    return m;
-  });
-  if (changed) { try { fs.writeFileSync(f, s); } catch (e) { console.log('IMPORT_FIX_WRITE_FAILED'); } }
-}
-let stubbed = 0;
-for (const entry of missing) {
-  const spec = entry[0], names = entry[1];
-  const target = path.join(SRC, spec.slice(2));
-  if (resolvesAt(target)) continue;
-  let isComp = false; names.forEach(function (n) { if (/^[A-Z]/.test(n)) isComp = true; });
-  const file = target + (isComp ? '.tsx' : '.ts');
-  if (fs.existsSync(file)) continue;
-  try { fs.mkdirSync(path.dirname(file), { recursive: true }); } catch (e) {}
-  let body = '';
-  body += '// Auto-generated stub for a missing import — prevents a hard preview crash.\\n';
-  body += 'const __stub: any = new Proxy(function () { return null; }, { get: function () { return __stub; }, apply: function () { return null; } });\\n';
-  names.forEach(function (n) { if (n !== '__default__') body += 'export const ' + n + ' = __stub;\\n'; });
-  body += 'export default __stub;\\n';
-  try { fs.writeFileSync(file, body); stubbed++; console.log('IMPORT_STUBBED ' + spec + ' -> ' + path.relative(APP_DIR, file)); } catch (e) { console.log('IMPORT_STUB_FAILED ' + spec); }
-}
-// PASS 2 — heal a MISSING NAMED EXPORT from a module that DOES resolve, e.g.
-// import { SecondaryButton } from '@/components/ui/PrimaryButton' where that file
-// exists but never exports SecondaryButton (PASS 1 skips it because the module
-// resolves). That is TS2305 AND the #1 runtime crash ("Element type is invalid
-// ... got undefined"). Re-export the name from wherever it IS defined in the
-// project; if it is defined nowhere, add a no-op component stub so the app renders
-// instead of crashing. Re-reads exports each run, so a second pass is a no-op.
-function declaredExports(src) {
-  const out = {}; let m;
-  const r1 = /export\\s+(?:async\\s+)?(?:const|let|var|function|class)\\s+([A-Za-z_$][\\w$]*)/g;
-  while ((m = r1.exec(src)) !== null) out[m[1]] = 1;
-  const r2 = /export\\s*\\{([^}]*)\\}/g;
-  while ((m = r2.exec(src)) !== null) m[1].split(',').forEach(function (p) {
-    const a = p.trim().split(/\\s+as\\s+/); const nm = (a[a.length - 1] || '').trim();
-    if (/^[A-Za-z_$][\\w$]*$/.test(nm)) out[nm] = 1;
-  });
-  return out;
-}
-function resolveFile(spec) {
-  const base = path.join(SRC, spec.slice(2));
-  for (const e of EXTS) { try { if (fs.statSync(base + e).isFile()) return base + e; } catch (x) {} }
-  return null;
-}
-const exCache = {};
-function exportsCached(file) {
-  if (exCache[file]) return exCache[file];
-  let s = ''; try { s = fs.readFileSync(file, 'utf8'); } catch (e) {}
-  return (exCache[file] = declaredExports(s));
-}
-const exIndex = {};
-for (const f of files) {
-  const ex = exportsCached(f);
-  const rel = path.relative(SRC, f).split(path.sep).join('/').replace(SRC_RE, '');
-  for (const n in ex) (exIndex[n] = exIndex[n] || []).push(rel);
-}
-const want = {};
-const namedImp = /import\\s+(?:type\\s+)?\\{([^}]*)\\}\\s+from\\s*['"](@\\/[^'"]+)['"]/g;
-for (const f of files) {
-  let s; try { s = fs.readFileSync(f, 'utf8'); } catch (e) { continue; }
-  let m;
-  while ((m = namedImp.exec(s)) !== null) {
-    const tgt = resolveFile(m[2]); if (!tgt) continue;
-    const tex = exportsCached(tgt);
-    m[1].split(',').forEach(function (p) {
-      const t = p.trim(); if (/^type\\s/.test(t)) return;
-      const nm = (t.split(/\\s+as\\s+/)[0] || '').trim();
-      if (!/^[A-Za-z_$][\\w$]*$/.test(nm) || tex[nm]) return;
-      (want[tgt] = want[tgt] || {})[nm] = 1;
-    });
-  }
-}
-let exportFixed = 0;
-for (const tgt in want) {
-  let s; try { s = fs.readFileSync(tgt, 'utf8'); } catch (e) { continue; }
-  const have = exportsCached(tgt);
-  const tgtRel = path.relative(SRC, tgt).split(path.sep).join('/').replace(SRC_RE, '');
-  let add = '';
-  for (const nm in want[tgt]) {
-    if (have[nm]) continue;
-    const srcs = (exIndex[nm] || []).filter(function (r) { return r !== tgtRel; });
-    if (srcs.length) {
-      add += '\\nexport { ' + nm + ' } from ' + JSON.stringify('@/' + srcs[0]) + ';';
-    } else {
-      const declared = new RegExp('(?:const|let|var|function|class)\\\\s+' + nm + '\\\\b').test(s);
-      add += declared ? ('\\nexport { ' + nm + ' };') : ('\\nexport const ' + nm + ': any = function () { return null; };');
-    }
-    have[nm] = 1; exportFixed++;
-    console.log('IMPORT_EXPORT_HEALED ' + tgtRel + ' :: ' + nm);
-  }
-  if (add) { try { fs.writeFileSync(tgt, s + '\\n' + add + '\\n'); } catch (e) { console.log('IMPORT_EXPORT_WRITE_FAILED ' + tgtRel); } }
-}
-// PASS 3 — heal an UNDEFINED JSX COMPONENT: <Textarea .../> used in a file that
-// never imports OR declares it. At runtime that is "ReferenceError: Textarea is
-// not defined", which makes \`next dev\` render "something went wrong" — even
-// though the component exists at @/components/ui/textarea. PASS 1/2 only touch
-// EXISTING import statements, so a component used with NO import line slips
-// through entirely. If the name IS exported somewhere in src (reuse exIndex from
-// PASS 2), inject the missing import at the top of the file. We never stub here:
-// a name absent from src is likely a 3rd-party/typo we must not silently mask.
-function fileBindings(src) {
-  const out = {}; let m;
-  const impRe = /import\\s+([^;]+?)\\s+from\\s*['"][^'"]+['"]/g;
-  while ((m = impRe.exec(src)) !== null) {
-    const clause = m[1];
-    const named = clause.match(/\\{([^}]*)\\}/);
-    if (named) named[1].split(',').forEach(function (p) {
-      const a = p.trim().split(/\\s+as\\s+/); const nm = (a[a.length - 1] || '').trim();
-      if (/^[A-Za-z_$][\\w$]*$/.test(nm)) out[nm] = 1;
-    });
-    const rest = clause.replace(/\\{[^}]*\\}/, '');
-    const ns = rest.match(/\\*\\s+as\\s+([A-Za-z_$][\\w$]*)/);
-    if (ns) out[ns[1]] = 1;
-    const def = rest.replace(/\\*\\s+as\\s+[\\w$]+/, '').split(',')[0].trim();
-    if (/^[A-Za-z_$][\\w$]*$/.test(def)) out[def] = 1;
-  }
-  const decl = /(?:const|let|var|function|class)\\s+([A-Za-z_$][\\w$]*)/g;
-  while ((m = decl.exec(src)) !== null) out[m[1]] = 1;
-  const des = /(?:const|let|var)\\s*\\{([^}]*)\\}\\s*=/g;
-  while ((m = des.exec(src)) !== null) m[1].split(',').forEach(function (p) {
-    const a = p.trim().split(/[:\\s]/); const nm = (a[a.length - 1] || a[0] || '').trim();
-    if (/^[A-Za-z_$][\\w$]*$/.test(nm)) out[nm] = 1;
-  });
-  return out;
-}
-let compFixed = 0;
-const jsxRe = /(?:^|[\\s(){}\\[\\],;=>&|?:])<([A-Z][A-Za-z0-9_$]*)/g;
-for (const f of files) {
-  if (!/\\.(tsx|jsx)$/.test(f)) continue;
-  let s; try { s = fs.readFileSync(f, 'utf8'); } catch (e) { continue; }
-  const avail = fileBindings(s);
-  const used = {}; let mm;
-  while ((mm = jsxRe.exec(s)) !== null) used[mm[1]] = 1;
-  const tgtRel = path.relative(SRC, f).split(path.sep).join('/').replace(SRC_RE, '');
-  const adds = [];
-  for (const nm in used) {
-    if (avail[nm]) continue;
-    const srcs = (exIndex[nm] || []).filter(function (r) { return r !== tgtRel; });
-    if (!srcs.length) continue;
-    srcs.sort(function (a, b) {
-      const au = /components\\/ui\\//.test(a) ? 0 : 1, bu = /components\\/ui\\//.test(b) ? 0 : 1;
-      return au - bu || a.length - b.length;
-    });
-    adds.push('import { ' + nm + " } from '@/" + srcs[0] + "';");
-    avail[nm] = 1; compFixed++;
-    console.log('IMPORT_COMPONENT_HEALED ' + tgtRel + ' :: ' + nm + ' -> @/' + srcs[0]);
-  }
-  if (adds.length) {
-    const dir = s.match(/^\\s*['"]use (?:client|server)['"];?\\s*\\n/);
-    const at = dir ? dir[0].length : 0;
-    s = s.slice(0, at) + adds.join('\\n') + '\\n' + s.slice(at);
-    try { fs.writeFileSync(f, s); } catch (e) { console.log('IMPORT_COMPONENT_WRITE_FAILED ' + tgtRel); }
-  }
-}
-console.log('IMPORT_HEAL_DONE fixed=' + fixed + ' stubbed=' + stubbed + ' exportFixed=' + exportFixed + ' compFixed=' + compFixed);
-`;
-
-// In-container heal for the OTHER common dev-server 500: a Tailwind v4 globals.css
-// (\`@import "tailwindcss"\`) that uses colour utilities like \`@apply border-border\`
-// / \`bg-background\` but never registers those colours via an \`@theme\` block — so
-// the utility is unknown and \`next dev\` 500s ("Cannot apply unknown utility class
-// border-border"). The colours exist only as \`:root\` CSS vars. This injects an
-// \`@theme inline { --color-<name>: var(--<name>); ... }\` block derived from those
-// vars (inline → dark-mode \`.dark { --x }\` overrides still apply). Only touches v4
-// files that have NO @theme yet, so a correctly-generated app is left untouched.
-const TAILWIND_HEAL_SCRIPT = `
-const fs = require('fs'), path = require('path');
-const APP_DIR = __APPDIR__;
-const SRC = path.join(APP_DIR, 'src');
-const SKIP = new Set(['node_modules','.next','.git','dist','build','.turbo','coverage','.vercel']);
-function walk(dir, acc) {
-  let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return acc; }
-  for (const e of ents) {
-    if (SKIP.has(e.name)) continue;
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) walk(p, acc);
-    else if (/\\.css$/.test(e.name)) acc.push(p);
-  }
-  return acc;
-}
-const files = fs.existsSync(SRC) ? walk(SRC, []) : [];
-let healed = 0;
-for (const f of files) {
-  let s; try { s = fs.readFileSync(f, 'utf8'); } catch (e) { continue; }
-  if (!/@import\\s+['"]tailwindcss['"]/.test(s)) continue;
-  if (/@theme\\b/.test(s)) continue;
-  const rootM = s.match(/:root\\s*\\{([^}]*)\\}/);
-  if (!rootM) continue;
-  const names = []; const seen = {};
-  const declRe = /(--[A-Za-z0-9-]+)\\s*:/g; let m;
-  while ((m = declRe.exec(rootM[1])) !== null) { if (!seen[m[1]]) { seen[m[1]] = 1; names.push(m[1]); } }
-  if (!names.length) continue;
-  // Map each :root var into the correct Tailwind v4 @theme namespace so the
-  // utilities resolve: a var whose name starts with a theme namespace (font-,
-  // radius-, shadow-, ...) passes through under that namespace (so @apply
-  // font-display works), everything else is treated as a colour (--color-<name>,
-  // so border-border / bg-background work).
-  const NS = ['color','font','text','radius','shadow','spacing','leading','tracking','breakpoint','ease','animate','blur','aspect'];
-  let theme = '@theme inline {\\n';
-  for (const n of names) {
-    const base = n.slice(2);
-    const key = NS.indexOf(base.split('-')[0]) !== -1 ? '--' + base : '--color-' + base;
-    theme += '  ' + key + ': var(' + n + ');\\n';
-  }
-  theme += '}\\n';
-  const imp = s.match(/@import\\s+['"]tailwindcss['"][^;]*;/);
-  if (imp) s = s.replace(imp[0], imp[0] + '\\n' + theme); else s = theme + s;
-  try { fs.writeFileSync(f, s); healed++; console.log('TAILWIND_THEME_INJECTED ' + path.relative(APP_DIR, f) + ' vars=' + names.length); } catch (e) { console.log('TAILWIND_HEAL_WRITE_FAILED'); }
-}
-console.log('TAILWIND_HEAL_DONE healed=' + healed);
-`;
-
-// In-container heal for the mobile ENTRY ROUTE. A web->app conversion routinely
-// leaves the Expo template's placeholder `app/index.tsx` ("Welcome to Astra"
-// starter) in place while building the real home in `app/(tabs)/index.tsx`.
-// Both resolve to "/" in expo-router and the top-level index SHADOWS the tab
-// home, so the app opens on the starter splash instead of the real app. When a
-// `(tabs)` group with its own index home exists, remove the shadowing starter so
-// "/" resolves to the tab navigator's home. A genuine `<Redirect>` entry is left
-// untouched. Idempotent: a no-op once the starter is gone (e.g. on resume).
-const MOBILE_ENTRY_HEAL_SCRIPT = `
-const fs = require('fs');
-const path = require('path');
-const APP_DIR = __APPDIR__;
-const appRoot = path.join(APP_DIR, 'app');
-try {
-  const hasTabsHome =
-    fs.existsSync(path.join(appRoot, '(tabs)', 'index.tsx')) ||
-    fs.existsSync(path.join(appRoot, '(tabs)', 'index.jsx'));
-  if (hasTabsHome) {
-    for (const name of ['index.tsx', 'index.jsx']) {
-      const rootIndex = path.join(appRoot, name);
-      if (fs.existsSync(rootIndex)) {
-        const cur = fs.readFileSync(rootIndex, 'utf8');
-        if (!/Redirect/.test(cur)) {
-          fs.unlinkSync(rootIndex);
-          console.log('MOBILE_ENTRY_HEALED removed app/' + name + ' (shadowed (tabs) home)');
-        }
-      }
-    }
-  }
-} catch (e) { console.log('MOBILE_ENTRY_HEAL_ERROR ' + (e && e.message)); }
-console.log('MOBILE_ENTRY_HEAL_DONE');
-`;
-
-// In-container heal that makes an Expo app's ENTRY MODULE live inside the project.
-//
-// THE BUG IT FIXES: the Expo templates declare `"main": "expo-router/entry"`, i.e.
-// the entry module resolves through `node_modules` — which we SYMLINK to the baked
-// read-only template (`/opt/resources/templates/<t>/node_modules`) so a resume
-// doesn't have to reinstall 478 MB. Metro then computes the entry's path relative
-// to the project root, and because the real file sits OUTSIDE /app it emits a
-// bundle URL that escapes the root:
-//   <script src="/../opt/resources/templates/mobile-expo/node_modules/expo-router/entry.bundle">
-// The browser normalises `/../opt/...` to `/opt/...`, Metro tries to resolve that
-// as a module under the project root (`/app/./opt/...`) and answers
-//   404 {"type":"UnableToResolveError", ...}
-// so NO JavaScript ever reaches the page. Expo server-renders the HTML, so the app
-// still LOOKS correct — but React never hydrates, no event handler is ever
-// attached, and every tap/click inside the preview does nothing (the reported
-// "can't tick the todo checkbox"). It also means `GET / <500` cannot be used as
-// proof that an Expo preview works.
-//
-// THE FIX (the pattern Expo documents for custom/monorepo entries): re-export the
-// package entry from a project-local file and point `main` at that. `index.js` is
-// inside the root, so Metro emits `/index.bundle` and serves it. Native (Expo Go /
-// APK) reads the same `main`, so this is equally valid there — it is a redirection,
-// not a web-only shim.
-//
-// Idempotent: a `main` that already resolves to a file inside the project is left
-// alone, so re-running on resume/refine is a no-op. `main` is only rewritten when
-// it is a bare PACKAGE specifier (the broken shape); a relative path is already
-// project-local. The original specifier is what gets re-exported, so a non-router
-// Expo app (`expo/AppEntry.js`) is redirected just as correctly as expo-router.
-// Exported for the unit test, which runs this exact script against fixture
-// workspaces (the decision table is the whole risk surface: a wrong "already
-// local" verdict silently leaves the preview un-clickable).
-export const EXPO_LOCAL_ENTRY_SCRIPT = `
-const fs = require('fs');
-const path = require('path');
-const APP_DIR = __APPDIR__;
-try {
-  const pkgPath = path.join(APP_DIR, 'package.json');
-  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-  const deps = Object.assign({}, pkg.dependencies, pkg.devDependencies);
-  if (!deps.expo) { console.log('EXPO_ENTRY_SKIP not-expo'); return; }
-  const main = typeof pkg.main === 'string' ? pkg.main.trim() : '';
-  // Already project-local (relative path, or a bare filename that exists here)?
-  const isRelative = main.startsWith('./') || main.startsWith('../');
-  const localCandidate = main && !isRelative && !main.includes('/')
-    ? fs.existsSync(path.join(APP_DIR, main))
-    : false;
-  if (!main) { console.log('EXPO_ENTRY_SKIP no-main'); return; }
-  if (isRelative || localCandidate) { console.log('EXPO_ENTRY_OK already-local main=' + main); return; }
-  // main is a package specifier (e.g. expo-router/entry) → redirect through a
-  // project-local file so Metro's entry path stays inside the project root.
-  const entryName = 'index.js';
-  const entryPath = path.join(APP_DIR, entryName);
-  if (!fs.existsSync(entryPath)) {
-    fs.writeFileSync(entryPath, "import '" + main + "';\\n");
-  }
-  pkg.main = entryName;
-  fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\\n');
-  console.log('EXPO_ENTRY_HEALED main=' + main + ' -> ' + entryName);
-} catch (e) { console.log('EXPO_ENTRY_HEAL_ERROR ' + (e && e.message)); }
-`;
+// The five in-container Node scripts moved to ./heal-scripts.ts. They are
+// JavaScript for a DIFFERENT runtime than ours, and 500 lines of foreign source
+// in the middle of this file is 500 lines nobody could scroll past looking for
+// the code that calls them. Re-exported: dep-scan tests import them from here.
+export {
+  EXPO_LOCAL_ENTRY_SCRIPT,
+  buildDepScanScript,
+  parseScannedMissingSpecs,
+} from './heal-scripts.js';
 
 // The once-only latch's bound moved with the latch, into run/finalize.ts.
 export { TERMINAL_LATCH_MAX } from '../run/finalize.js';
@@ -1254,6 +755,8 @@ export class SandboxPipelineService {
   readonly previewBudgets = {
     devServerReadyMs: DEV_SERVER_READY_TIMEOUT_MS,
     expoReadyMs: EXPO_READY_TIMEOUT_MS,
+    progressGraceMs: READY_PROGRESS_GRACE_MS,
+    progressMaxExtensions: READY_PROGRESS_MAX_EXTENSIONS,
   };
 
   /**
@@ -4442,110 +3945,11 @@ export class SandboxPipelineService {
     /** Every app dir to sweep — dual workspaces have two. */
     cleanupDirs?: string[] | undefined;
   }): Promise<void> {
-    const workDir = spec.workDir ?? '/app';
-    // As the workspace owner, not root: `.next-verify` is written by that user
-    // and lives under a 1777 /app, so a root `rm -rf` cannot unlink its contents
-    // (CapDrop:ALL leaves root without CAP_DAC_OVERRIDE) and silently no-ops.
-    // The constant rather than `detectWorkspaceUser` — this runs on every refine
-    // turn and its only exec is one cheap `rm`, so an extra probe round-trip to
-    // re-derive an answer that is always `astra` in the Astra image is not worth
-    // paying for.
-    const exec = this.makeExec(spec.containerId, WORKSPACE_USER);
-    await exec(buildVerifyDistCleanupCommand(spec.cleanupDirs ?? [workDir])).catch(
-      () => undefined,
-    );
-    if (!spec.previewPort) return;
-
-    // CLOBBERED-DIST CHECK, before the HTTP probe — because the HTTP probe
-    // cannot see this failure.
-    //
-    // A model that ran a plain `next build` replaced the live `.next` with a
-    // production chunk graph while `next dev` kept serving from it. The dev
-    // server still answers `GET /` with 200 (it renders the document), so
-    // `probePreviewPortHealthy` returns true and this method used to return
-    // having done nothing — while every `/_next/static/chunks/*` the document
-    // asks for 404s. Web run-4's preview was dead in the browser from that
-    // moment on and no host-side signal ever said so.
-    //
-    // `.next/BUILD_ID` is the tell: `next build` writes it, `next dev` never
-    // does. When it is there the directory is unrecoverable in place — Next
-    // read the manifests once at startup — so delete it and force a relaunch.
-    const prodChunks = await exec(buildProdChunksProbeCommand(workDir)).catch(() => '');
-    if (sawProdChunksInLiveDist(prodChunks)) {
-      this.log.warn(
-        { projectId: spec.projectId, previewPort: spec.previewPort, workDir },
-        'preview_live_dist_clobbered_by_prod_build_resetting',
-      );
-      await exec(buildLiveDistResetCommand(workDir)).catch(() => undefined);
-      // forceRestart: the double-start guard's test is `GET / < 500`, which a
-      // clobbered-but-live server passes. Without it this relaunch is a no-op.
-      await this.bootPreviewBestEffort(
-        spec.containerId,
-        spec.previewPort,
-        spec.projectId,
-        workDir,
-        true,
-        undefined,
-        false,
-        'web',
-        true,
-      ).catch((err: unknown) =>
-        this.log.warn({ err, projectId: spec.projectId }, 'preview_live_dist_reset_restart_failed'),
-      );
-      return;
-    }
-
-    if (
-      await this.probePreviewPortHealthy(
-        await this.reachableHost(spec.containerId),
-        spec.previewPort,
-      )
-    )
-      return;
-    this.log.warn(
-      { projectId: spec.projectId, previewPort: spec.previewPort, distDir: VERIFY_DIST_DIR },
-      'preview_unhealthy_after_model_build_restarting',
-    );
-    await this.bootPreviewBestEffort(
-      spec.containerId,
-      spec.previewPort,
-      spec.projectId,
-      workDir,
-      true,
-    ).catch((err: unknown) =>
-      this.log.warn({ err, projectId: spec.projectId }, 'preview_restart_after_build_failed'),
-    );
+    return await restorePreviewAfterModelBuild(this, spec);
   }
 
   makeExec(containerId: string, user?: string): (cmd: string) => Promise<string> {
-    return async (cmd: string): Promise<string> => {
-      const dockerContainer = await resolveSandboxContainer(this.container.getDockerRef(), containerId);
-      const e = await dockerContainer.exec({
-        Cmd: ['sh', '-c', cmd],
-        AttachStdout: true,
-        AttachStderr: true,
-        ...(user ? { User: user } : {}),
-      });
-      const stream = await e.start({ hijack: false, stdin: false });
-      const out: Buffer[] = [];
-      const err: Buffer[] = [];
-      const sink = (arr: Buffer[]): NodeJS.WritableStream =>
-        ({ write: (c: Buffer) => { arr.push(c); return true; } }) as unknown as NodeJS.WritableStream;
-      const modem = dockerContainer.modem as {
-        demuxStream: (s: NodeJS.ReadableStream, o: NodeJS.WritableStream, e: NodeJS.WritableStream) => void;
-      };
-      modem.demuxStream(stream, sink(out), sink(err));
-      // Resolve on 'end' OR 'error': when a container dies mid-exec (e.g. it was
-      // reaped or the workflow timed out) the hijacked stream emits an EPIPE
-      // 'error'. Without this handler that error is unhandled and crashes the
-      // whole process. Treat
-      // it as end-of-stream and return whatever output was captured.
-      await new Promise<void>((resolve) => {
-        stream.on('end', () => resolve());
-        stream.on('error', () => resolve());
-      });
-      return Buffer.concat(out).toString('utf8') + Buffer.concat(err).toString('utf8');
-    };
+    return makeExec(this, containerId, user);
   }
 
   /**
@@ -4560,32 +3964,7 @@ export class SandboxPipelineService {
    * /app dir; falling back to the astra default when the workspace is empty.
    */
   async detectWorkspaceUser(containerId: string): Promise<string> {
-    try {
-      const root = this.makeExec(containerId);
-      const owner = (
-        await root(
-          "stat -c '%U' /app/package.json 2>/dev/null; stat -c '%u' /app/package.json 2>/dev/null; " +
-            "stat -c '%U' /app 2>/dev/null; stat -c '%u' /app 2>/dev/null",
-        )
-      )
-        .split('\n')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      for (const o of owner) {
-        if (o === WORKSPACE_USER) return WORKSPACE_USER;
-        // Legacy images, by name and by uid. The workspace user has been `anton`,
-        // then `dax`, then `astra`, now `vessel` — all uid 1100 since `astra`.
-        // A container built from an older image still reports its own name here,
-        // and `docker exec --user` needs a name that exists in ITS passwd file,
-        // so these cannot be collapsed into the current one.
-        if (o === 'astra' || o === 'anton' || o === 'dax') return o;
-        if (o === '1100') return WORKSPACE_USER;
-        if (o === '1000') return 'dax';
-      }
-    } catch {
-      /* fall through to default */
-    }
-    return 'astra';
+    return await detectWorkspaceUser(this, containerId);
   }
 
   /**
@@ -4943,16 +4322,7 @@ export class SandboxPipelineService {
     exec: (cmd: string) => Promise<string>,
     workDir = '/app',
   ): Promise<boolean> {
-    try {
-      const out = await exec(`cat ${workDir}/package.json 2>/dev/null || true`);
-      const pkg = JSON.parse(out) as {
-        dependencies?: Record<string, string>;
-        devDependencies?: Record<string, string>;
-      };
-      return Boolean(pkg.dependencies?.expo || pkg.devDependencies?.expo);
-    } catch {
-      return false;
-    }
+    return await isExpoApp(exec, workDir);
   }
 
   /**
@@ -4964,12 +4334,7 @@ export class SandboxPipelineService {
    * workDir is `/app`.
    */
   retargetStrategyCwd(strategy: DevServerStrategy, workDir: string): DevServerStrategy {
-    if (workDir === '/app' || !strategy.command) return strategy;
-    return {
-      ...strategy,
-      cwd: strategy.cwd === '/app' ? workDir : strategy.cwd.replace(/^\/app(\/|$)/, `${workDir}$1`),
-      command: strategy.command.replace(/\/app(?=\/|\s|$)/g, workDir),
-    };
+    return retargetStrategyCwd(strategy, workDir);
   }
 
   /**
@@ -5009,27 +4374,7 @@ export class SandboxPipelineService {
      */
     okOf?: (result: T) => boolean,
   ): Promise<T> {
-    const startedAt = Date.now();
-    let ok = true;
-    try {
-      const result = await fn();
-      ok = okOf ? okOf(result) : true;
-      return result;
-    } catch (err) {
-      ok = false;
-      throw err;
-    } finally {
-      const durationMs = Date.now() - startedAt;
-      this.log.info(
-        { op: 'preview.step', projectId, step, resume, ok, durationMs },
-        'preview_step',
-      );
-      // Feed the resume timeline when one is open for this project. These same
-      // per-step lines have always been logged; what was missing was anything
-      // that put them side by side with a total, so "which step is the slow
-      // one?" could actually be answered. See resume-timeline.ts.
-      this.resumeTimelines.get(projectId)?.push({ step, durationMs, ok });
-    }
+    return await timedStep(this, projectId, step, resume, fn, okOf);
   }
 
   /**
@@ -5734,132 +5079,7 @@ export class SandboxPipelineService {
       progressProbe?: () => Promise<string>;
     } = {},
   ): Promise<void> {
-    const maxWaitMs = options.maxWaitMs ?? DEV_SERVER_READY_TIMEOUT_MS;
-    let deadline = Date.now() + maxWaitMs;
-    const healed = new Set<string>();
-    const maxHeals = 4;
-    let heals = 0;
-    let attempts = 0;
-    let sawLikelyDevProcess = false;
-    let lastProcessSnapshot = '';
-    let lastProgressSnapshot = '';
-    let extensions = 0;
-
-    const sampleProgress = async (): Promise<string> => {
-      if (!options.progressProbe) return '';
-      try {
-        return (await options.progressProbe()).trim().slice(-600);
-      } catch {
-        return '';
-      }
-    };
-
-    /**
-     * True when the lane is BOTH alive and moving: a fresh process probe finds a
-     * dev server AND the progress snapshot differs from the last periodic
-     * sample. Both halves matter — a dead process with a frozen log and a live
-     * process with a frozen log are equally finished, and only a moving log
-     * distinguishes "slow" from "wedged".
-     */
-    const stillMakingProgress = async (): Promise<boolean> => {
-      if (!options.progressProbe || !options.checkProcess) return false;
-      let alive = false;
-      try {
-        alive = (await options.checkProcess()).trim() !== '';
-      } catch {
-        return false;
-      }
-      if (!alive) return false;
-      const snap = await sampleProgress();
-      const moved = snap !== '' && snap !== lastProgressSnapshot;
-      lastProgressSnapshot = snap;
-      return moved;
-    };
-
-    for (;;) {
-      if (Date.now() >= deadline) {
-        // FIX-A3 — one last probe before the verdict. The caller treats this
-        // throw as terminal, and a cold Metro bundle routinely finishes in the
-        // seconds right AFTER the budget expires (run 2d464e3b answered 200
-        // immediately after this exact throw fired), so one more round-trip is
-        // strictly cheaper than a wrongly-failed project.
-        if (await this.probePreviewPortHealthy(host, port, options.healthPath)) return;
-        // FIX-A2 — never declare a lane dead while it is demonstrably working.
-        if (extensions < READY_PROGRESS_MAX_EXTENSIONS && (await stillMakingProgress())) {
-          extensions += 1;
-          deadline = Date.now() + READY_PROGRESS_GRACE_MS;
-          this.log.info(
-            { port, extensions, graceMs: READY_PROGRESS_GRACE_MS },
-            'devserver_ready_deadline_extended_still_bundling',
-          );
-          continue;
-        }
-        break;
-      }
-      attempts += 1;
-      let status = 0;
-      let body = '';
-      try {
-        const res = await fetch(`http://${host}:${port}/`, { signal: AbortSignal.timeout(20_000) });
-        status = res.status;
-        if (status < 500) {
-          // GET / is up. If a framework health path is configured, require it
-          // too (e.g. Next's /_next/static is only served once the compiler is
-          // up) so we don't return on a still-compiling shell. A failed/!ready
-          // health probe falls through to wait + retry.
-          if (!options.healthPath || (await this.probeHealthPath(host, port, options.healthPath))) {
-            return; // preview is genuinely serving
-          }
-        } else {
-          body = await res.text();
-        }
-      } catch {
-        /* not listening / still compiling — fall through to probe + wait */
-      }
-
-      if (status >= 500 && options.healMissing && heals < maxHeals) {
-        const missing = this.extractMissingModules(body).filter((m) => !healed.has(m));
-        if (missing.length > 0) {
-          missing.forEach((m) => healed.add(m));
-          heals += 1;
-          await options.healMissing(missing);
-          await new Promise((r) => setTimeout(r, 3000)); // let the restarted server start compiling
-          continue;
-        }
-      }
-
-      if (options.checkProcess && (attempts === 1 || attempts % 5 === 0)) {
-        try {
-          const snap = (await options.checkProcess()).trim();
-          if (snap) {
-            sawLikelyDevProcess = true;
-            lastProcessSnapshot = snap.slice(0, 400);
-          }
-        } catch {
-          /* best-effort */
-        }
-      }
-      // Keep a recent progress baseline so the deadline check compares "now"
-      // against ~7.5s ago rather than against the start of the whole wait —
-      // otherwise a log that stopped moving minutes back would still read as
-      // progress and buy an undeserved extension.
-      if (options.progressProbe && (attempts === 1 || attempts % 5 === 0)) {
-        lastProgressSnapshot = await sampleProgress();
-      }
-      if (attempts >= 25 && !sawLikelyDevProcess) {
-        throw new Error(
-          `Dev server process not detected for port ${port}; likely crashed before binding. ` +
-            `Last process probe: ${lastProcessSnapshot || 'empty'}`,
-        );
-      }
-      await new Promise((r) => setTimeout(r, 1500));
-    }
-    throw new Error(
-      `Dev server did not become ready on port ${port} within ${maxWaitMs}ms` +
-        (extensions ? ` (+${extensions} progress extension(s))` : '') +
-        (healed.size ? ` (healed deps: ${[...healed].join(', ')})` : '') +
-        `. Last process probe: ${lastProcessSnapshot || 'empty'}`,
-    );
+    return await waitForDevServerReady(this, host, port, options);
   }
 
   /**
@@ -5885,28 +5105,7 @@ export class SandboxPipelineService {
     exec: (cmd: string) => Promise<string>,
     workDir: string,
   ): Promise<void> {
-    try {
-      // Only when node_modules is genuinely missing. Present (a generation run,
-      // or a symlink already seeded upstream) → nothing to do. `-e` also catches
-      // an existing (possibly broken) symlink so we never clobber one.
-      const present =
-        (await exec(`test -e ${workDir}/node_modules && echo y || echo n`)).trim() === 'y';
-      if (present) return;
-      const pkgRaw = await exec(`cat ${workDir}/package.json 2>/dev/null || echo '{}'`);
-      const template = this.pickTemplateForWorkspace(pkgRaw);
-      const src = `/opt/resources/templates/${template}/node_modules`;
-      const out = (
-        await exec(
-          `if [ -d "${src}" ]; then ln -sfn "${src}" "${workDir}/node_modules" && echo LINKED; else echo NO_TEMPLATE; fi`,
-        )
-      ).trim();
-      this.log.info(
-        { workDir, template, out: out.slice(-40) },
-        'resume_node_modules_seeded_from_template',
-      );
-    } catch (err) {
-      this.log.warn({ err, workDir }, 'resume_node_modules_seed_failed');
-    }
+    return await seedResumeNodeModulesFromTemplate(this, exec, workDir);
   }
 
   /**
@@ -5921,31 +5120,8 @@ export class SandboxPipelineService {
    * node_modules missing its heaviest packages. Only a declared motion dep hits
    * this branch, so a plain DB app still lands on web-crud-db.
    */
-  private pickTemplateForWorkspace(pkgRaw: string): string {
-    try {
-      const pkg = JSON.parse(pkgRaw) as {
-        dependencies?: Record<string, string>;
-        devDependencies?: Record<string, string>;
-      };
-      const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
-      if (deps['expo']) return 'mobile-expo';
-      if (
-        deps['three'] ||
-        deps['@react-three/fiber'] ||
-        deps['gsap'] ||
-        deps['motion'] ||
-        deps['framer-motion']
-      ) {
-        return 'web-experience';
-      }
-      if (deps['recharts']) return 'web-dashboard';
-      if (deps['drizzle-orm'] || deps['@neondatabase/serverless'] || deps['pg'] || deps['postgres']) {
-        return 'web-crud-db';
-      }
-      return 'web-blank';
-    } catch {
-      return 'web-blank';
-    }
+  pickTemplateForWorkspace(pkgRaw: string): string {
+    return pickTemplateForWorkspace(this, pkgRaw);
   }
 
   /**
@@ -5982,43 +5158,7 @@ export class SandboxPipelineService {
     projectId: string,
     workDir: string,
   ): Promise<boolean> {
-    try {
-      const pkgRaw = await exec(`cat ${workDir}/package.json 2>/dev/null || echo '{}'`);
-      const declared = collectDeclaredDeps(pkgRaw);
-      const names = declared ? declared.deps.map((d) => d.name) : [];
-      // `expo start --web` needs these three; `expo install` adds them out-of-band
-      // so they may not appear in package.json — probe them explicitly for a mobile
-      // app (a miss forces the full path, which runs the real `expo install`).
-      if (declared?.isExpo) {
-        for (const n of EXPO_WEB_TRIO) if (!names.includes(n)) names.push(n);
-      }
-      const missing = names.length
-        ? parseMissingNames(await exec(buildMissingProbeScript(workDir, names)), names)
-        : null;
-      const plan = planResumeDeps(declared, missing);
-
-      if (plan.mode === 'symlink') {
-        this.log.info({ projectId }, 'resume_node_modules_symlink_fast_path');
-        return true;
-      }
-      if (plan.mode === 'full') {
-        this.log.info(
-          { projectId, reason: plan.reason, missing: missing?.slice(0, 20) },
-          'resume_node_modules_full_path',
-        );
-        return false;
-      }
-      this.log.info(
-        { projectId, missing: plan.missing, specs: plan.specs },
-        'resume_node_modules_delta_start',
-      );
-      const ok = await this.installResumeDeltaPackages(exec, projectId, workDir, plan.specs);
-      if (ok) this.log.info({ projectId, count: plan.specs.length }, 'resume_node_modules_delta_fast_path');
-      return ok;
-    } catch (err) {
-      this.log.warn({ err, projectId, workDir }, 'resume_node_modules_reconcile_failed');
-      return false;
-    }
+    return await reconcileResumeNodeModules(this, exec, projectId, workDir);
   }
 
   /**
@@ -6037,62 +5177,14 @@ export class SandboxPipelineService {
     workDir: string,
     specs: string[],
   ): Promise<boolean> {
-    if (specs.length === 0) return false;
-    const installOut = await exec(buildDeltaInstallScript(specs));
-    if (!deltaInstallOk(installOut)) {
-      this.log.warn({ projectId, specs, tail: installOut.slice(-800) }, 'resume_delta_install_failed');
-      return false;
-    }
-    const newPkgs = parseDeltaNewPackages(await exec(buildDeltaListScript(workDir)));
-    if (!newPkgs || newPkgs.length === 0) {
-      this.log.warn({ projectId, specs }, 'resume_delta_list_empty');
-      return false;
-    }
-    const farmOut = await exec(buildSymlinkFarmScript({ workDir, deltaPackages: newPkgs }));
-    if (!farmOk(farmOut)) {
-      this.log.warn(
-        { projectId, packages: newPkgs.length, out: farmOut.slice(-400) },
-        'resume_delta_farm_failed',
-      );
-      return false;
-    }
-    this.log.info({ projectId, packages: newPkgs.length }, 'resume_delta_farm_ok');
-    return true;
+    return await installResumeDeltaPackages(this, exec, projectId, workDir, specs);
   }
 
   async materializeNodeModulesIfSymlinked(
     exec: (cmd: string) => Promise<string>,
     workDir: string,
   ): Promise<void> {
-    try {
-      // Real recursive copy (cp -a), NOT a hardlink (cp -al): the baked
-      // node_modules lives in a read-only LOWER overlay layer and /app is the
-      // upper layer, so overlayfs rejects cross-layer hardlinks even though both
-      // report the same st_dev. Copy into a temp dir, verify it actually has the
-      // `next`/`react` packages, THEN swap — so a partial copy never replaces a
-      // working symlink with a broken real dir. node_modules is excluded from the
-      // dehydrate (volume.service), so the copy never bloats the project volume.
-      const out = (
-        await exec(
-          `cd ${workDir} && if [ -L node_modules ]; then ` +
-            `T="$(readlink -f node_modules)"; ` +
-            `if [ -d "$T" ]; then ` +
-            `rm -rf .node_modules.real 2>/dev/null; cp -a "$T" .node_modules.real 2>/dev/null; ` +
-            `if [ -d .node_modules.real/next ] || [ -e .node_modules.real/.bin/next ]; then ` +
-            `rm -f node_modules && mv .node_modules.real node_modules && echo MATERIALIZED; ` +
-            `else rm -rf .node_modules.real 2>/dev/null; echo MATERIALIZE_FAILED; fi; ` +
-            `else echo MATERIALIZE_NO_TARGET; fi; ` +
-            `else echo NOT_SYMLINK; fi`,
-        )
-      ).trim();
-      if (out.endsWith('MATERIALIZED')) {
-        this.log.info({ workDir }, 'preview_node_modules_materialized');
-      } else if (out.endsWith('MATERIALIZE_FAILED') || out.endsWith('MATERIALIZE_NO_TARGET')) {
-        this.log.warn({ workDir, out }, 'preview_node_modules_materialize_failed');
-      }
-    } catch (err) {
-      this.log.warn({ err, workDir }, 'preview_node_modules_materialize_error');
-    }
+    return await materializeNodeModulesIfSymlinked(this, exec, workDir);
   }
 
   /**
@@ -6112,22 +5204,7 @@ export class SandboxPipelineService {
     exec: (cmd: string) => Promise<string>,
     strategy: DevServerStrategy,
   ): Promise<{ supervised: boolean }> {
-    const parsed = parseSupervisableLaunch(strategy.command);
-    const hasSupervisor =
-      !!parsed &&
-      (await exec('test -x /usr/local/bin/dev-server.sh && echo yes || echo no')).trim().endsWith('yes');
-    if (!parsed || !hasSupervisor) {
-      await exec(`cd ${strategy.cwd} && ${strategy.command}`);
-      return { supervised: false };
-    }
-    const cmdFile = `${strategy.cwd}/.dev-server.cmd`;
-    const b64 = Buffer.from(parsed.inner, 'utf8').toString('base64');
-    await exec(`printf %s '${b64}' | base64 -d > ${cmdFile}`);
-    await exec(
-      `cd ${strategy.cwd} && nohup sh /usr/local/bin/dev-server.sh ` +
-        `${strategy.cwd} ${parsed.logFile} ${cmdFile} > /dev/null 2>&1 &`,
-    );
-    return { supervised: true };
+    return await launchSupervisedDevServer(exec, strategy);
   }
 
   /**
@@ -6174,26 +5251,11 @@ export class SandboxPipelineService {
   }
 
   async reachableHost(containerId: string): Promise<string> {
-    // try/catch around the CALL, not just the promise: a narrow test double
-    // may not implement getContainerEndpoints at all, and a missing method
-    // throws a TypeError synchronously — before any .catch() could see it.
-    try {
-      const ep = await this.container.getContainerEndpoints(containerId);
-      return ep?.host ?? '127.0.0.1';
-    } catch {
-      return '127.0.0.1';
-    }
+    return await reachableHost(this, containerId);
   }
 
   private async probeHealthPath(host: string, port: number, healthPath: string): Promise<boolean> {
-    try {
-      const res = await fetch(`http://${host}:${port}${healthPath}`, {
-        signal: AbortSignal.timeout(8_000),
-      });
-      return res.status < 500;
-    } catch {
-      return false;
-    }
+    return await probeHealthPath(host, port, healthPath);
   }
 
   /**
@@ -6210,16 +5272,7 @@ export class SandboxPipelineService {
     port: number,
     healthPath?: string | null,
   ): Promise<boolean> {
-    let rootOk = false;
-    try {
-      const res = await fetch(`http://${host}:${port}/`, { signal: AbortSignal.timeout(8_000) });
-      rootOk = res.status < 500;
-    } catch {
-      return false;
-    }
-    if (!rootOk) return false;
-    if (!healthPath) return true;
-    return this.probeHealthPath(host, port, healthPath);
+    return await probePreviewPortHealthy(this, host, port, healthPath);
   }
 
   /**
@@ -6231,14 +5284,7 @@ export class SandboxPipelineService {
    * not. Never throws.
    */
   async probeBackendHealthy(host: string, backendPort: number): Promise<boolean> {
-    try {
-      const res = await fetch(`http://${host}:${backendPort}/`, {
-        signal: AbortSignal.timeout(8_000),
-      });
-      return res.status < 500;
-    } catch {
-      return false;
-    }
+    return await probeBackendHealthy(host, backendPort);
   }
 
   /**
@@ -6267,75 +5313,7 @@ export class SandboxPipelineService {
     // this event is the ONLY early signal the frontend can act on.
     onEvent?: (eventName: string, data: string) => void;
   }): void {
-    void (async (): Promise<void> => {
-      const deadline = Date.now() + 300_000;
-      try {
-        while (Date.now() < deadline && !spec.signal.aborted) {
-          if (
-            await this.probePreviewPortHealthy(
-              await this.reachableHost(spec.containerId),
-              spec.previewPort,
-            )
-          ) {
-            if (spec.signal.aborted) return;
-            const previewUrl = buildPreviewUrl(spec.projectId, spec.previewPort, {
-              hostSuffix: this.config.preview.hostSuffix,
-              publicScheme: this.config.preview.publicScheme,
-              previewBaseUrl: this.config.docker.previewBaseUrl,
-              previewHost: this.config.docker.previewHost,
-            });
-            await this.container.setState(spec.projectId, {
-              status: 'running',
-              containerId: spec.containerId,
-              port: spec.previewPort,
-              previewUrl,
-            });
-            // defect #3: publish the readiness payload the 503 body reads. Before
-            // this, NOTHING wrote it for a web preview, so `buildNotReadyResponse`
-            // reported state 'unknown' with a null reason for every project.
-            await publishPreviewReadiness(this.redis, spec.projectId, {
-              state: 'ready',
-              strategyLabel: spec.strategyLabel ?? 'dev-server',
-              previewPort: spec.previewPort,
-              previewUrl,
-            });
-            this.log.info(
-              { projectId: spec.projectId, previewPort: spec.previewPort, previewUrl },
-              'preview_early_registered',
-            );
-            // Tell the browser the preview is live NOW (the detail-API/Postgres
-            // path won't report 'running' until finalize). Emitted as
-            // `sandbox_ready` with the `{data:{preview_url}}` envelope the
-            // frontend's existing sandbox_ready handler already parses — the
-            // frontend mounts the iframe off this URL, decoupled from the
-            // reaper-gated container.status.
-            spec.onEvent?.(
-              'sandbox_ready',
-              JSON.stringify({
-                data: { preview_url: previewUrl, preview_port: spec.previewPort },
-              }),
-            );
-            return;
-          }
-          await new Promise((r) => setTimeout(r, 3_000));
-        }
-        // Fell out of the loop without the dev server ever answering. This is
-        // the case the user actually SEES — the 503 interstitial — so it is the
-        // one worth explaining. An aborted probe is not a failure: Phase 2
-        // returned and finalizeGeneration is authoritative from there.
-        if (!spec.signal.aborted) {
-          await publishPreviewReadiness(this.redis, spec.projectId, {
-            state: 'failed',
-            reason: 'dev_server_never_answered',
-            strategyLabel: spec.strategyLabel ?? 'dev-server',
-            previewPort: spec.previewPort,
-            devLogTail: await this.readDevLogTail(spec.containerId),
-          });
-        }
-      } catch (err) {
-        this.log.warn({ err, projectId: spec.projectId }, 'preview_early_register_probe_failed');
-      }
-    })();
+    return earlyRegisterPreviewWhenHealthy(this, spec);
   }
 
   /**
@@ -6346,46 +5324,18 @@ export class SandboxPipelineService {
    * already given up waiting; all that is wanted is the tail that explains why,
    * and an empty string is an acceptable answer.
    */
-  private async readDevLogTail(containerId: string, lines = 5): Promise<string> {
-    const paths = ['/app/.dev.log', '/app/website/.dev.log'];
-    try {
-      const out = await this.makeExec(containerId)(
-        paths.map((p) => `[ -f ${p} ] && tail -n ${lines} ${p}`).join('; ') + '; true',
-      );
-      return out.trim().slice(-2000);
-    } catch {
-      return '';
-    }
+  async readDevLogTail(containerId: string, lines = 5): Promise<string> {
+    return await readDevLogTail(this, containerId, lines);
   }
 
   /** Extract sanitised npm package names from a bundler "module not found" page. */
-  private extractMissingModules(body: string): string[] {
-    const out = new Set<string>();
-    const add = (raw: string | undefined): void => {
-      if (!raw) return;
-      const pkg = this.basePackageName(raw);
-      // Strict npm package-name allowlist — never pass arbitrary source-derived
-      // text into a shell `npm install`. Node built-ins (path, url, ...) are
-      // auto-polyfilled by the bundler and must never be npm-installed.
-      if (pkg && !isBuiltin(pkg) && /^(@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/.test(pkg)) out.add(pkg);
-    };
-    // webpack / Next.js phrasing.
-    const re = /(?:Can't resolve|Cannot find module|Module not found:[^'"]*?)['"]([^'"]+)['"]/g;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(body)) !== null) add(m[1]);
-    // Metro / Expo phrasing: `Unable to resolve module zustand from …` (the
-    // specifier is often unquoted), or quoted variants.
-    const metro = /Unable to resolve module\s+['"]?([@\w./-]+)['"]?/g;
-    while ((m = metro.exec(body)) !== null) add(m[1]);
-    return [...out];
+  extractMissingModules(body: string): string[] {
+    return extractMissingModules(this, body);
   }
 
   /** 'zustand/middleware' -> 'zustand'; '@scope/pkg/sub' -> '@scope/pkg'; local -> null. */
   private basePackageName(spec: string): string | null {
-    if (!spec || spec.startsWith('.') || spec.startsWith('/') || spec.startsWith('@/')) return null;
-    const parts = spec.split('/');
-    if (spec.startsWith('@')) return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : null;
-    return parts[0] ?? null;
+    return basePackageName(spec);
   }
 
   /**
@@ -6409,47 +5359,7 @@ export class SandboxPipelineService {
     workDir = '/app',
     templateBacked = false,
   ): Promise<void> {
-    const script = buildDepScanScript({ workDir, install: !templateBacked });
-    const b64 = Buffer.from(script, 'utf8').toString('base64');
-    try {
-      const out = await exec(
-        `echo ${b64} | base64 -d > /tmp/md-dep-scan.cjs && cd ${workDir} && node /tmp/md-dep-scan.cjs 2>&1 | tail -40; rm -f /tmp/md-dep-scan.cjs`,
-      );
-      if (templateBacked) {
-        const specs = parseScannedMissingSpecs(out);
-        if (specs === null) {
-          this.log.warn({ projectId, containerId, tail: out.slice(-400) }, 'preview_dep_scan_incomplete');
-          return;
-        }
-        if (specs.length === 0) return;
-        const ok = await this.installResumeDeltaPackages(exec, projectId, workDir, specs);
-        this.log.info({ projectId, containerId, specs, ok }, 'preview_dep_scan_via_delta');
-        return;
-      }
-      const grab = (re: RegExp): string[] => (out.match(re) || []).map((s) => s.split(' ')[1] ?? '');
-      const installed = grab(/INSTALLED \S+/g);
-      const failed = grab(/INSTALL_FAILED \S+/g);
-      if (installed.length || failed.length) {
-        this.log.info(
-          { projectId, containerId, installed, failed },
-          'preview_dep_scan_installed_missing',
-        );
-      }
-      // Wholesale failure (everything failed, nothing installed) is a SYSTEMIC
-      // cause — no registry/network reachable, or no write perms as the sandbox
-      // uid — not a per-package problem. Surface the npm reason we now capture
-      // plus the failed count so it's actionable instead of an opaque list of 18.
-      if (failed.length > 0 && installed.length === 0) {
-        const sampleReason =
-          (out.match(/INSTALL_FAILED \S+ :: (.+)/) || [])[1] || 'no npm error captured';
-        this.log.warn(
-          { projectId, containerId, failedCount: failed.length, sampleReason },
-          'preview_dep_scan_all_failed',
-        );
-      }
-    } catch (err) {
-      this.log.warn({ err, projectId, containerId }, 'preview_dep_scan_failed');
-    }
+    return await ensureCompatibleDeps(this, exec, projectId, containerId, workDir, templateBacked);
   }
 
   /**
@@ -6463,29 +5373,7 @@ export class SandboxPipelineService {
     containerId: string,
     workDir = '/app',
   ): Promise<void> {
-    const script = IMPORT_HEAL_SCRIPT.replace('__APPDIR__', JSON.stringify(workDir));
-    const b64 = Buffer.from(script, 'utf8').toString('base64');
-    try {
-      const out = await exec(
-        `echo ${b64} | base64 -d > /tmp/md-import-heal.cjs && cd ${workDir} && node /tmp/md-import-heal.cjs 2>&1 | tail -120; rm -f /tmp/md-import-heal.cjs`,
-      );
-      const count = (re: RegExp): number => (out.match(re) || []).length;
-      const fixed = count(/IMPORT_FIXED /g);
-      const stubbed = count(/IMPORT_STUBBED /g);
-      const missing = count(/IMPORT_MISSING /g);
-      const exportHealed = count(/IMPORT_EXPORT_HEALED /g);
-      // PASS 3 — components used in JSX but never imported (the ReferenceError
-      // that renders "something went wrong"); an import was injected from src.
-      const compHealed = count(/IMPORT_COMPONENT_HEALED /g);
-      if (fixed || stubbed || missing || exportHealed || compHealed) {
-        this.log.info(
-          { projectId, containerId, fixed, stubbed, missing, exportHealed, compHealed },
-          'preview_import_heal',
-        );
-      }
-    } catch (err) {
-      this.log.warn({ err, projectId, containerId }, 'preview_import_heal_failed');
-    }
+    return await healGeneratedImports(this, exec, projectId, containerId, workDir);
   }
 
   /**
@@ -6499,19 +5387,7 @@ export class SandboxPipelineService {
     containerId: string,
     workDir = '/app',
   ): Promise<void> {
-    const script = TAILWIND_HEAL_SCRIPT.replace('__APPDIR__', JSON.stringify(workDir));
-    const b64 = Buffer.from(script, 'utf8').toString('base64');
-    try {
-      const out = await exec(
-        `echo ${b64} | base64 -d > /tmp/md-tw-heal.cjs && cd ${workDir} && node /tmp/md-tw-heal.cjs 2>&1 | tail -20; rm -f /tmp/md-tw-heal.cjs`,
-      );
-      const injected = (out.match(/TAILWIND_THEME_INJECTED /g) || []).length;
-      if (injected) {
-        this.log.info({ projectId, containerId, injected }, 'preview_tailwind_heal');
-      }
-    } catch (err) {
-      this.log.warn({ err, projectId, containerId }, 'preview_tailwind_heal_failed');
-    }
+    return await healTailwindV4Theme(this, exec, projectId, containerId, workDir);
   }
 
   /**
@@ -6526,18 +5402,7 @@ export class SandboxPipelineService {
     containerId: string,
     workDir = '/app',
   ): Promise<void> {
-    const script = MOBILE_ENTRY_HEAL_SCRIPT.replace('__APPDIR__', JSON.stringify(workDir));
-    const b64 = Buffer.from(script, 'utf8').toString('base64');
-    try {
-      const out = await exec(
-        `echo ${b64} | base64 -d > /tmp/md-entry-heal.cjs && cd ${workDir} && node /tmp/md-entry-heal.cjs 2>&1 | tail -10; rm -f /tmp/md-entry-heal.cjs`,
-      );
-      if (/MOBILE_ENTRY_HEALED /.test(out)) {
-        this.log.info({ projectId, containerId }, 'preview_mobile_entry_heal');
-      }
-    } catch (err) {
-      this.log.warn({ err, projectId, containerId }, 'preview_mobile_entry_heal_failed');
-    }
+    return await healExpoEntryRoute(this, exec, projectId, containerId, workDir);
   }
 
   /**
@@ -6561,25 +5426,7 @@ export class SandboxPipelineService {
     containerId: string,
     workDir = '/app',
   ): Promise<boolean> {
-    const script = EXPO_LOCAL_ENTRY_SCRIPT.replace('__APPDIR__', JSON.stringify(workDir));
-    const b64 = Buffer.from(script, 'utf8').toString('base64');
-    try {
-      const out = await exec(
-        `echo ${b64} | base64 -d > /tmp/md-expo-entry.cjs && cd ${workDir} && ` +
-          `node /tmp/md-expo-entry.cjs 2>&1 | tail -6; rm -f /tmp/md-expo-entry.cjs`,
-      );
-      if (/EXPO_ENTRY_HEALED /.test(out)) {
-        this.log.info({ projectId, containerId, workDir, out: out.trim().slice(-120) }, 'preview_expo_local_entry_healed');
-        return true;
-      }
-      if (/EXPO_ENTRY_HEAL_ERROR/.test(out)) {
-        this.log.warn({ projectId, containerId, out: out.trim().slice(-200) }, 'preview_expo_local_entry_error');
-      }
-      return false;
-    } catch (err) {
-      this.log.warn({ err, projectId, containerId }, 'preview_expo_local_entry_failed');
-      return false;
-    }
+    return await ensureExpoProjectLocalEntry(this, exec, projectId, containerId, workDir);
   }
 
   /**
@@ -6756,60 +5603,14 @@ export class SandboxPipelineService {
     exec: (cmd: string) => Promise<string>,
     workDir: string,
   ): Promise<StackDetection | null> {
-    try {
-      const app = await this.inspectAppDir(exec, workDir);
-      const read = async (name: string): Promise<string | null> => {
-        try {
-          const raw = await exec(`cat ${workDir}/${name} 2>/dev/null || true`);
-          return raw.trim() ? raw : null;
-        } catch {
-          return null;
-        }
-      };
-      const [requirementsTxt, pyprojectToml, goMod, appJson] = await Promise.all([
-        read('requirements.txt'),
-        read('pyproject.toml'),
-        read('go.mod'),
-        read('app.json'),
-      ]);
-      return detectStack({
-        files: app.files,
-        packageJson: app.packageJson,
-        manifests: { requirementsTxt, pyprojectToml, goMod, appJson },
-      });
-    } catch {
-      return null;
-    }
+    return await detectWorkspaceStack(this, exec, workDir);
   }
 
   async inspectAppDir(
     exec: (cmd: string) => Promise<string>,
     workDir = '/app',
   ): Promise<{ files: Set<string>; packageJson: { scripts?: Record<string, string> } | null }> {
-    let files = new Set<string>();
-    try {
-      const out = await exec(
-        `cd ${workDir} 2>/dev/null && find . -maxdepth 3 -type f -not -path './node_modules/*' -not -path './.git/*' 2>/dev/null | sed 's|^./||' | head -200 || true`,
-      );
-      files = new Set(
-        out.split('\n').map((s) => s.trim()).filter((s) => s.length > 0),
-      );
-    } catch {
-      // Empty file set — chooseDevServer returns label='none'.
-    }
-
-    let packageJson: { scripts?: Record<string, string> } | null = null;
-    try {
-      const raw = await exec(`cat ${workDir}/package.json 2>/dev/null || true`);
-      const trimmed = raw.trim();
-      if (trimmed) {
-        packageJson = JSON.parse(trimmed) as { scripts?: Record<string, string> };
-      }
-    } catch {
-      // Malformed or missing package.json — heuristic falls through to static-html.
-    }
-
-    return { files, packageJson };
+    return await inspectAppDir(this, exec, workDir);
   }
 
   async waitForDevServer(
@@ -6817,53 +5618,7 @@ export class SandboxPipelineService {
     port: number,
     options: { maxWaitMs?: number; checkProcess?: () => Promise<string> } = {},
   ): Promise<void> {
-    const maxWaitMs = options.maxWaitMs ?? 120_000;
-    const deadline = Date.now() + maxWaitMs;
-    let attempts = 0;
-    let lastProcessSnapshot = '';
-    let sawLikelyDevProcess = false;
-
-    while (Date.now() < deadline) {
-      attempts += 1;
-      try {
-        const res = await fetch(`http://${host}:${port}/`);
-        if (res.status < 500) return;
-      } catch { /* not ready */ }
-
-      if (options.checkProcess && (attempts === 1 || attempts % 5 === 0)) {
-        try {
-          const processSnapshot = (await options.checkProcess()).trim();
-          if (processSnapshot) {
-            sawLikelyDevProcess = true;
-            lastProcessSnapshot = processSnapshot.slice(0, 400);
-          }
-          this.log.debug(
-            {
-              previewPort: port,
-              attempts,
-              processSnapshot: processSnapshot.slice(0, 400),
-            },
-            'dev_server_readiness_probe',
-          );
-        } catch {
-          // Process probing is best-effort only.
-        }
-      }
-
-      if (attempts >= 20 && !sawLikelyDevProcess) {
-        throw new Error(
-          `Dev server process not detected for port ${port}; likely crashed before binding. ` +
-            `Last process probe: ${lastProcessSnapshot || 'empty'}`,
-        );
-      }
-
-      await new Promise((res) => setTimeout(res, 1000));
-    }
-
-    throw new Error(
-      `Dev server did not start on port ${port} within ${maxWaitMs}ms. ` +
-        `Last process probe: ${lastProcessSnapshot || 'empty'}`,
-    );
+    return await waitForDevServer(this, host, port, options);
   }
 
 
@@ -6878,19 +5633,6 @@ export class SandboxPipelineService {
     docker: import('dockerode'),
     remotePath: string,
   ): Promise<Buffer> {
-    const container = await resolveSandboxContainer(docker, containerId);
-    const tarStream = await container.getArchive({ path: remotePath });
-    const chunks: Uint8Array[] = [];
-    await new Promise<void>((resolve, reject) => {
-      tarStream.on('data', (c: Uint8Array) => chunks.push(c));
-      tarStream.on('end', resolve);
-      tarStream.on('error', reject);
-    });
-    const tarBuf = Buffer.concat(chunks);
-    // Parse POSIX tar header: file size is at offset 124, 12-byte null-padded octal string
-    const sizeOctal = tarBuf.subarray(124, 136).toString('ascii').replace(/\0/g, '').trim();
-    const size = parseInt(sizeOctal, 8);
-    // File content begins at byte 512
-    return tarBuf.subarray(512, 512 + size);
+    return await downloadFileFromContainer(containerId, docker, remotePath);
   }
 }

@@ -750,7 +750,8 @@ export async function runOneEngineAstra(
   // tab). Best-effort — a failure here must never fail the generation.
   // Idempotent on (generation_id, call_index) so a replay is safe.
   if (deps.llmUsage && res.calls.length > 0) {
-    const isRefinement = resolveRefinementTag(deps, 
+    const isRefinement = resolveRefinementTag(
+      deps,
       spec.generationId,
       spec.isRefinement,
       resumeSessionId,

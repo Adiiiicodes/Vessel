@@ -305,7 +305,8 @@ export function armLatePreviewWatcher(
           { projectId, containerId, previewPort, maxWaitMs },
           'preview_late_watcher_deadline_exceeded',
         );
-        await failUnbootableWorkspace(deps, 
+        await failUnbootableWorkspace(
+          deps,
           projectId,
           containerId,
           '/app',
@@ -805,7 +806,8 @@ export async function hydrateAndBootPreview(
   const timelineStartedAt = Date.now();
   deps.resumeTimelines.set(projectId, []);
   try {
-    return await hydrateAndBootPreviewInner(deps, 
+    return await hydrateAndBootPreviewInner(
+      deps,
       containerId,
       projectId,
       userId,

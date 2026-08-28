@@ -117,7 +117,8 @@ export async function waitForSupervisedBackendHealthy(
   const readTail = async (): Promise<string> =>
     spec.exec(backendLogTailScript(spec.workDir)).catch(() => '');
 
-  const healthy = await waitForBackendHealthy(deps, 
+  const healthy = await waitForBackendHealthy(
+    deps,
     await deps.reachableHost(spec.containerId),
     spec.backendPort,
     BACKEND_READY_TIMEOUT_MS,
@@ -146,7 +147,8 @@ export async function waitForSupervisedBackendHealthy(
     deps.log.warn({ err, projectId: spec.projectId }, 'backend_port_reclaim_relaunch_failed'),
   );
 
-  const reHealthy = await waitForBackendHealthy(deps, 
+  const reHealthy = await waitForBackendHealthy(
+    deps,
     await deps.reachableHost(spec.containerId),
     spec.backendPort,
     BACKEND_READY_TIMEOUT_MS,

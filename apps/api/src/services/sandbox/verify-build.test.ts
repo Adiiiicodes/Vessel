@@ -133,24 +133,29 @@ describe('the throwaway dist dir never reaches the zip, the volume, or a push', 
 });
 
 describe('the live preview is re-probed after a turn that may have built', () => {
+  // T100: the restore helper and its probes live in run/preview.ts, the refine
+  // turn that calls it in run/refine.ts, and the generation audit's sweep in the
+  // orchestrator. Three files, the same three properties.
   const pipeline = read('src/services/sandbox/pipeline.service.ts');
+  const preview = read('src/services/run/preview.ts');
+  const refine = read('src/services/run/refine.ts');
 
   it('the pipeline exposes the restore helper and probes the dev port', () => {
-    expect(pipeline).toContain('async restorePreviewAfterModelBuild');
+    expect(preview).toContain('async function restorePreviewAfterModelBuild');
     // FIX-4: the health check is HOST-SIDE (probePreviewPortHealthy — the same
     // helper P1/P2 and the mobile-lane watcher use), not an in-container exec
     // curling the HOST port from inside the container's own network namespace
     // (which is never reachable there — see the FIX-4 comment on this method).
     // Now carries the container host as its first argument (ADR-0001): the
     // probe dials the container's bridge IP, not the API container's loopback.
-    expect(pipeline).toContain('await this.probePreviewPortHealthy(');
-    expect(pipeline).toContain('await this.reachableHost(spec.containerId)');
-    expect(pipeline).not.toContain('buildProbeCommand(spec.previewPort)');
-    expect(pipeline).toContain('preview_unhealthy_after_model_build_restarting');
+    expect(preview).toContain('await deps.probePreviewPortHealthy(');
+    expect(preview).toContain('await deps.reachableHost(spec.containerId)');
+    expect(preview).not.toContain('buildProbeCommand(spec.previewPort)');
+    expect(preview).toContain('preview_unhealthy_after_model_build_restarting');
   });
 
   it('the refine turn passes the live preview port and restores afterwards', () => {
-    expect(pipeline).toContain('previewPort: spec.previewPort');
+    expect(refine).toContain('previewPort: spec.previewPort');
     expect(read('src/services/project/routes/project.routes.ts')).toContain(
       'previewPort: row.preview_port ?? undefined',
     );

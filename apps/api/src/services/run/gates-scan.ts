@@ -388,7 +388,8 @@ export async function enforceVisualVerify(
     // A null verdict is NO OPINION, never approval: an unreadable screenshot
     // or an unparseable reply must not be able to turn a bad page into a
     // passing one — the same rule `verified` enforces for the probe itself.
-    const verdict = await runVisionCritique(deps, 
+    const verdict = await runVisionCritique(
+      deps,
       exec,
       spec.projectId,
       result.screenshots,

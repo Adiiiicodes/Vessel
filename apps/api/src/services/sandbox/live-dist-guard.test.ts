@@ -116,7 +116,9 @@ describe('layer 3 — detecting a clobbered live dist dir', () => {
 });
 
 describe('layer 3 — the healer acts on it', () => {
-  const pipeline = read('src/services/sandbox/pipeline.service.ts');
+  // T100 moved the healer into run/preview.ts with the probes it orders itself
+  // against. The ORDERING is the property, and it is unchanged.
+  const pipeline = read('src/services/run/preview.ts');
 
   it('checks for prod chunks BEFORE the HTTP probe', () => {
     // Ordering is the whole fix: a clobbered-but-live server answers GET / with
@@ -126,10 +128,10 @@ describe('layer 3 — the healer acts on it', () => {
     // sits earlier and inverts the comparison for reasons that have nothing to do
     // with this fix.
     // Public since T100: the gates phase in run/ stands on it.
-    const fnAt = pipeline.indexOf('async restorePreviewAfterModelBuild');
+    const fnAt = pipeline.indexOf('async function restorePreviewAfterModelBuild');
     expect(fnAt).toBeGreaterThan(-1);
     const probeAt = pipeline.indexOf('buildProdChunksProbeCommand(workDir)', fnAt);
-    const httpAt = pipeline.indexOf('await this.probePreviewPortHealthy(', fnAt);
+    const httpAt = pipeline.indexOf('await deps.probePreviewPortHealthy(', fnAt);
     expect(probeAt).toBeGreaterThan(-1);
     expect(httpAt).toBeGreaterThan(-1);
     expect(probeAt).toBeLessThan(httpAt);
