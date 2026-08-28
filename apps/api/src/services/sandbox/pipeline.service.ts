@@ -255,6 +255,23 @@ import {
 import type { Question } from '../generation/questions/questions.types.js';
 import { buildProjectContextPrimer } from './project-context.js';
 import { OpencodeClient } from '../controller/opencode-client.js';
+import { WORKSPACE_USER } from './workspace-user.js';
+import {
+  mediaContainerIsLive,
+  persistProjectBrief,
+  runStagePhase,
+  stageConversionSourceData,
+  stageMediaFiles,
+  stageMobileBackendTemplate,
+  stagePartialApiClient,
+  type StagePhaseOutput,
+} from '../run/stage.js';
+import {
+  GENERATION_PROJECT_BINDING_TTL_SECONDS,
+  runPreparePhase,
+  type PrepareResult,
+  type PrepareSpec,
+} from '../run/prepare.js';
 import {
   createRunContext,
   type RunContext,
@@ -271,7 +288,6 @@ import {
   DUAL_WEB_DIR,
   FUNCTIONALITY_AUDIT_PROMPT,
   buildAstraPrompt,
-  buildContentLayerStageCmd,
   companionBackendDirectives,
   type CompanionBackendMode,
   type MotionLevel,
@@ -364,7 +380,6 @@ import { runAstraOverHttp } from '../controller/index.js';
 import type { AstraPlatform, AstraOutcome } from '../controller/index.js';
 import type { AstraCallEvent } from '../controller/types.js';
 import { NeonClient } from '../neon/neon.client.js';
-import { buildTarArchive, type TarEntry } from '../figma/figma.service.js';
 import type { FigmaService } from '../figma/figma.service.js';
 import type { AttachmentService } from '../generation/attachment.service.js';
 import type { AttachmentRecord } from '../generation/attachment.repository.js';
@@ -373,11 +388,7 @@ import type { LlmUsageRepository, LlmCallRow } from '../usage/llm-usage.reposito
 import type { ProjectEngine } from '../project/types/project.types.js';
 import type { ConfirmedSpec, PartialScope } from '../generation/types/partial-gen.types.js';
 import { buildExistingCodeContext } from '../generation/partial/existing-context.js';
-import { cloneUserRepository, type ContainerExec } from '../ingestion/repo-clone.util.js';
-import { createContainerFileSystem } from '../ingestion/container-fs.js';
-import { analyzeRepository } from '../ingestion/analyzer.js';
 import type { AnalysisResult } from '../ingestion/types.js';
-import { sampleDesignFiles, sampleSourceDataFiles, type SampledFile } from '../ingestion/design-sampler.js';
 import { SOURCE_DATA_STAGE_DIR } from '../conversion/prompt-builder.js';
 import { publishPreviewReadiness } from './preview-readiness.js';
 
@@ -975,14 +986,6 @@ try {
 `;
 
 /**
- * TTL for the gen:<generationId>:project Redis binding written at prepare
- * time. The /internal/figma/* routes require this binding, so it must outlive
- * the longest possible generation (workflow execution timeout is 30 min) with
- * a comfortable margin.
- */
-const GENERATION_PROJECT_BINDING_TTL_SECONDS = 2 * 60 * 60;
-
-/**
  * How many generationIds the `generation_terminal` once-only latch remembers.
  *
  * The latch only has to outlive one run (the pipeline emits, the route's
@@ -1056,29 +1059,6 @@ function buildDevServerAliveProbe(): string {
     "ps aux | grep -E '[e]xpo start|[m]etro|[n]ext dev|[n]ext-server|[n]pm run dev|[v]ite|[p]ython3 -m http.server' " +
     `| head -5 | sed 's|^|${DEV_PROC_SENTINEL}|' || true`
   );
-}
-
-/**
- * Overall deadline for figma ingestion + staging during prepare. The prepare
- * step has a 5-minute budget — a slow or
- * rate-limiting Figma must surface HERE as a catchable (degradeable) error so
- * the generation continues design-free, instead of timing out the activity
- * and hard-failing the workflow (pinned 'warn and continue' semantics).
- */
-const FIGMA_STAGE_DEADLINE_MS = 90_000;
-
-/** Same rationale as FIGMA_STAGE_DEADLINE_MS, applied to attachment staging. */
-const ATTACHMENT_STAGE_DEADLINE_MS = 90_000;
-
-/** Reject after `ms` with `message` while still settling with the promise when it wins. */
-function withDeadline<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(message)), ms);
-    promise.then(
-      (value) => { clearTimeout(timer); resolve(value); },
-      (err: unknown) => { clearTimeout(timer); reject(err); },
-    );
-  });
 }
 
 /**
@@ -1160,107 +1140,11 @@ export function isExtendModeRoot(hasPartial: boolean, outputDir: string): boolea
   return hasPartial && outputDir === '/app';
 }
 
-/**
- * The committed API client injected into a CLONED repo for an extend run (D4).
- * Mirrors the greenfield Expo template's `lib/api.ts` — same `apiFetch` surface,
- * same transient-retry behaviour — with two differences that matter for a PR:
- *   • the live base URL is a baked DEFAULT, so the file works on a fresh clone
- *     even though `.env` is gitignored (the whole reason this exists);
- *   • it reads NEXT_PUBLIC_* as well as EXPO_PUBLIC_*, so one file serves both
- *     backend pairings.
- * `__API_BASE_URL__` is substituted at staging time. The marker comment lets a
- * re-run recognise its own file instead of writing a second copy.
- *
- * Exported so a unit test can typecheck it — this file is compiled by the AGENT's
- * `tsc`, not ours, so a syntax error in it would only surface mid-generation.
- */
-export const PARTIAL_API_CLIENT_SOURCE = `// Generated by Microdolphin — client for this project's companion API (see server/).
-// __MD_GENERATED_API_CLIENT__
-//
-// The base URL below is where the platform hosts the generated backend. Override it
-// with NEXT_PUBLIC_API_URL (web) or EXPO_PUBLIC_API_URL (Expo) — both are inlined at
-// build time — once you deploy server/ yourself.
-declare const process: { env: Record<string, string | undefined> };
-
-export const API_BASE_URL = (
-  process.env.NEXT_PUBLIC_API_URL ??
-  process.env.EXPO_PUBLIC_API_URL ??
-  '__API_BASE_URL__'
-).replace(/\\/+$/, '');
-
-// In-memory bearer token, set after login/register.
-let authToken: string | null = null;
-export function setAuthToken(token: string | null): void {
-  authToken = token;
-}
-export function getAuthToken(): string | null {
-  return authToken;
-}
-
-// The proxy answers 503 while the backend port is still coming up; 502/504 are
-// transient gateway states. Retried with a short backoff so the first data screen
-// doesn't flash an error.
-const TRANSIENT_STATUSES = new Set([502, 503, 504]);
-const MAX_ATTEMPTS = 4;
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/**
- * Fetch JSON from the backend:
- *   const { items } = await apiFetch<{ items: Item[] }>('/items');
- *   await apiFetch('/items', { method: 'POST', body: JSON.stringify({ title }) });
- */
-export async function apiFetch<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
-  const url = \`\${API_BASE_URL}\${path.startsWith('/') ? path : \`/\${path}\`}\`;
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-    ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-    ...((init.headers as Record<string, string>) ?? {}),
-  };
-  if (authToken) headers.Authorization = \`Bearer \${authToken}\`;
-
-  let lastErr: unknown;
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    let res: Response;
-    try {
-      res = await fetch(url, { ...init, headers });
-    } catch (err) {
-      lastErr = err;
-      if (attempt < MAX_ATTEMPTS) {
-        await delay(500 * 2 ** (attempt - 1));
-        continue;
-      }
-      throw err;
-    }
-
-    const text = await res.text();
-    let data: unknown = null;
-    if (text) {
-      try {
-        data = JSON.parse(text);
-      } catch {
-        data = text;
-      }
-    }
-
-    if (!res.ok) {
-      if (TRANSIENT_STATUSES.has(res.status) && attempt < MAX_ATTEMPTS) {
-        await delay(500 * 2 ** (attempt - 1));
-        continue;
-      }
-      throw new Error(
-        data && typeof data === 'object' && 'error' in data && typeof (data as { error: unknown }).error === 'string'
-          ? (data as { error: string }).error
-          : \`Request failed (\${res.status})\`,
-      );
-    }
-    return data as T;
-  }
-  throw lastErr instanceof Error ? lastErr : new Error('Network request failed');
-}
-`;
+// The committed API client the extend path stages moved with its writer, into
+// run/stage.ts. Re-exported because `partial-companion-backend.test.ts` compiles
+// it from this path - it is the one artifact in the pipeline that OUR tsc must
+// check, because the AGENT's tsc is the only other thing that ever will.
+export { PARTIAL_API_CLIENT_SOURCE } from '../run/stage.js';
 
 /**
  * Heuristic: does this prompt call for a real persistent database? Drives the
@@ -1919,29 +1803,10 @@ export function attachmentAssetTargetDir(
     : `${outputDirFor(engine)}/public/attachments`;
 }
 
-/**
- * The in-container identity that OWNS a generated/cloned workspace: `astra`,
- * uid 1100 in the sandbox image, and the ONLY identity that writes /app — the
- * agent, the staged starter template, the hydrated volume and the
- * partial/convert repo clone all run as it.
- *
- * It used to be one uid by necessity: /app was root-owned mode 1777 + sticky
- * with no CAP_CHOWN to reconcile a mismatch. Since T042 it is one uid by
- * DESIGN — /app is owned by this user at 0755 — which is why an exec here
- * should name this constant rather than a literal. Four staging execs still
- * said 'astra', a user the image stopped having at T040, and would have failed
- * on the first template stage.
- */
-export const WORKSPACE_USER = 'vessel';
-
-/** uid → the in-container user name a `docker exec` should run as. Unknown uids
- *  are passed through numerically, which Docker's `User` field accepts. */
-export function containerUserForUid(uid: number): string {
-  if (uid === 0) return 'root';
-  if (uid === 1100) return WORKSPACE_USER;
-  if (uid === 1000) return 'dax'; // legacy image
-  return String(uid);
-}
+// The workspace identity moved to ./workspace-user.ts so `container.service.ts`
+// can have the string 'vessel' without importing this file. Re-exported here
+// because 43 modules and tests import it from this path.
+export { WORKSPACE_USER, containerUserForUid } from './workspace-user.js';
 
 /**
  * FIX-P3b: the mover's identity has to match the entries' owner, because /app is
@@ -2057,27 +1922,37 @@ export class SandboxPipelineService {
     return (this.runContexts.get(projectId)?.timings ?? []).map((t) => t.phase);
   }
 
+  /**
+   * THE SEAM. These were `private readonly` until T100, and they are public
+   * now for one reason: the phases in `run/` declare what they use as
+   * `Pick<SandboxPipelineService, ...>`, and `keyof` cannot see a private
+   * member. Making the list explicit is the point - a phase that reaches for
+   * something it did not declare is a compile error, which is a stronger
+   * guarantee than `private` gave when every caller was inside one class.
+   *
+   * Nothing outside `run/` should reach for them.
+   */
   constructor(
-    private readonly storage: StorageService,
-    private readonly container: ContainerService,
-    private readonly redis: Redis,
-    private readonly config: AppConfig,
-    private readonly log: FastifyBaseLogger,
-    private readonly warmPool?: WarmContainerPool,
+    readonly storage: StorageService,
+    readonly container: ContainerService,
+    readonly redis: Redis,
+    readonly config: AppConfig,
+    readonly log: FastifyBaseLogger,
+    readonly warmPool?: WarmContainerPool,
     /** Optional — when absent, figma staging degrades to a logged warning. */
-    private readonly figma?: FigmaService,
+    readonly figma?: FigmaService,
     /**
      * Optional — reads/writes the project's `engine` column to drive the
      * output-dir layout (single vs dual web+mobile) and the incremental
      * restructure. When absent the run treats the project as having no prior
      * engine (single-layout, no restructure) and skips the engine persist.
      */
-    private readonly projectsRepo?: ProjectsRepository,
+    readonly projectsRepo?: ProjectsRepository,
     /** Optional — when absent, attachment staging degrades to a logged warning. */
-    private readonly attachmentService?: AttachmentService,
+    readonly attachmentService?: AttachmentService,
     /** Optional — persists the per-call token/cost ledger to llm_call_events
      *  (the Tokens tab). When absent, per-call usage simply isn't recorded. */
-    private readonly llmUsage?: LlmUsageRepository,
+    readonly llmUsage?: LlmUsageRepository,
   ) {
     const docker = container.getDockerRef();
     this.volumes = new VolumeService(docker, log);
@@ -4279,403 +4154,18 @@ export class SandboxPipelineService {
    * ingestion/staging failure is degraded to `figmaWarning` (the generation
    * continues design-free — pinned failure semantics).
    * Runs during the prepare phase of generation.
-   */
-  async prepareForGeneration(spec: {
-    projectId: string;
-    userId: string;
-    generationId: string;
-    figmaFileKey?: string | undefined;
-    figmaNodeId?: string | undefined;
-    /** Resolved image attachments to stage (optional — absent → zero behavior change). */
-    attachments?: AttachmentRecord[] | undefined;
-    /**
-     * Partial App Generation mode. When set, AFTER hydrate (empty for a new
-     * partial-gen project) and BEFORE the engines run, the user's repo is cloned
-     * into /app and statically analyzed. Absent ⇒ ordinary greenfield generation,
-     * unchanged. `getInstallationToken` is required for private repos.
-     */
-    partial?:
-      | {
-          repoFullName: string;
-          branch: string;
-          isPublic?: boolean;
-          getInstallationToken?: (userId: string) => Promise<string>;
-          /**
-           * Conversion mode: after the clone + static analysis, sample a bounded,
-           * representative set of design/purpose-signal files (palette, typography,
-           * screens) so the caller can build a conversion brief. Absent/false ⇒ the
-           * returned partialAnalysis.sampledFiles is [] and nothing extra is read.
-           */
-          sampleDesign?: boolean;
-        }
-      | undefined;
-  }): Promise<{
-    containerId: string;
-    previewPort: number;
-    /**
-     * Container's docker-network IP, resolved at claim time. The warm-container
-     * hot path drives the ALREADY-RUNNING in-container engines (Anton :8000, Dax
-     * :8001) and IC (:8080) over this IP. Null when inspect couldn't surface an
-     * IP (rare IPAM lag / reaped container) — the caller treats that as fatal for
-     * the HTTP path and may fall back to docker exec.
-     */
-    bridgeIp: string | null;
-    /**
-     * Host + the Astra (opencode) port to reach the in-container service.
-     * PROD: host = bridge IP, port = the fixed in-container port. LOCAL DEV:
-     * host = 127.0.0.1, port = the docker-published host port.
-     */
-    enginePorts: { agent: number };
-    /** Host-published port for the container's :5000 backend (companion mobile API). */
-    backendPort: number | null;
-    neonUrl: string | null;
-    /** true ⇢ /app/.figma/figma-context.json is in the container. */
-    figmaStaged: boolean;
-    /** Set when figma was requested but ingestion/staging failed (degraded). */
-    figmaWarning: string | null;
-    /** Injectable Figma design block (design system + exact copy + multi-page plan); null when no design. */
-    figmaPromptBlock: string | null;
-    /** In-container absolute paths of staged image attachments; [] when none requested. */
-    attachmentPaths: string[];
-    /** Set when attachments were requested but staging failed (degraded). */
-    attachmentWarning: string | null;
-    /**
-     * Partial mode only: the cloned repo's base commit SHA + static AnalysisResult,
-     * plus the sampled design/purpose files when `partial.sampleDesign` was set
-     * (conversion mode) — an empty array otherwise.
-     */
-    partialAnalysis?:
-      | {
-          baseCommitSha: string;
-          analysis: AnalysisResult;
-          sampledFiles: SampledFile[];
-          /** Source DATA files read whole, for verbatim staging (FIX-H2). */
-          sourceDataFiles: SampledFile[];
-        }
-      | undefined;
-  }> {
-    const { projectId, userId, generationId } = spec;
-    if (!this.warmPool) {
-      throw new Error('prepareForGeneration: warm pool not configured');
-    }
-
-    // Bind the generation to its project. The /internal/figma/* routes verify
-    // this binding so a compromised container can't pass an arbitrary
-    // projectId+generationId pair to read another project's design data.
-    // Best-effort write: a Redis hiccup degrades figma tool calls (401) but
-    // must not fail the generation itself.
-    await this.redis
-      .setex(`gen:${generationId}:project`, GENERATION_PROJECT_BINDING_TTL_SECONDS, projectId)
-      .catch((err: unknown) => {
-        this.log.warn({ err, projectId, generationId }, 'generation_project_binding_write_failed');
-      });
-
-    // Inverse binding (project → currently-active generation) so a cancel keyed
-    // by projectId (POST /projects/:id/cancel) can resolve the generationId it
-    // needs to cancel — the frontend doesn't always hold the generationId (e.g.
-    // a first-generation handed off from the home page). A new generation for
-    // the same project overwrites this; the shared TTL bounds staleness, and a
-    // terminal cancel clears it (see cancelGeneration). Best-effort, same as
-    // above.
-    await this.redis
-      .setex(`project:${projectId}:active_gen`, GENERATION_PROJECT_BINDING_TTL_SECONDS, generationId)
-      .catch((err: unknown) => {
-        this.log.warn({ err, projectId, generationId }, 'project_active_gen_binding_write_failed');
-      });
-
-    const claimed = await this.warmPool.claimContainer(projectId);
-    const { containerId, previewPort } = claimed;
-    // Resolve the container's docker-network IP NOW — the hot path addresses the
-    // already-running in-container engines + IC over it. The warm-pool claim
-    // returns a PoolEntry WITHOUT the bridge IP (it's assigned at docker create,
-    // not persisted on the pool row), so we re-inspect by container id.
-    // Resolve the reachable host + per-engine ports. PROD: bridge IP + fixed
-    // ports. LOCAL DEV (publishHostPorts): 127.0.0.1 + docker-published host
-    // ports. The hot path drives the already-running engines + IC over these.
-    const endpoints = await this.container.getContainerEndpoints(containerId);
-    const bridgeIp = endpoints?.host ?? null;
-    const enginePorts = endpoints?.ports ?? { agent: this.config.agent.opencodePort };
-    this.log.info(
-      { projectId, generationId, userId, containerId, previewPort, bridgeIp, enginePorts },
-      'warm_container_claimed',
+   */  async prepareForGeneration(spec: PrepareSpec): Promise<PrepareResult> {
+    return await runPreparePhase(
+      {
+        ctx: this.phaseContext(spec.projectId, {
+          generationId: spec.generationId,
+          userId: spec.userId,
+        }),
+        spec,
+        figmaFaithfulHome: process.env.FIGMA_FAITHFUL_HOME === '1',
+      },
+      this,
     );
-    await this.container.setState(projectId, {
-      projectId,
-      generationId,
-      userId,
-      status: 'running',
-      containerId,
-    });
-
-    // Record the project_containers row NOW (status='provisioning') so the
-    // in-app Code panel (GET /sandbox/files/:projectId/*) can resolve this live
-    // container and browse /app *while* the engine is still writing code — and
-    // afterwards, even if no live preview boots. Without this the panel 404s
-    // ("No sandbox container exists") for the whole build. 'provisioning' is
-    // reaper-invisible (the inactivity/reconcile/watchdog loops filter on
-    // status='running'), so a long generation can't be reaped mid-build;
-    // finalizeGeneration flips it to 'running'. Best-effort (method swallows
-    // its own errors — a DB hiccup must never fail the generation).
-    await this.container.recordGeneratingProjectContainer({
-      projectId,
-      containerId,
-      userId,
-      previewPort,
-      backendPort: claimed.backendPort,
-      host: claimed.host,
-    });
-
-    // (Removed in T009.) This used to pkill by the retired engines' unix users,
-    // which do not exist in the image — so it never killed anything and cost two
-    // container exec round-trips on every claim.
-
-    // NO HYDRATE HERE (ADR-0002). The claim bound this workspace's volume at
-    // /app before the container started, so the prior run's code is ALREADY
-    // there — there is nothing to copy in. The old restore-into-/app step is
-    // now not merely redundant but wrong: it would copy a snapshot over the
-    // live volume the container is already reading.
-    //
-    // `ensureProjectVolume` is likewise gone from here: `claimContainer` calls
-    // it, because it needs the volume's name to bind it.
-    //
-    // hydrateWorkspace / dehydrateWorkspace remain, as an explicit backup and
-    // restore API — which is what their staging-and-sentinel-swap machinery was
-    // always better suited to than being on the hot path.
-
-    // Remove any stale .figma/ left by a previous generation — a design-free
-    // generation
-    // must not see a previous generation's context, and a figma generation
-    // must not accumulate old assets under the fresh staging.
-    await this.makeExec(containerId)('rm -rf /app/.figma').catch((err: unknown) => {
-      this.log.warn({ err, projectId, generationId, containerId }, 'stale_figma_cleanup_failed');
-    });
-
-    // ── Partial App Generation: clone the user's repo into /app + analyze it ──
-    // Gated entirely on spec.partial, so the greenfield path below is unchanged.
-    let partialAnalysis:
-      | {
-          baseCommitSha: string;
-          analysis: AnalysisResult;
-          sampledFiles: SampledFile[];
-          /** Source DATA files read whole, for verbatim staging (FIX-H2). */
-          sourceDataFiles: SampledFile[];
-        }
-      | undefined;
-    if (spec.partial) {
-      // FIX-P3b — CLONE AS THE WORKSPACE OWNER (astra, uid 1100), not root.
-      //
-      // This exec used to be root (execCapture sets no `User`, and the sandbox's
-      // default user IS root), so `git clone … /app` produced a wholly ROOT-OWNED
-      // tree. /app is mode 1777 with the STICKY bit and the sandbox runs
-      // CapDrop:ALL — no CAP_CHOWN, no CAP_FOWNER — so nothing inside the
-      // container can repair that afterwards, and two things break downstream:
-      //
-      //   1. The uid-1100 engine cannot WRITE the very files an extend run is
-      //      supposed to extend (it can only add new ones).
-      //   2. The single→dual restructure moves the /app root into /app/website as
-      //      uid 1100, and the sticky bit permits a rename only to the entry's
-      //      OWNER — so every `mv` is EPERM. Production (project acb5c4b4, a MERN
-      //      monorepo going dual) failed exactly there:
-      //      `mv: cannot move '/app/.git' to '/app/website/.git': Operation not
-      //      permitted`, leftover [.git, compose.yaml, frontend, backend].
-      //
-      // Cloning as astra makes the workspace astra-owned from the start, which is
-      // the same ownership a greenfield staged template and a hydrated volume
-      // already have (volume.service's busybox helper chowns to 1100 for the same
-      // reason). The clone util runs ALL of its git commands through this exec, so
-      // .git and the working tree land under one consistent uid.
-      const exec: ContainerExec = (cid, cmd) =>
-        this.container.execCaptureAsUser(cid, WORKSPACE_USER, cmd);
-      // NOTE — the safe.directory exception is NOT registered here any more.
-      //
-      // /app itself stays ROOT-owned (mode 1777, and nothing in the sandbox can
-      // chown it), so after this astra clone the worktree and the gitdir have
-      // different owners and git's ownership check rejects the repo for BOTH
-      // identities: astra (clone/scrub/rev-parse) and root (collectChangeSet's
-      // diff/ls-files at delivery). The first shape of this fix ran
-      // `git config --global --add safe.directory '*'` as root — but `--global`
-      // is $HOME/.gitconfig and a `docker exec` with a `User` does NOT re-resolve
-      // HOME (it stays /root, exactly as agent-server.sh documents for setpriv),
-      // so the exception landed in a 0700 root home astra cannot read and the
-      // scrub still died: `repo-clone: scrub remote failed (exit 128) … detected
-      // dubious ownership in repository at '/app'`.
-      // Every git command core-services runs against /app now carries its own
-      // HOME-independent, per-uid exception (utils/sandbox-git.util.ts), which
-      // also covers delivery against a resumed container that never cloned.
-      //
-      // Clean /app so the clone has an empty target (hydrate restores nothing for
-      // a new partial-gen project; defend against any baseline content). Keep the
-      // /app dir itself so its ownership/perms persist for the engines. This must
-      // clear the astra-owned /app/.opencode the warm-boot server created — a
-      // plain root rm can't (CapDrop:ALL, no CAP_DAC_OVERRIDE) — or the clone
-      // aborts on a non-empty /app; resetAppDir sweeps as both root and astra.
-      await this.container.resetAppDir(containerId);
-      const cloneResult = await cloneUserRepository(
-        {
-          exec,
-          getInstallationToken:
-            spec.partial.getInstallationToken ??
-            ((): Promise<string> =>
-              Promise.reject(new Error('partial clone: getInstallationToken required for a private repo'))),
-        },
-        {
-          containerId,
-          userId,
-          repoFullName: spec.partial.repoFullName,
-          branch: spec.partial.branch,
-          isPublic: spec.partial.isPublic ?? false,
-        },
-      );
-      const fs = createContainerFileSystem(containerId, exec);
-      const analysis = await analyzeRepository(fs);
-      // Conversion mode: sample a bounded, representative set of design/purpose
-      // files (manifests, theme/token files, global CSS, home/screens) so the
-      // caller can summarize the source's palette/typography/screens into a
-      // conversion brief. Gated on sampleDesign — extend mode pays nothing ([]).
-      const sampledFiles = spec.partial.sampleDesign ? await sampleDesignFiles(fs) : [];
-      // FIX-H2 — a SECOND, higher-fidelity pass over just the DATA files. The
-      // design sample clips every file at 12 KiB and spends its budget across 36
-      // files, which is right for a palette + screen list and hopeless for a
-      // catalogue; these are read whole (≤5 files / ≤64 KiB) and staged verbatim
-      // into the target workspace so the agent transforms real rows instead of
-      // re-imagining their bodies. Same `sampleDesign` gate — extend mode pays
-      // nothing ([]). This is the LAST moment the source repo exists: the convert
-      // generate runs greenfield in a fresh /app with no clone.
-      const sourceDataFiles = spec.partial.sampleDesign ? await sampleSourceDataFiles(fs) : [];
-      partialAnalysis = {
-        baseCommitSha: cloneResult.baseCommitSha,
-        analysis,
-        sampledFiles,
-        sourceDataFiles,
-      };
-      this.log.info(
-        {
-          projectId,
-          generationId,
-          repo: spec.partial.repoFullName,
-          branch: spec.partial.branch,
-          baseSha: cloneResult.baseCommitSha,
-          projectType: analysis.project_type,
-          frameworks: analysis.stack.frameworks,
-          missing: analysis.missing.map((m) => m.kind),
-        },
-        'partial_gen_clone_analyze_complete',
-      );
-    }
-
-    // Figma staging — AFTER hydrate (so the hydrate can't clobber .figma/),
-    // BEFORE the engine exec. Failure is non-fatal: log + warn + continue
-    // design-free, and report figmaStaged=false so buildEnv omits MD_FIGMA_*.
-    let figmaStaged = false;
-    let figmaWarning: string | null = null;
-    // Faithful design block (tokens + verbatim copy + multi-page plan) inlined into
-    // the build prompt so the rebuild is exact + functional, not a lookalike.
-    let figmaPromptBlock: string | null = null;
-    if (spec.figmaFileKey && spec.figmaNodeId) {
-      if (
-        process.env.FIGMA_FAITHFUL_HOME === '1' &&
-        this.figma &&
-        this.figma.hasFaithfulCache(spec.figmaFileKey, spec.figmaNodeId)
-      ) {
-        // FAITHFUL-HOME mode only (opt-in): cached geometry present → the faithful
-        // page is injected in Phase 3 from cache, so skip the live ingest. When
-        // faithful home is OFF (default), we DON'T skip — we always run the live
-        // ingest so the real content assets are (re)staged into public/ every
-        // generation and the LLM's responsive page has working images.
-        this.log.info(
-          { projectId, generationId, containerId, fileKey: spec.figmaFileKey, nodeId: spec.figmaNodeId },
-          'figma_stage_skipped_faithful_cache',
-        );
-        // Inline the faithful design brief from the local cache (no Figma fetch).
-        figmaPromptBlock =
-          this.figma.buildSpecFromFaithfulCache(spec.figmaFileKey, spec.figmaNodeId)?.promptBlock ?? null;
-      } else if (!this.figma) {
-        figmaWarning = 'Figma service is not wired on this worker — continuing without the design.';
-        this.log.warn(
-          { projectId, generationId, containerId },
-          'figma_stage_skipped_service_missing',
-        );
-      } else {
-        try {
-          const stagedResult = await withDeadline(
-            this.figma.fetchAndStageContext(
-              containerId,
-              projectId,
-              userId,
-              spec.figmaFileKey,
-              spec.figmaNodeId,
-            ),
-            FIGMA_STAGE_DEADLINE_MS,
-            `figma staging exceeded ${FIGMA_STAGE_DEADLINE_MS}ms deadline`,
-          );
-          figmaStaged = true;
-          figmaPromptBlock = stagedResult.promptBlock;
-        } catch (err) {
-          figmaWarning =
-            'Figma design could not be loaded right now — continuing the generation without it.';
-          this.log.warn(
-            { err, projectId, generationId, containerId, fileKey: spec.figmaFileKey, nodeId: spec.figmaNodeId },
-            'figma_stage_failed_continuing_without_design',
-          );
-        }
-      }
-    }
-
-    // Attachment staging — AFTER hydrate (mirrors the figma cleanup above:
-    // a stale volume must not leak a previous generation's images), BEFORE
-    // the engine exec. Failure degrades to a warning — the generation
-    // CONTINUES without the images (same pinned semantics as figma).
-    let attachmentPaths: string[] = [];
-    let attachmentWarning: string | null = null;
-    if (spec.attachments && spec.attachments.length > 0) {
-      if (!this.attachmentService) {
-        attachmentWarning = 'Attachment staging is not wired on this worker — continuing without the images.';
-        this.log.warn(
-          { projectId, generationId, containerId },
-          'attachment_stage_skipped_service_missing',
-        );
-      } else {
-        try {
-          attachmentPaths = await withDeadline(
-            this.attachmentService.stageIntoContainer(
-              containerId,
-              projectId,
-              generationId,
-              spec.attachments,
-            ),
-            ATTACHMENT_STAGE_DEADLINE_MS,
-            `attachment staging exceeded ${ATTACHMENT_STAGE_DEADLINE_MS}ms deadline`,
-          );
-        } catch (err) {
-          attachmentWarning =
-            'Attached images could not be loaded right now — continuing the generation without them.';
-          this.log.warn(
-            { err, projectId, generationId, containerId, count: spec.attachments.length },
-            'attachment_stage_failed_continuing_without_images',
-          );
-        }
-      }
-    }
-
-    // Neon is provisioned LAZILY in provisionAppDatabase (only once the generated
-    // app actually has a Drizzle schema), so a static site never creates an
-    // orphan Neon project. Nothing downstream consumes this prep-time field.
-    const neonUrl: string | null = null;
-
-    return {
-      containerId,
-      previewPort,
-      bridgeIp,
-      enginePorts,
-      backendPort: claimed.backendPort,
-      neonUrl,
-      figmaStaged,
-      figmaWarning,
-      figmaPromptBlock,
-      attachmentPaths,
-      attachmentWarning,
-      partialAnalysis,
-    };
   }
 
   /**
@@ -8320,7 +7810,7 @@ export class SandboxPipelineService {
     );
   }
 
-  private makeExec(containerId: string, user?: string): (cmd: string) => Promise<string> {
+  makeExec(containerId: string, user?: string): (cmd: string) => Promise<string> {
     return async (cmd: string): Promise<string> => {
       const dockerContainer = await resolveSandboxContainer(this.container.getDockerRef(), containerId);
       const e = await dockerContainer.exec({
@@ -9160,18 +8650,8 @@ export class SandboxPipelineService {
    * project (staging media into that one would drop stray files into a stranger's
    * workspace). A missing row is treated as "no contradicting evidence" — the row
    * is written at claim time, but a DB hiccup must not disable staging on its own.
-   */
-  private async mediaContainerIsLive(projectId: string, containerId: string): Promise<boolean> {
-    try {
-      const row = await this.container.getProjectContainerRow(projectId);
-      if (row && row.container_id !== containerId) return false;
-      const sandbox = await resolveSandboxContainer(this.container.getDockerRef(), containerId);
-      const info = await sandbox.inspect();
-      return info.State.Running === true;
-    } catch (err) {
-      this.log.warn({ err, projectId, containerId }, 'media_container_liveness_probe_failed');
-      return false;
-    }
+   */  private async mediaContainerIsLive(projectId: string, containerId: string): Promise<boolean> {
+    return await mediaContainerIsLive(this, projectId, containerId);
   }
 
   /**
@@ -9186,35 +8666,11 @@ export class SandboxPipelineService {
    * Inherits that path's ownership trade-off too: the tar builder bakes uid/gid 0,
    * so files land root-owned and mode 644. That is correct here — Next.js only
    * needs to READ them out of `public/`, and the model never edits them.
-   */
-  private async stageMediaFiles(
+   */  private async stageMediaFiles(
     containerId: string,
     files: Array<{ containerPath: string; content: Buffer }>,
   ): Promise<void> {
-    if (files.length === 0) return;
-    const entries: TarEntry[] = [];
-    const seenDirs = new Set<string>();
-    for (const file of files) {
-      // putArchive extracts relative to /app, so every entry path is /app-relative.
-      const rel = file.containerPath.replace(/^\/app\/?/, '').replace(/^\/+/, '');
-      if (!rel || rel === file.containerPath) continue;
-      const lastSlash = rel.lastIndexOf('/');
-      if (lastSlash > 0) {
-        let cur = '';
-        for (const segment of rel.slice(0, lastSlash).split('/')) {
-          cur = cur ? `${cur}/${segment}` : segment;
-          if (!seenDirs.has(cur)) {
-            seenDirs.add(cur);
-            entries.push({ path: cur });
-          }
-        }
-      }
-      entries.push({ path: rel, content: file.content });
-    }
-    if (entries.length === 0) return;
-    const archive = buildTarArchive(entries);
-    const sandbox = await resolveSandboxContainer(this.container.getDockerRef(), containerId);
-    await sandbox.putArchive(archive, { path: '/app' });
+    return await stageMediaFiles(this, containerId, files);
   }
 
   /**
@@ -9225,18 +8681,8 @@ export class SandboxPipelineService {
    * through a heredoc rather than an echo so quotes and newlines in the prose
    * survive intact. Best-effort: losing it costs a later refinement some context,
    * never the build.
-   */
-  private async persistProjectBrief(containerId: string, outputDir: string, brief: string): Promise<void> {
-    // A single-quoted heredoc delimiter means the shell performs NO expansion on
-    // the body, so `$`, backticks and quotes in the prose are written verbatim.
-    const marker = 'VESSEL_AGENT_BRIEF_EOF';
-    const body = brief.replace(new RegExp(`^${marker}$`, 'gm'), `${marker}_`);
-    await this.makeExec(containerId, WORKSPACE_USER)(
-      `mkdir -p ${JSON.stringify(`${outputDir}/.agent`)} && ` +
-        `cat > ${JSON.stringify(`${outputDir}/.vessel/brief.md`)} <<'${marker}'\n${body}\n${marker}\n`,
-    ).catch((err: unknown) => {
-      this.log.warn({ err, outputDir }, 'project_brief_persist_failed');
-    });
+   */  private async persistProjectBrief(containerId: string, outputDir: string, brief: string): Promise<void> {
+    return await persistProjectBrief(this, containerId, outputDir, brief);
   }
 
   private async stageStarterTemplate(
@@ -9246,131 +8692,21 @@ export class SandboxPipelineService {
     ctx: { projectId: string; generationId: string; onChunk?: (t: string) => void },
     needsDatabase = false,
     motionLevel: MotionLevel = 'standard',
-    /**
-     * This build gets a hosted admin panel, so the workspace MUST end up with the
-     * read side of the content contract (`lib/content.ts` + a `content/site.json`
-     * to bake defaults from) whatever template the motion/database rules picked.
-     * See CONTENT_LAYER_TEMPLATE below for why this is a separate concern.
-     */
     adminPanel = false,
-  ): Promise<{
-    /** The motion level actually ON DISK after this call. */
-    effective: MotionLevel;
-    /**
-     * This call CREATED the workspace from a template — i.e. the run is
-     * genuinely greenfield for this engine. False for an iterative/resume run
-     * (the dir already had a package.json), for an extend root, and for any
-     * staging failure. The scroll-video orchestration gates on it: a resume must
-     * not silently spend a fal clip on a page that already exists.
-     */
-    stagedSource: boolean;
-    /**
-     * Which template directory under `/opt/resources/templates` this workspace
-     * came from. Returned because the page-wiring check compares the delivered
-     * `app/page.tsx` against the template's own — and it can only do that if it
-     * knows which one was staged. Derived here from motion level + database need,
-     * so recomputing it at the call site would be a second copy of that rule.
-     */
-    template: string;
-  }> {
-    // ADMIN-PANEL DB PRECEDENCE (see the doc comment above): a hosted admin panel
-    // needs `web-crud-db`'s real Drizzle/Neon layer, so it wins over motion here —
-    // matching `webScaffoldFor`'s already-correct precedence for the prompt text.
-    // Every other combination is UNCHANGED: a plain `needsDatabase` (prompt
-    // keyword / dataIntent, no admin panel) still loses to motion, exactly as
-    // before — that ordering is deliberate (see webScaffoldFor's doc comment on
-    // companionBackend/dual builds) and is not part of this fix.
-    // `web-crud-db` has gsap but not three.js, so a '3d' request is downgraded to
-    // 'animated' when the admin panel forces this template — logged below so the
-    // tradeoff is observable rather than a silent behavior change.
-    const motionDowngradedForDatabase = adminPanel && motionLevel === '3d';
-    const stagingMotionLevel: MotionLevel = motionDowngradedForDatabase ? 'animated' : motionLevel;
-    const template =
-      engine === 'mobile'
-        ? 'mobile-expo'
-        : adminPanel
-          ? 'web-crud-db'
-          : stagingMotionLevel === 'animated' || stagingMotionLevel === '3d'
-            ? 'web-experience'
-            : needsDatabase
-              ? 'web-crud-db'
-              : 'web-blank';
-    const src = `/opt/resources/templates/${template}`;
-    // Two independent steps:
-    //  1. Copy the template SOURCE only when the dir is greenfield (no
-    //     package.json) — resume/iterative/partial runs keep their edited code.
-    //  2. Ensure the node_modules SYMLINK exists in EITHER case — dehydrate
-    //     excludes node_modules from the volume, so a resumed workspace restores
-    //     without it and the model's `npm run build` would otherwise fail.
-    // We also write a durable `.vessel-motion` marker next to the code. The
-    // composer's selector is a request-time input, but the motion level has to
-    // survive into later turns (refine) and later runs (resume) — and it CANNOT
-    // be re-derived from package.json, because 'animated' and '3d' stage the very
-    // same template. On the KEPT_EXISTING_SOURCE path we read the marker back
-    // instead of trusting the request, so the prompt can never describe a
-    // workspace that was not actually staged.
-    const marker = `${outputDir}/.vessel-motion`;
-    const cmd =
-      `if [ ! -f "${src}/package.json" ]; then echo STAGE_NO_TEMPLATE; exit 0; fi; ` +
-      `if [ ! -f "${outputDir}/package.json" ]; then ` +
-      `mkdir -p "${outputDir}" && cd "${src}" && ` +
-      `for e in $(ls -A | grep -v '^node_modules$' | grep -v '^\\.next$'); do cp -a "$e" "${outputDir}/"; done && ` +
-      `printf '%s' '${stagingMotionLevel}' > "${marker}" && ` +
-      `echo STAGED_SOURCE; ` +
-      `else echo KEPT_EXISTING_SOURCE; fi; ` +
-      `if [ ! -e "${outputDir}/node_modules" ]; then ln -sfn "${src}/node_modules" "${outputDir}/node_modules" && echo LINKED_NODE_MODULES; fi; ` +
-      (adminPanel ? buildContentLayerStageCmd(outputDir) : '') +
-      `printf 'MOTION_MARKER=%s\\n' "$(cat "${marker}" 2>/dev/null || echo standard)"; ` +
-      `echo STAGE_DONE`;
-    try {
-      const res = await this.makeExec(containerId, WORKSPACE_USER)(cmd);
-      const stagedSource = res.includes('STAGED_SOURCE');
-      const linkedModules = res.includes('LINKED_NODE_MODULES');
-      // The level actually ON DISK. On a greenfield stage this echoes what we
-      // just wrote; on an iterative/resume run it reflects what is really there,
-      // so a `style` flag on an already-built standard app cannot make us claim a
-      // motion library that was never staged.
-      const onDisk = /MOTION_MARKER=(standard|animated|3d)/.exec(res)?.[1] as MotionLevel | undefined;
-      const effective: MotionLevel = engine === 'mobile' ? 'standard' : (onDisk ?? 'standard');
-      // Logged because "did this workspace get a read side at all" is the first
-      // question to ask when a published edit does not appear on the site.
-      const stagedContentHelper = res.includes('STAGED_CONTENT_HELPER');
-      const stagedContentSeed = res.includes('STAGED_CONTENT_SEED');
-      this.log.info(
-        {
-          ...ctx,
-          engine,
-          template,
-          outputDir,
-          stagedSource,
-          linkedModules,
-          motionLevel,
-          effective,
-          adminPanel,
-          motionDowngradedForDatabase,
-          stagedContentHelper,
-          stagedContentSeed,
-        },
-        stagedSource ? 'starter_template_staged' : 'starter_template_skipped',
-      );
-      if (stagedSource) {
-        ctx.onChunk?.(`[scaffold] staged ${template} starter into ${outputDir} — customizing it now\n`);
-        if (motionDowngradedForDatabase) {
-          ctx.onChunk?.(
-            '[scaffold] admin panel requires a database — downgraded the requested 3D motion to ' +
-              'animated (web-crud-db has no three.js) so the DB scaffold could still be staged\n',
-          );
-        }
-      }
-      return { effective, stagedSource, template };
-    } catch (err) {
-      this.log.warn({ ...ctx, err, engine, template, outputDir }, 'starter_template_stage_failed');
-      // Fail SAFE: claim no motion library rather than describe one that may not
-      // be on disk. A missing directive costs polish; a false one costs the run.
-      // stagedSource:false for the same reason — never spend money on a media
-      // asset for a workspace we are not sure we created.
-      return { effective: 'standard', stagedSource: false, template };
-    }
+  ): Promise<StagePhaseOutput> {
+    return await runStagePhase(
+      {
+        ctx: this.phaseContext(ctx.projectId, { generationId: ctx.generationId }),
+        containerId,
+        engine,
+        outputDir,
+        run: ctx,
+        needsDatabase,
+        motionLevel,
+        adminPanel,
+      },
+      this,
+    );
   }
 
   /**
@@ -9395,47 +8731,12 @@ export class SandboxPipelineService {
    *
    * Best-effort: staging failure degrades to the digest-only behaviour that
    * shipped run-003 rather than failing the generation.
-   */
-  private async stageConversionSourceData(
+   */  private async stageConversionSourceData(
     containerId: string,
     files: Array<{ path: string; content: string }>,
     ctx: { projectId: string; generationId: string; onChunk?: (t: string) => void },
   ): Promise<void> {
-    if (files.length === 0) return;
-    const root = `/app/${SOURCE_DATA_STAGE_DIR}`;
-    let staged = 0;
-    try {
-      // Start clean: a warm container can carry a previous run's .source, and a
-      // stale file would read as source truth. Same reset .figma gets.
-      await this.makeExec(containerId, WORKSPACE_USER)(`rm -rf ${root}; mkdir -p ${root}`);
-      for (const file of files) {
-        // Defence in depth — boundSourceDataFiles already rejects these, but this
-        // path is interpolated into a shell command inside the sandbox.
-        const rel = file.path.replace(/^\/+/, '');
-        if (!rel || rel.split('/').includes('..')) continue;
-        const dest = `${root}/${rel}`;
-        const dir = dest.slice(0, dest.lastIndexOf('/'));
-        // Heredoc with a QUOTED delimiter: no expansion, so backticks, `$`, and
-        // quotes in the file body are written literally.
-        const write =
-          `mkdir -p '${dir.replace(/'/g, "'\\''")}' && ` +
-          `cat > '${dest.replace(/'/g, "'\\''")}' <<'__ASTRA_SOURCE_EOF__'\n` +
-          `${file.content}\n__ASTRA_SOURCE_EOF__\n`;
-        await this.makeExec(containerId, WORKSPACE_USER)(write);
-        staged += 1;
-      }
-      // Read-only reference: the agent must copy OUT of it, never edit it.
-      await this.makeExec(containerId, WORKSPACE_USER)(`chmod -R a-w ${root} 2>/dev/null; true`);
-      this.log.info({ ...ctx, root, staged, requested: files.length }, 'conversion_source_data_staged');
-      if (staged > 0) {
-        ctx.onChunk?.(
-          `[scaffold] staged ${staged} source data file(s) into ${SOURCE_DATA_STAGE_DIR}/ — ` +
-            `reproduce their contents verbatim\n`,
-        );
-      }
-    } catch (err) {
-      this.log.warn({ ...ctx, err, root, staged }, 'conversion_source_data_stage_failed');
-    }
+    return await stageConversionSourceData(this, containerId, files, ctx);
   }
 
   /**
@@ -9444,36 +8745,12 @@ export class SandboxPipelineService {
    * (except node_modules) only when greenfield, and symlinks node_modules to the
    * read-only baked template in either case (so a resumed workspace — which
    * excludes node_modules from its volume — still resolves the backend's deps).
-   */
-  private async stageMobileBackendTemplate(
+   */  private async stageMobileBackendTemplate(
     containerId: string,
     appDir: string,
     ctx: { projectId: string; generationId: string; onChunk?: (t: string) => void },
   ): Promise<void> {
-    const src = '/opt/resources/templates/mobile-backend';
-    const outputDir = `${appDir}/server`;
-    const cmd =
-      `if [ ! -f "${src}/package.json" ]; then echo STAGE_NO_TEMPLATE; exit 0; fi; ` +
-      `if [ ! -f "${outputDir}/package.json" ]; then ` +
-      `mkdir -p "${outputDir}" && cd "${src}" && ` +
-      `for e in $(ls -A | grep -v '^node_modules$'); do cp -a "$e" "${outputDir}/"; done && ` +
-      `echo STAGED_SOURCE; ` +
-      `else echo KEPT_EXISTING_SOURCE; fi; ` +
-      `if [ ! -e "${outputDir}/node_modules" ]; then ln -sfn "${src}/node_modules" "${outputDir}/node_modules" && echo LINKED_NODE_MODULES; fi; ` +
-      `echo STAGE_DONE`;
-    try {
-      const res = await this.makeExec(containerId, WORKSPACE_USER)(cmd);
-      const stagedSource = res.includes('STAGED_SOURCE');
-      this.log.info(
-        { ...ctx, template: 'mobile-backend', outputDir, stagedSource, linkedModules: res.includes('LINKED_NODE_MODULES') },
-        stagedSource ? 'mobile_backend_staged' : 'mobile_backend_skipped',
-      );
-      if (stagedSource) {
-        ctx.onChunk?.(`[scaffold] staged companion API backend into ${outputDir} — build its routes to match the app\n`);
-      }
-    } catch (err) {
-      this.log.warn({ ...ctx, err, outputDir }, 'mobile_backend_stage_failed');
-    }
+    return await stageMobileBackendTemplate(this, containerId, appDir, ctx);
   }
 
   /**
@@ -9496,42 +8773,13 @@ export class SandboxPipelineService {
    * Never clobbers the user's own `lib/api.ts` — falls back to
    * `lib/backend-api.ts`. Returns the repo-relative path written (null on failure,
    * which degrades to a generic prompt rather than failing the run).
-   */
-  private async stagePartialApiClient(
+   */  private async stagePartialApiClient(
     containerId: string,
     appDir: string,
     projectId: string,
     backendPort: number | null,
   ): Promise<string | null> {
-    const apiUrl = buildBackendUrl(projectId, backendPort ?? 5000, {
-      hostSuffix: this.config.preview.hostSuffix,
-      publicScheme: this.config.preview.publicScheme,
-      previewBaseUrl: this.config.docker.previewBaseUrl,
-      previewHost: this.config.docker.previewHost,
-    });
-    // Quoted heredoc: the body is written verbatim, so its `${...}` and quotes need
-    // no shell escaping. apiUrl comes from our own config (never user input).
-    const source = PARTIAL_API_CLIENT_SOURCE.replace('__API_BASE_URL__', apiUrl);
-    const cmd =
-      `set -e; cd "${appDir}"; mkdir -p lib; ` +
-      `REL=lib/api.ts; ` +
-      // A pre-existing lib/api.ts belongs to the user — don't overwrite it.
-      `if [ -e "$REL" ] && ! grep -q '__MD_GENERATED_API_CLIENT__' "$REL"; then REL=lib/backend-api.ts; fi; ` +
-      `cat > "$REL" <<'MD_API_CLIENT_EOF'\n${source}\nMD_API_CLIENT_EOF\n` +
-      // .env.example: drop any stale API URL lines, then append ours.
-      `{ grep -vE '^(NEXT|EXPO)_PUBLIC_API_URL=' .env.example 2>/dev/null || true; } > .env.example.md && ` +
-      `printf 'NEXT_PUBLIC_API_URL=%s\\nEXPO_PUBLIC_API_URL=%s\\n' '${apiUrl}' '${apiUrl}' >> .env.example.md && ` +
-      `mv .env.example.md .env.example; ` +
-      `echo "MD_API_CLIENT=$REL"`;
-    try {
-      const out = await this.makeExec(containerId, WORKSPACE_USER)(cmd);
-      const rel = /MD_API_CLIENT=(\S+)/.exec(out)?.[1] ?? null;
-      this.log.info({ projectId, appDir, apiUrl, apiClientPath: rel }, 'partial_api_client_staged');
-      return rel;
-    } catch (err) {
-      this.log.warn({ err, projectId, appDir }, 'partial_api_client_stage_failed');
-      return null;
-    }
+    return await stagePartialApiClient(this, containerId, appDir, projectId, backendPort);
   }
 
   /** True when the workspace is an Expo (React Native) project — package.json lists `expo`. */

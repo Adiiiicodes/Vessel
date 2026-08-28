@@ -7,6 +7,9 @@
 // meant standing up the whole run. They take an explicit input and a declared
 // dependency surface now, so a fake is a plain object.
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 import type { FastifyBaseLogger } from 'fastify';
 
@@ -19,6 +22,9 @@ import {
   type RunPhaseName,
 } from './run-context.js';
 import { phasesRun, routePhaseFailureToFinalize, runPhase, terminationReasonFor } from './pipeline.js';
+import { runPreparePhase, type PrepareDeps } from './prepare.js';
+import { runStagePhase, type StageDeps } from './stage.js';
+import { PACKAGE_ROOT } from '../../test-helpers/paths.js';
 
 /** A logger that records instead of writing. */
 function fakeLogger(): FastifyBaseLogger & { lines: Array<{ msg: string; obj: unknown }> } {
@@ -260,5 +266,195 @@ describe('the orchestrator sequences the phases and records what ran', () => {
     );
     expect(out).toBe('done');
     expect(seen).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// PHASE 2 — stage
+
+/**
+ * The starter-template stage, driven with nothing but a fake `exec`.
+ *
+ * This is the test that could not be written before. `stageStarterTemplate` was
+ * a private method whose only caller sat 1,200 lines into a function that needs
+ * a warm pool, a Docker daemon and an LLM — so the template-choice rules, which
+ * are pure, were only ever exercised end to end.
+ */
+function stageDeps(exec: (cmd: string) => Promise<string>): StageDeps {
+  const log = fakeLogger();
+  return {
+    log,
+    config: {} as StageDeps['config'],
+    container: {} as StageDeps['container'],
+    makeExec: () => exec,
+  };
+}
+
+const STAGE_RUN = { projectId: 'p1', generationId: 'g1' };
+
+describe('the stage phase picks the template the workspace actually needs', () => {
+  it('an admin panel gets the database template even on a 3D request, and says so', async () => {
+    let seen = '';
+    const chunks: string[] = [];
+    const ctx = ctxFor();
+    const out = await runStagePhase(
+      {
+        ctx,
+        containerId: 'c1',
+        engine: 'web',
+        outputDir: '/app',
+        run: { ...STAGE_RUN, onChunk: (t) => chunks.push(t) },
+        motionLevel: '3d',
+        adminPanel: true,
+      },
+      stageDeps((cmd) => {
+        seen = cmd;
+        return Promise.resolve('STAGED_SOURCE\nMOTION_MARKER=animated\nSTAGE_DONE');
+      }),
+    );
+
+    // web-crud-db has gsap and no three.js, so the tier is downgraded rather
+    // than the content contract being dropped.
+    expect(out.template).toBe('web-crud-db');
+    expect(out.effective).toBe('animated');
+    expect(seen).toContain('/opt/resources/templates/web-crud-db');
+    // The read side of the admin contract, without which a published edit can
+    // never appear on the site.
+    expect(seen).toContain('lib/content.ts');
+    expect(chunks.join('')).toContain('downgraded the requested 3D motion');
+  });
+
+  it('a 3D request without an admin panel keeps the experience template', async () => {
+    const out = await runStagePhase(
+      {
+        ctx: ctxFor(),
+        containerId: 'c1',
+        engine: 'web',
+        outputDir: '/app',
+        run: STAGE_RUN,
+        motionLevel: '3d',
+      },
+      stageDeps(() => Promise.resolve('STAGED_SOURCE\nMOTION_MARKER=3d\nSTAGE_DONE')),
+    );
+    expect(out.template).toBe('web-experience');
+    expect(out.effective).toBe('3d');
+  });
+
+  it('reads the tier back OFF DISK, so a resume cannot be told it has a library it never got', async () => {
+    const out = await runStagePhase(
+      {
+        ctx: ctxFor(),
+        containerId: 'c1',
+        engine: 'web',
+        outputDir: '/app',
+        run: STAGE_RUN,
+        motionLevel: '3d',
+      },
+      // The workspace already existed and was staged as `standard` long ago.
+      stageDeps(() => Promise.resolve('KEPT_EXISTING_SOURCE\nMOTION_MARKER=standard\nSTAGE_DONE')),
+    );
+    expect(out.stagedSource).toBe(false);
+    expect(out.effective).toBe('standard');
+  });
+
+  it('publishes the tier the workspace HAS onto the run context, not the one requested', async () => {
+    const ctx = ctxFor();
+    expect(ctx.intent.motionLevel).toBe('standard');
+    await runStagePhase(
+      {
+        ctx,
+        containerId: 'c1',
+        engine: 'web',
+        outputDir: '/app/website',
+        run: STAGE_RUN,
+        motionLevel: '3d',
+        adminPanel: true,
+      },
+      stageDeps(() => Promise.resolve('STAGED_SOURCE\nMOTION_MARKER=animated\nSTAGE_DONE')),
+    );
+    expect(ctx.intent.motionLevel).toBe('animated');
+    expect(ctx.workspace.outputDir).toBe('/app/website');
+    expect(phasesRun(ctx)).toEqual(['stage']);
+  });
+
+  it('fails SAFE: an exec that dies claims no motion library and no staged source', async () => {
+    const ctx = ctxFor();
+    const out = await runStagePhase(
+      {
+        ctx,
+        containerId: 'c1',
+        engine: 'web',
+        outputDir: '/app',
+        run: STAGE_RUN,
+        motionLevel: '3d',
+      },
+      stageDeps(() => Promise.reject(new Error('exec: container is gone'))),
+    );
+    // A missing directive costs polish; a false one costs the run.
+    expect(out).toEqual({ effective: 'standard', stagedSource: false, template: 'web-experience' });
+    // Caught inside the phase, so the phase itself SUCCEEDED — the run is not
+    // over, and nothing should be attributed to it.
+    expect(ctx.failure).toBeNull();
+    expect(ctx.timings[0]?.ok).toBe(true);
+  });
+
+  it('a mobile lane is always standard, whatever the request said', async () => {
+    const out = await runStagePhase(
+      {
+        ctx: ctxFor(),
+        containerId: 'c1',
+        engine: 'mobile',
+        outputDir: '/app/mobile-app',
+        run: STAGE_RUN,
+        motionLevel: '3d',
+      },
+      stageDeps(() => Promise.resolve('STAGED_SOURCE\nMOTION_MARKER=3d\nSTAGE_DONE')),
+    );
+    expect(out.template).toBe('mobile-expo');
+    expect(out.effective).toBe('standard');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// PHASE 1 — prepare
+
+describe('the prepare phase', () => {
+  it('refuses to run without a warm pool, and the run records WHERE it died', async () => {
+    const ctx = ctxFor();
+    const deps = {
+      attachmentService: undefined,
+      config: {} as PrepareDeps['config'],
+      container: {} as PrepareDeps['container'],
+      figma: undefined,
+      log: fakeLogger(),
+      makeExec: () => () => Promise.resolve(''),
+      redis: {} as PrepareDeps['redis'],
+      warmPool: undefined,
+    } satisfies PrepareDeps;
+
+    await expect(
+      runPreparePhase(
+        {
+          ctx,
+          spec: { projectId: 'p1', userId: 'u1', generationId: 'g1' },
+          figmaFaithfulHome: false,
+        },
+        deps,
+      ),
+    ).rejects.toThrow('warm pool not configured');
+
+    expect(phasesRun(ctx)).toEqual(['prepare']);
+    expect(ctx.failure).toMatchObject({ phase: 'prepare', reason: 'failed' });
+    // Nothing was claimed, and the context still says so.
+    expect(ctx.workspace.containerId).toBeNull();
+  });
+
+  it('takes FIGMA_FAITHFUL_HOME as a parameter, not from the environment', () => {
+    // The phase has no `process.env` read of its own — the flag is on its input,
+    // which is what makes the case above testable without setting one.
+    const src = readFileSync(join(PACKAGE_ROOT, 'src/services/run/prepare.ts'), 'utf8');
+    // The prose above mentions it; no line of CODE reads one.
+    expect(src).not.toContain('process.env.');
+    expect(src).toContain('figmaFaithfulHome');
   });
 });
