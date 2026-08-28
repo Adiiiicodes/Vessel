@@ -328,7 +328,8 @@ export async function runStagePhase(
  *
  * Best-effort: staging failure degrades to the digest-only behaviour that
  * shipped run-003 rather than failing the generation.
- */export async function stageConversionSourceData(
+ */
+export async function stageConversionSourceData(
   deps: StageDeps,
   containerId: string,
   files: Array<{ path: string; content: string }>,
@@ -377,7 +378,8 @@ export async function runStagePhase(
  * (except node_modules) only when greenfield, and symlinks node_modules to the
  * read-only baked template in either case (so a resumed workspace — which
  * excludes node_modules from its volume — still resolves the backend's deps).
- */export async function stageMobileBackendTemplate(
+ */
+export async function stageMobileBackendTemplate(
   deps: StageDeps,
   containerId: string,
   appDir: string,
@@ -429,7 +431,8 @@ export async function runStagePhase(
  * Never clobbers the user's own `lib/api.ts` — falls back to
  * `lib/backend-api.ts`. Returns the repo-relative path written (null on failure,
  * which degrades to a generic prompt rather than failing the run).
- */export async function stagePartialApiClient(
+ */
+export async function stagePartialApiClient(
   deps: StageDeps,
   containerId: string,
   appDir: string,
@@ -475,7 +478,8 @@ export async function runStagePhase(
  * through a heredoc rather than an echo so quotes and newlines in the prose
  * survive intact. Best-effort: losing it costs a later refinement some context,
  * never the build.
- */export async function persistProjectBrief(
+ */
+export async function persistProjectBrief(
   deps: StageDeps,
   containerId: string,
   outputDir: string,
@@ -505,7 +509,8 @@ export async function runStagePhase(
  * Inherits that path's ownership trade-off too: the tar builder bakes uid/gid 0,
  * so files land root-owned and mode 644. That is correct here — Next.js only
  * needs to READ them out of `public/`, and the model never edits them.
- */export async function stageMediaFiles(
+ */
+export async function stageMediaFiles(
   deps: StageDeps,
   containerId: string,
   files: Array<{ containerPath: string; content: Buffer }>,
@@ -545,7 +550,8 @@ export async function runStagePhase(
  * project (staging media into that one would drop stray files into a stranger's
  * workspace). A missing row is treated as "no contradicting evidence" — the row
  * is written at claim time, but a DB hiccup must not disable staging on its own.
- */export async function mediaContainerIsLive(
+ */
+export async function mediaContainerIsLive(
   deps: StageDeps,
   projectId: string,
   containerId: string,

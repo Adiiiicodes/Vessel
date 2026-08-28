@@ -50,16 +50,9 @@ import {
   renderCostUpdate,
   sumTokens,
   type MediaSpendCounts,
-  type MediaSpendPrices,
   type RunTokenTotals,
 } from './run-cost.js';
 
-/**
- * Prices for a context that buys no media — the per-ENGINE cost, which is
- * OpenRouter spend only. fal spend belongs to the generation, not to an engine
- * turn, and is added once when the run total is assembled.
- */
-const MEDIA_PRICES_NONE: MediaSpendPrices = { videoUsdPerClip: 0, imageUsdPerImage: 0 };
 import type { QuestionEmitter } from '../generation/questions/pre-build-gate.js';
 import { matchScene, renderSceneMatchPrompt, type SceneMatch } from './scene-catalog.js';
 import {
@@ -118,33 +111,21 @@ import {
   provisionAdminContent,
   type AdminContentDb,
 } from './admin-content/admin-content-provision.js';
-import { auditResumeSessionId, contextTokensFromCalls } from './audit-session.js';
+import { auditResumeSessionId } from './audit-session.js';
 import {
-  decideRefineSessionReuse,
   sameInvocationResumeSessionId,
   type SessionReuseDecision,
 } from './session-reuse.js';
 import {
-  runCleanBuildGate,
-  renderRepairPrompt,
-  renderUnresolvedSummary,
-  renderUnreachableRouteWarning,
   truncatedTurnFinding,
   type CleanBuildResult,
   type CleanBuildFinding,
   type RepairPromptContext,
 } from './clean-build-gate.js';
 import {
-  TEMPLATES_ROOT,
-  buildPageWiringProbe,
-  parsePageWiringProbe,
-  pageWiringFinding,
   shouldCheckPageWiring,
 } from './page-wiring-gate.js';
 import {
-  buildImageUsageProbe,
-  imageUsageFinding,
-  parseImageUsageProbe,
   shouldCheckImageUsage,
 } from './image-usage-gate.js';
 import {
@@ -161,22 +142,9 @@ import { requiresDevServerRestart, ChangedFileTracker } from './dev-server-resta
 import { SideCallRecorder, type SpendStage } from '../usage/side-call-recorder.js';
 import { reconcileProviderCostsInBackground } from '../usage/cost-reconciliation.js';
 import {
-  buildProbeCommand,
-  parseProbeReport,
-  evaluateVisualVerify,
-  renderVisualRepairPrompt,
-  renderVisionPrompt,
-  parseVisionVerdict,
-  visualVerifyRequired,
   type VisionVerdict,
 } from './visual-verify.js';
-import {
-  buildSceneBaselineCommand,
-  evaluateSceneBaseline,
-  parseSceneBaselineOutput,
-  renderSceneBaselineSummary,
-} from './scene-baseline.js';
-import { describeImages, type RecordedUsage } from '../generation/openrouter.client.js';
+import { type RecordedUsage } from '../generation/openrouter.client.js';
 import {
   buildAppCredentials,
   buildCredentialsEnvScript,
@@ -184,11 +152,6 @@ import {
   type AppCredentials,
 } from './app-credentials.js';
 import { buildEnvMergeCommand, envWriteVerified } from './env-file-write.js';
-import {
-  renderPlanPrompt,
-  parsePlanResponse,
-  renderBuildAfterPlanPreamble,
-} from './plan-phase.js';
 import {
   summarizeTimeline,
   renderTimeline,
@@ -217,31 +180,6 @@ import {
  */
 const BACKEND_READY_TIMEOUT_MS = 90_000;
 
-/**
- * opencode's built-in read-only planning agent.
- *
- * Read-only is the whole point: the plan turn must not start writing files, and
- * this agent's own permissions enforce that rather than relying on the prompt
- * asking nicely.
- */
-const PLAN_AGENT = 'plan';
-
-/**
- * Call-index band for the plan turn's ledger rows.
- *
- * The ledger is uniquely indexed on (generation_id, call_index) and both the
- * plan turn and the build turn number their own calls from 0. Without a band,
- * one set is silently discarded by the ON CONFLICT DO NOTHING ingest — which
- * looks exactly like the planning turn being free.
- */
-const PLAN_CALL_INDEX_BASE = 1_000_000;
-
-/** How many of the probe's screenshots the vision critique looks at. */
-const VISION_MAX_SCREENSHOTS = 2;
-
-/** Refuse a screenshot larger than this rather than pull it into memory. */
-const VISION_MAX_SCREENSHOT_BYTES = 3_000_000;
-
 /** How often to re-probe while waiting. Cheap — it is a loopback fetch. */
 const BACKEND_POLL_INTERVAL_MS = 1_500;
 import { collectDeadFormAudit } from './dead-form-audit.js';
@@ -254,8 +192,23 @@ import {
 } from '../generation/questions/data-intent.js';
 import type { Question } from '../generation/questions/questions.types.js';
 import { buildProjectContextPrimer } from './project-context.js';
-import { OpencodeClient } from '../controller/opencode-client.js';
 import { WORKSPACE_USER } from './workspace-user.js';
+import { discoverProbeRoutes, enforceCleanBuild } from '../run/gates.js';
+import {
+  collectImageUsageFinding,
+  collectMotionGateFindings,
+  collectPageWiringFinding,
+  enforceSceneBaseline,
+  enforceVisualVerify,
+  runVisionCritique,
+} from '../run/gates-scan.js';
+import {
+  probeAstraHealth,
+  resolveRefineSessionReuse,
+  resolveRefinementTag,
+  runOneEngineAstra,
+  runPlanTurn,
+} from '../run/turn.js';
 import {
   mediaContainerIsLive,
   persistProjectBrief,
@@ -302,13 +255,6 @@ export type { CompanionBackendMode, MotionLevel } from '../run/policy.js';
 /** Lane label carried through the pipeline; renamed from the retired engine names in T016. */
 export type Lane = 'web' | 'mobile';
 import { resolveSandboxContainer, MOBILE_DEV_SERVER_PORT } from './container-launcher.js';
-import {
-  checkComposeEnforcement,
-  checkOfflineAssets,
-  formatGateFindings,
-  type MotionGateSourceFile,
-} from './motion-gates.js';
-import { checkCinematicQuality, formatCinematicFindings } from './cinematic-gate.js';
 import {
   buildBackendUrl,
   buildPreviewUrl,
@@ -376,15 +322,13 @@ export function isWorkspaceNotBootableError(err: unknown): err is WorkspaceNotBo
   );
 }
 
-import { runAstraOverHttp } from '../controller/index.js';
 import type { AstraPlatform, AstraOutcome } from '../controller/index.js';
-import type { AstraCallEvent } from '../controller/types.js';
 import { NeonClient } from '../neon/neon.client.js';
 import type { FigmaService } from '../figma/figma.service.js';
 import type { AttachmentService } from '../generation/attachment.service.js';
 import type { AttachmentRecord } from '../generation/attachment.repository.js';
 import type { ProjectsRepository } from '../project/project.repository.js';
-import type { LlmUsageRepository, LlmCallRow } from '../usage/llm-usage.repository.js';
+import type { LlmUsageRepository } from '../usage/llm-usage.repository.js';
 import type { ProjectEngine } from '../project/types/project.types.js';
 import type { ConfirmedSpec, PartialScope } from '../generation/types/partial-gen.types.js';
 import { buildExistingCodeContext } from '../generation/partial/existing-context.js';
@@ -1537,59 +1481,9 @@ export function planScrollVideoStaging(
   return files;
 }
 
-/**
- * The Controller watchdog budgets for ONE Astra turn. A motion (animated/3D)
- * build gets the raised ceilings: the watchdog's progress timer resets only on
- * inbound Astra events and opencode's bash tool streams none, so the heavy
- * `web-experience` template's cold `next build` can sit silent past the standard
- * no-progress budget and the pipeline SIGKILLs a perfectly healthy container
- * mid-gen; the extra scenes/assets also eat the wall-clock ceiling. Applies to
- * EVERY build turn (main gen, functionality audit, refine). Standard and mobile
- * turns keep today's values exactly, and the spend cap is never raised — cost is
- * still bounded by VESSEL_AGENT_MAX_SPEND_USD. Exported for unit testing.
- */
-export function astraWatchdogBudgets(
-  motionLevel: MotionLevel | undefined,
-  agent: Pick<
-    AppConfig['agent'],
-    'noProgressMs' | 'maxWallclockMs' | 'motionNoProgressMs' | 'motionMaxWallclockMs'
-  >,
-): { noProgressMs: number; maxWallclockMs: number } {
-  return motionLevel === 'animated' || motionLevel === '3d'
-    ? { noProgressMs: agent.motionNoProgressMs, maxWallclockMs: agent.motionMaxWallclockMs }
-    : { noProgressMs: agent.noProgressMs, maxWallclockMs: agent.maxWallclockMs };
-}
-
-/**
- * How long a build/repair turn may run WITHOUT WRITING A FILE, per motion level.
- *
- * The flat ceiling was the proximate cause of generation 996d1090's failure: a
- * `3d` build that also had a staged film was cancelled at exactly 600s with 194
- * reads and zero writes. Raising it is NOT the real fix — {@link WRITE_EARLY_RULE}
- * is, because a model that would not have written by minute ten usually will not
- * write by minute fifteen either, and every extra minute is spend. But the flat
- * value is genuinely mis-sized for one case, and this is that case:
- *
- * | motion   | prompt carries                                   | ceiling |
- * | -------- | ------------------------------------------------ | ------- |
- * | standard | the scaffold preamble                            | base    |
- * | animated | + MOTION_BASELINE_RULE, motion-and-3d skill      | base    |
- * | 3d       | + THREE_D_RULE (28 scenes), react-three-fiber,   | x1.5    |
- * |          |   and, with a film, the whole scroll-video block  |         |
- *
- * A `3d` build reads several thousand more tokens of contract before it can
- * responsibly write its first line, so its first write is legitimately later.
- * Only `3d` is raised — `animated` keeps today's value exactly, because nothing
- * has been measured to justify moving it.
- *
- * 1.5x rather than 2x deliberately: this arm exists to end runaway reading loops
- * (it is the one that would have ended web run-4 at ten minutes instead of
- * thirty-four), so it has to stay tight enough to still do that job. `0` on the
- * config value disables the arm entirely and is preserved through untouched.
- *
- * Exported for unit testing.
- */
-export const THREE_D_NO_WRITE_MULTIPLIER = 1.5;
+// The watchdog budgets and the no-write ceiling moved with the turn they bound,
+// into run/turn.ts. Re-exported: motion-watchdog.test.ts pins them from here.
+export { THREE_D_NO_WRITE_MULTIPLIER, astraWatchdogBudgets } from '../run/turn.js';
 
 /**
  * The message a user gets when the film died AFTER the poster was staged.
@@ -1638,88 +1532,10 @@ export function posterOnlyBanner(
   );
 }
 
-/** What one turn's LLM traffic actually cost in WALL TIME. See {@link summariseTurnThroughput}. */
-export interface TurnThroughput {
-  calls: number;
-  outputTokens: number;
-  /** First → last `callTs`, in ms. Excludes the first call's own latency (unknowable). */
-  spanMs: number;
-  /** `outputTokens / spanMs`. INCLUDES tool execution — see the note below. */
-  tokensPerSecond: number;
-  /** The single largest gap between consecutive calls, in ms. */
-  slowestCallMs: number;
-}
-
-/**
- * Turn a turn's per-call events into the one number that answers "why did this
- * generation take an hour".
- *
- * Run 82b88e90 spent 48.6 of its 88 minutes inside LLM streams, and there was no
- * way to tell from any log whether that was the MODEL being slow (OpenRouter
- * serves `deepseek/deepseek-v4-pro` from 16 upstreams that differ by roughly 14x
- * in throughput, and we hard-pin to a two-entry order for PRICE reasons, not
- * speed) or simply a lot of steps. Guessing between those two would mean either
- * loosening a price pin that exists for a measured reason, or swapping the model
- * on a hunch. This measures it instead.
- *
- * > [!important] `tokensPerSecond` is a FLOOR, not the provider's rate.
- * > `callTs` marks when a step FINISHED, so each interval contains that call's
- * > generation AND whatever tool calls ran before the next one. A low number
- * > therefore means "slow provider OR tool-heavy turn"; a HIGH number rules the
- * > provider out. That asymmetry is the useful part, and it is why the raw
- * > inputs are reported alongside the ratio rather than replaced by it.
- *
- * Pure and total: no clock, no I/O. `null` when there is nothing to measure —
- * fewer than two calls leaves no interval to time.
- */
-export function summariseTurnThroughput(calls: readonly AstraCallEvent[]): TurnThroughput | null {
-  // NOT `Array.isArray(...)`: on a typed `readonly T[]` that predicate narrows to
-  // `any[]`, which silently discards the element type and turns every field read
-  // below into an unchecked `any` access.
-  if (calls === null || calls === undefined || calls.length < 2) return null;
-
-  const stamps: number[] = [];
-  for (const c of calls) {
-    const t = Date.parse(c.callTs);
-    if (Number.isFinite(t)) stamps.push(t);
-  }
-  if (stamps.length < 2) return null;
-  stamps.sort((a, b) => a - b);
-
-  const spanMs = stamps[stamps.length - 1]! - stamps[0]!;
-  // The FIRST call's tokens are excluded deliberately: its generation happened
-  // before the first timestamp, so counting it would inflate the rate by
-  // attributing tokens to an interval they were not produced in.
-  const outputTokens = calls
-    .slice(1)
-    .reduce((sum, c) => sum + (Number.isFinite(c.tokens?.output) ? c.tokens.output : 0), 0);
-
-  let slowestCallMs = 0;
-  for (let i = 1; i < stamps.length; i += 1) {
-    const gap = stamps[i]! - stamps[i - 1]!;
-    if (gap > slowestCallMs) slowestCallMs = gap;
-  }
-
-  return {
-    calls: calls.length,
-    outputTokens,
-    spanMs,
-    tokensPerSecond: spanMs > 0 ? Math.round((outputTokens / spanMs) * 1000 * 10) / 10 : 0,
-    slowestCallMs,
-  };
-}
-
-export function astraNoWriteBudgetMs(
-  motionLevel: MotionLevel | undefined,
-  noWriteProgressMs: number,
-): number {
-  // 0 is the documented "disable this arm" value and must survive the scaling,
-  // as must a NaN/negative that positiveInt would already have rejected upstream.
-  if (!Number.isFinite(noWriteProgressMs) || noWriteProgressMs <= 0) return 0;
-  return motionLevel === '3d'
-    ? Math.round(noWriteProgressMs * THREE_D_NO_WRITE_MULTIPLIER)
-    : noWriteProgressMs;
-}
+// What one turn's traffic cost in WALL TIME, and the no-write budget derived
+// from it - both moved to run/turn.ts with their only caller. Re-exported.
+export { astraNoWriteBudgetMs, summariseTurnThroughput } from '../run/turn.js';
+export type { TurnThroughput } from '../run/turn.js';
 
 /**
  * What a warm generation ACHIEVED — the one statement of that rule.
@@ -4154,7 +3970,8 @@ export class SandboxPipelineService {
    * ingestion/staging failure is degraded to `figmaWarning` (the generation
    * continues design-free — pinned failure semantics).
    * Runs during the prepare phase of generation.
-   */  async prepareForGeneration(spec: PrepareSpec): Promise<PrepareResult> {
+   */
+  async prepareForGeneration(spec: PrepareSpec): Promise<PrepareResult> {
     return await runPreparePhase(
       {
         ctx: this.phaseContext(spec.projectId, {
@@ -4258,14 +4075,7 @@ export class SandboxPipelineService {
    * has no `/health` route (that was Anton/Dax/IC's convention).
    */
   private async probeAstraHealth(bridgeIp: string, port: number, timeoutMs = 2_000): Promise<boolean> {
-    try {
-      const res = await fetch(`http://${bridgeIp}:${port}/config`, {
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      return res.ok;
-    } catch {
-      return false;
-    }
+    return await probeAstraHealth(bridgeIp, port, timeoutMs);
   }
 
   /**
@@ -4326,118 +4136,7 @@ export class SandboxPipelineService {
     },
     budgets: { noProgressMs: number; maxWallclockMs: number },
   ): Promise<{ sessionId: string; summary: string | null } | null> {
-    spec.onChunk?.('[plan] working out what to build\n');
-    const res = await runAstraOverHttp({
-      host: bridgeIp,
-      port: spec.port,
-      platform: spec.platform,
-      projectId: spec.projectId,
-      generationId: spec.generationId,
-      userId: spec.userId,
-      prompt: renderPlanPrompt(spec.prompt),
-      directory: spec.outputDir,
-      agent: PLAN_AGENT,
-      maxSpendUsd: this.config.agent.maxSpendUsd,
-      spendWinddownRatio: this.config.agent.spendWinddownRatio,
-      noProgressMs: budgets.noProgressMs,
-      maxWallclockMs: budgets.maxWallclockMs,
-      // The plan's own tool calls and thinking stream to the client like any
-      // other turn — watching it decide is most of the value of showing a plan
-      // at all. Only the RESPONSE is filtered down to its short half.
-      onEvent: (name, data) => spec.onEvent?.(name, data),
-      log: this.log,
-      ...(spec.abortSignal ? { abortSignal: spec.abortSignal } : {}),
-    });
-
-    // The plan turn's own spend, to the ledger.
-    //
-    // It runs through runAstraOverHttp DIRECTLY rather than through
-    // runOneEngineAstra, which is where per-call rows are normally persisted —
-    // so without this the planning turn would be the one part of a generation
-    // that costs real money and appears nowhere in the cost breakdown. Tagged
-    // astra_plan so the panel can show what planning is actually worth.
-    if (this.llmUsage && res.calls.length > 0) {
-      // Same generation-wide tag the build turn writes — a hardcoded `false`
-      // here would mis-label the plan turn of a genuine refinement and put a
-      // disagreeing row in a generation that must speak with one voice.
-      const isRefinement = this.resolveRefinementTag(spec.generationId, spec.isRefinement, null);
-      const planRows = res.calls.map((c) => {
-        const promptTokens = c.tokens.input + c.tokens.cache.read;
-        const completionTokens = c.tokens.output + c.tokens.reasoning;
-        return {
-          generation_id: spec.generationId,
-          project_id: spec.projectId,
-          user_id: spec.userId,
-          is_refinement: isRefinement,
-          // OFFSET. The plan turn numbers its calls from 0, and so does the
-          // build turn that follows it in the same generation — and the ledger
-          // is uniquely indexed on (generation_id, call_index), so writing them
-          // raw would make the idempotent ingest silently drop one set of rows.
-          // Lane build turns own 0..N, side calls own the negatives, and the
-          // plan turn owns this band.
-          call_index: PLAN_CALL_INDEX_BASE + c.callIndex,
-          agent: 'astra',
-          stage: 'astra_plan',
-          units: null,
-          provider: c.provider,
-          model: c.model,
-          input_tokens: c.tokens.input,
-          cached_input_tokens: c.tokens.cache.read,
-          cache_creation_tokens: c.tokens.cache.write,
-          prompt_tokens: promptTokens,
-          completion_tokens: completionTokens,
-          total_tokens: promptTokens + completionTokens,
-          cost_usd: c.costUsd.toFixed(6),
-          latency_ms: null,
-          finish_reason: c.finishReason,
-          is_fallback: false,
-          call_ts: c.callTs,
-          // PROVIDER TRUTH — declared absent rather than left implicit.
-          // opencode's `step-finish` part carries no provider request id, no
-          // upstream provider and no served model (its schema is
-          // {id, sessionID, messageID, type, reason, snapshot?, cost, tokens},
-          // and publish-llm-event.ts drops providerMetadata on that branch), so
-          // an engine row cannot observe any of them. `cost_usd` above is
-          // spend-watchdog rate-table arithmetic, which is exactly what
-          // 'table' means: right only while the model attribution is right.
-          // See migration 059 for the remaining-gap note.
-          provider_gen_id: null,
-          provider_name: null,
-          served_model: null,
-          cost_source: 'table' as const,
-        };
-      });
-      await this.llmUsage
-        .insertCallEvents(planRows)
-        .catch((err: unknown) =>
-          this.log.warn(
-            { err, projectId: spec.projectId, generationId: spec.generationId },
-            'plan_turn_ledger_write_failed',
-          ),
-        );
-    }
-
-    if (!res.sessionId) return null;
-    const parsed = parsePlanResponse(res.text ?? '');
-    if (parsed.summary) {
-      spec.onChunk?.(`\n${parsed.summary}\n\n`);
-      spec.onEvent?.(
-        'plan_ready',
-        JSON.stringify({ engine: 'web', data: { summary: parsed.summary } }),
-      );
-    }
-    this.log.info(
-      {
-        projectId: spec.projectId,
-        generationId: spec.generationId,
-        sessionId: res.sessionId,
-        planChars: parsed.plan.length,
-        hadSummary: parsed.summary !== null,
-        spentUsd: res.spentUsd,
-      },
-      'astra_plan_turn',
-    );
-    return { sessionId: res.sessionId, summary: parsed.summary };
+    return await runPlanTurn(this, bridgeIp, spec, budgets);
   }
 
   /**
@@ -4539,348 +4238,7 @@ export class SandboxPipelineService {
     onEvent?: ((eventName: string, data: string) => void) | undefined;
     abortSignal?: AbortSignal | undefined;
   }): Promise<AstraEngineRun> {
-    const failClean = (reason: string): AstraEngineRun => {
-      this.log.warn(
-        { engine: spec.engine, platform: spec.platform, bridgeIp: spec.bridgeIp, port: spec.port, reason },
-        'astra_drive_failed_no_fallback',
-      );
-      spec.onChunk?.(`[astra] ${reason}\n`);
-      return {
-        engine: spec.engine,
-        exitCode: -1,
-        outputDir: spec.outputDir,
-        // A turn that never drove opencode emitted no response at all, so it
-        // cannot have been cut off by the output cap.
-        truncated: false,
-        // A turn that never drove opencode spent nothing and moved no tokens —
-        // so it cannot have breached, or approached, the budget either.
-        llmUsd: 0,
-        tokens: { ...EMPTY_RUN_TOKENS, cache: { ...EMPTY_RUN_TOKENS.cache } },
-        killed: false,
-        timedOut: false,
-        spendCapped: false,
-        spendWinddown: false,
-        sessionId: null,
-        contextTokens: 0,
-      };
-    };
-
-    if (!spec.bridgeIp) {
-      // No bridge IP at all (rare — IPAM lag / reaped container). The old
-      // Anton/Dax path fell back to docker-exec here; that recovery mechanism
-      // is removed with the Anton/Dax containers in P4, so this is now a
-      // clean failure rather than a docker-exec retry.
-      return failClean('no reachable container address — cannot drive opencode');
-    }
-
-    // PER-ENGINE read. A dual project holds one session per platform, so "is this
-    // a refinement?" must be answered for THIS engine's half — the web half being
-    // a refinement says nothing about the mobile half that is being added.
-    //
-    // NOT a billing tag on its own — see `resolveRefinementTag`. This lookup is
-    // SELF-POLLUTING within a generation (the build turn persists the session id
-    // that a later repair turn then reads back), so it is only ever the SEED for
-    // the generation-wide answer, never the per-turn answer.
-    const resumeSessionId = this.projectsRepo
-      ? await this.projectsRepo
-          .getAstraSessionFor(spec.projectId, spec.platform)
-          .catch((err: unknown) => {
-            this.log.warn({ err, projectId: spec.projectId }, 'astra_session_lookup_failed');
-            return null;
-          })
-      : null;
-
-    // No-progress + wall-clock ceilings for this turn — raised for a motion
-    // (animated/3D) build, unchanged for everything else.
-    const budgets = astraWatchdogBudgets(spec.motionLevel, this.config.agent);
-
-    // Session handling. `resumeSessionId` above is read for the is_refinement
-    // billing tag only — whether this turn actually CONTINUES a session is
-    // `spec.resumeSessionId`, decided by the caller.
-    //
-    // A resume is never assumed. A warm container boots opencode against an EMPTY
-    // /app and keeps that empty session DB open after hydrate, so a persisted
-    // `astra_session_id` is frequently NOT live in the running process; prompting
-    // a dead id 404s and the turn silently does nothing. Rather than restart
-    // opencode to make it re-read the hydrated DB (tried, and unreliable in prod
-    // — `restart_opencode_health_timeout` left containers with a dead engine),
-    // the caller PROBES `GET /session/:id` and only passes an id that answered.
-    // When the probe says no, the turn opens a fresh session against the hydrated
-    // /app — correct, because opencode reads the project files per-request via
-    // ?directory= — and the caller hands it a workspace index instead
-    // (project-context.ts) so it still does not have to go exploring.
-    // PLAN BEFORE BUILD.
-    //
-    // Runs against the read-only `plan` agent and returns a session id, which is
-    // then handed to the build turn below as `resumeSessionId` — so the builder
-    // continues the SAME conversation and already has the plan as its own last
-    // message. That is why the plan text is not re-injected into the build
-    // prompt: doing so would pay for the same tokens twice and demote a decision
-    // the model made into reference material it may ignore.
-    //
-    // Entirely best-effort. Any failure — the agent is unavailable, the response
-    // is unparseable, the budget is gone — falls through to the unchanged
-    // one-shot build. A planning step must never be the reason a build does not
-    // happen.
-    let planSessionId: string | undefined;
-    let buildPrompt = spec.prompt;
-    const planBridgeIp = spec.bridgeIp;
-    if (
-      spec.planFirst &&
-      this.config.agent.planPhaseEnabled &&
-      planBridgeIp &&
-      !spec.abortSignal?.aborted
-    ) {
-      const planned = await this.runPlanTurn(planBridgeIp, spec, budgets).catch((err: unknown) => {
-        this.log.warn(
-          { err, projectId: spec.projectId, generationId: spec.generationId },
-          'astra_plan_turn_failed_continuing',
-        );
-        return null;
-      });
-      if (planned?.sessionId) {
-        planSessionId = planned.sessionId;
-        buildPrompt = renderBuildAfterPlanPreamble() + spec.prompt;
-      }
-    }
-
-    const res = await runAstraOverHttp({
-      host: spec.bridgeIp,
-      port: spec.port,
-      platform: spec.platform,
-      projectId: spec.projectId,
-      generationId: spec.generationId,
-      userId: spec.userId,
-      prompt: buildPrompt,
-      directory: spec.outputDir,
-      // The plan turn's session wins when there is one: continuing it is what
-      // puts the plan in the builder's context.
-      resumeSessionId: planSessionId ?? spec.resumeSessionId,
-      // When the caller built a prompt that ASSUMES a warm session, a silent
-      // substitution would run "you already know this project" against a blank
-      // one. Report instead, so the caller can rebuild and retry cold.
-      ...(spec.requireResume ? { requireResume: true } : {}),
-      onSessionId: (sid) => {
-        if (!this.projectsRepo) return;
-        void this.projectsRepo
-          .setAstraSession(spec.projectId, sid, spec.platform, {
-            primary: spec.primarySession !== false,
-          })
-          .catch((err: unknown) => {
-            this.log.warn({ err, projectId: spec.projectId }, 'astra_session_persist_failed');
-          });
-      },
-      onChunk: spec.onChunk,
-      onEvent: spec.onEvent,
-      abortSignal: spec.abortSignal,
-      maxSpendUsd: this.config.agent.maxSpendUsd,
-      spendWinddownRatio: this.config.agent.spendWinddownRatio,
-      noProgressMs: budgets.noProgressMs,
-      maxWallclockMs: budgets.maxWallclockMs,
-      // Liveness ceiling, not a budget — deliberately outside astraWatchdogBudgets
-      // (which sizes the STALL window per motion level). Every turn gets the same
-      // per-tool ceiling regardless of motion.
-      toolExecutionMs: this.config.agent.toolExecutionMs,
-      // RUNAWAY CAP — the arm that would have ended web run-4 at 10 minutes
-      // instead of 34. Every turn this method drives (build, and each gate's
-      // repair) exists to CHANGE files, so "no write in N minutes" is a
-      // well-defined failure for all of them. The plan turn does not come
-      // through here (runPlanTurn), which is what keeps a turn that writes
-      // nothing by design out of the arm's way.
-      //
-      // Scaled for `3d`, which carries several thousand more tokens of contract
-      // (THREE_D_RULE + the scroll-video block) before its first responsible
-      // write — see astraNoWriteBudgetMs for why only that level moves.
-      noWriteProgressMs: astraNoWriteBudgetMs(
-        spec.motionLevel,
-        this.config.agent.noWriteProgressMs,
-      ),
-      log: this.log,
-    });
-
-    // THE SPEED MEASUREMENT. One line per turn, so the next slow generation is
-    // diagnosable from the log instead of re-derived by hand from timestamps.
-    // See summariseTurnThroughput for why a LOW rate is ambiguous and a HIGH one
-    // is not.
-    const throughput = summariseTurnThroughput(res.calls);
-    if (throughput) {
-      this.log.info(
-        {
-          projectId: spec.projectId,
-          generationId: spec.generationId,
-          engine: spec.engine,
-          motionLevel: spec.motionLevel,
-          model: res.calls[0]?.model ?? null,
-          provider: res.calls[0]?.provider ?? null,
-          ...throughput,
-        },
-        'astra_turn_throughput',
-      );
-    }
-
-    // Persist the per-call token/cost ledger to llm_call_events (the Tokens
-    // tab). Best-effort — a failure here must never fail the generation.
-    // Idempotent on (generation_id, call_index) so a replay is safe.
-    if (this.llmUsage && res.calls.length > 0) {
-      const isRefinement = this.resolveRefinementTag(
-        spec.generationId,
-        spec.isRefinement,
-        resumeSessionId,
-      );
-      const rows: LlmCallRow[] = res.calls.map((c) => {
-        const promptTokens = c.tokens.input + c.tokens.cache.read;
-        const completionTokens = c.tokens.output + c.tokens.reasoning;
-        return {
-          generation_id: spec.generationId,
-          project_id: spec.projectId,
-          user_id: spec.userId,
-          is_refinement: isRefinement,
-          call_index: c.callIndex,
-          agent: 'astra',
-          // Which KIND of engine turn this was, so the cost breakdown can
-          // separate the build from the repair rounds and the plan. Without it
-          // every engine call reads as one undifferentiated blob and the most
-          // useful question — how much went on fixing what the build got wrong —
-          // has no answer.
-          stage: spec.stage ?? 'astra_build',
-          units: null,
-          provider: c.provider,
-          model: c.model,
-          input_tokens: c.tokens.input,
-          cached_input_tokens: c.tokens.cache.read,
-          cache_creation_tokens: c.tokens.cache.write,
-          prompt_tokens: promptTokens,
-          completion_tokens: completionTokens,
-          total_tokens: promptTokens + completionTokens,
-          cost_usd: c.costUsd.toFixed(6),
-          latency_ms: null,
-          finish_reason: c.finishReason,
-          is_fallback: false,
-          call_ts: c.callTs,
-          // See the identical block on the plan-turn rows above: the engine
-          // stream cannot observe provider identity, and `cost_usd` here is
-          // rate-table math.
-          provider_gen_id: null,
-          provider_name: null,
-          served_model: null,
-          cost_source: 'table' as const,
-        };
-      });
-      await this.llmUsage.insertCallEvents(rows).catch((err: unknown) => {
-        this.log.warn(
-          { err, projectId: spec.projectId, generationId: spec.generationId },
-          'llm_call_events_persist_failed',
-        );
-      });
-    } else if (this.llmUsage && res.outcome === 'completed') {
-      // AN UNMETERED TURN IS NOW LOUD.
-      //
-      // This branch did not exist. A turn that completed with an empty ledger
-      // took the `if` and fell out the bottom in perfect silence, so the only
-      // symptom was a generation_terminal whose llm_usd was implausibly small —
-      // which is exactly how refine 857a7925 was billed 2 credits for a turn
-      // with no trace of it anywhere. `llm_call_events_persist_failed` below
-      // fires only on a DB error and could never have covered this: nothing was
-      // ever handed to the DB.
-      //
-      // Not an error: the run itself succeeded and must not be failed for a
-      // telemetry hole. But it is a defect every time, so it says so.
-      this.log.warn(
-        {
-          projectId: spec.projectId,
-          generationId: spec.generationId,
-          engine: spec.engine,
-          stage: spec.stage ?? 'astra_build',
-          isRefinement: spec.isRefinement === true,
-          resumedSession: Boolean(resumeSessionId),
-          sessionId: res.sessionId,
-        },
-        'llm_call_events_missing_for_completed_turn',
-      );
-    }
-
-    // Record how full this session now is, so the NEXT turn (a refinement, in a
-    // later request and often a later process) can decide whether continuing it
-    // beats starting cold. Without this the decision has no input and every
-    // refinement is forced to start blind. Best-effort: a failure here only costs
-    // the next turn its warm start.
-    if (this.projectsRepo && res.sessionId) {
-      const contextTokens = contextTokensFromCalls(res.calls);
-      if (contextTokens > 0) {
-        await this.projectsRepo
-          .setAstraSessionMeta(spec.projectId, spec.platform, {
-            contextTokens,
-            containerId: spec.containerId,
-          })
-          .catch((err: unknown) => {
-            this.log.warn({ err, projectId: spec.projectId }, 'astra_session_meta_persist_failed');
-          });
-      }
-    }
-
-    if (res.connectFailed) {
-      return failClean(`opencode endpoint unreachable at ${spec.bridgeIp}:${spec.port}`);
-    }
-
-    // A permission the sandbox refused on the model's behalf. Never expected on
-    // a healthy turn: the sealed config allows everything a generation legitimately
-    // needs, so a denial means the engine reached for something outside it — and
-    // the alternative to refusing is waiting forever, which is what cost
-    // generation 70db5940 twelve silent minutes. Logged against the GENERATION id
-    // (the Controller only knows the session id) so the two halves join up.
-    if (res.permissionDenials.length > 0) {
-      this.log.warn(
-        {
-          projectId: spec.projectId,
-          generationId: spec.generationId,
-          sessionId: res.sessionId,
-          denials: res.permissionDenials,
-        },
-        'astra_permission_denied',
-      );
-    }
-
-    // Map the Astra outcome onto the existing perEngine shape: exitCode 0 =
-    // success, non-zero = failed; killed = client-cancelled (skips finalize);
-    // timedOut = the Controller's spend/no-progress/wall-clock watchdog killed
-    // it (also skips finalize, but must never be read as a user cancel — see
-    // `cancelled` above in runGenerationInWarmContainer). The Controller only
-    // ever reports outcome:'completed' when sawTerminal is true (see
-    // session.ts) — a run that ended without a clean terminal is already
-    // 'failed', so no extra check is needed here.
-    return {
-      engine: spec.engine,
-      exitCode: res.outcome === 'completed' ? 0 : -1,
-      outputDir: spec.outputDir,
-      killed: res.cancelled,
-      timedOut: res.timedOut,
-      // Budget signals, surfaced so the verification/repair loops can stop
-      // opening new fronts. `spendCapped` used to be set by the Controller and
-      // read by nobody: a run killed at the cap simply ended, and whatever
-      // half-written state was on disk shipped as the finished app.
-      spendCapped: res.spendCapped,
-      spendWinddown: res.spendWinddown,
-      // Cut off by the per-response output cap with its continuations spent. The
-      // exitCode below is still 0 — the HTTP call returned 200 and the session
-      // went idle — so without this the turn is indistinguishable from one that
-      // finished, which is exactly how feb1c2c2 shipped a starter template.
-      truncated: res.truncated,
-      // Session seam for a follow-up turn in the SAME opencode process (the
-      // functionality audit). `contextTokens` is the LAST metered step's prompt
-      // size — the cheapest true measure of how full the session is (a token SUM
-      // would over-count wildly, since every step re-sends the conversation).
-      sessionId: res.sessionId,
-      contextTokens: contextTokensFromCalls(res.calls),
-      ...(res.resumeUnavailable ? { resumeUnavailable: true } : {}),
-      // The metered truth for this turn. `spentUsd` is what the spend cap
-      // enforced against, so it wins over re-summing the per-call costs.
-      llmUsd: buildRunCost({
-        calls: res.calls,
-        spentUsd: res.spentUsd,
-        prices: MEDIA_PRICES_NONE,
-      }).llmUsd,
-      tokens: sumTokens(res.calls),
-    };
+    return await runOneEngineAstra(this, spec);
   }
 
   /**
@@ -4949,380 +4307,7 @@ export class SandboxPipelineService {
     // stages and is unit-tested as such, while this is a fact about the
     // infrastructure that the caller, not the gate, has to act on.
   }): Promise<(CleanBuildResult & { containerLost: boolean }) | null> {
-    if (!this.config.agent.cleanBuildGate) return null;
-
-    // EVERY gate exec runs AS THE WORKSPACE OWNER (astra), never as root.
-    //
-    // This is not a hardening preference — a root exec cannot run these checks at
-    // all. `/app` is mode 1777, sticky + world-writable (sandbox-base/Dockerfile),
-    // and `stageStarterTemplate` creates `/app/node_modules` as a symlink owned by
-    // astra. Linux `fs.protected_symlinks=1` refuses to FOLLOW a symlink inside a
-    // sticky world-writable directory unless the follower owns the link or owns
-    // the directory — root owns neither — so `stat('/app/node_modules')` returns
-    // EACCES for root. `npm run typecheck` then dies inside Node's own module
-    // loader while resolving `node_modules/.bin/tsc`, before tsc ever starts:
-    //
-    //   Error: EACCES: permission denied, stat '/app/node_modules'
-    //       at Object.realpathSync (node:fs:2765:17)
-    //       at resolveMainPath (node:internal/modules/run_main:34:23)
-    //
-    // The gate filed that crash as a typecheck FINDING, so generation d2c13c7d
-    // spent all three repair turns and 52 minutes asking the model to fix a
-    // tsconfig that was never read, then shipped the untouched starter template
-    // while reporting success. Every web generation hit it; the preview looked
-    // fine only because `bootPreviewBestEffort` already execs as this same user.
-    //
-    // Root cannot brute-force past it either: the sandbox runs CapDrop:ALL, so
-    // it holds no CAP_DAC_OVERRIDE — and for the same reason a root exec cannot
-    // even `rm -rf` the astra-owned `.next-verify` this gate leaves behind.
-    const exec = this.makeExec(spec.containerId, await this.detectWorkspaceUser(spec.containerId));
-
-    // WHAT IS THIS PROJECT, AND HOW DOES IT CHECK ITSELF? (T101)
-    //
-    // Detected ONCE per gate run rather than once per attempt: a repair turn
-    // edits the code, not the identity of the project, and re-reading the whole
-    // tree between attempts would cost a `find` and a `cat` for an answer that
-    // cannot have changed. (The one thing that CAN change — the model deleting
-    // its own typecheck script — is caught anyway, because the in-container
-    // NO_SCRIPT probe runs on every attempt and overrides the recipe.)
-    //
-    // `unknown` is passed as NO RECIPE, deliberately. It means the snapshot told
-    // us nothing — an exec that returned junk, an unreadable /app — and a recipe
-    // built from nothing would convert "we could not look" into "this project
-    // declares no typecheck script", which is a confident false statement. With
-    // no recipe the gate uses LEGACY_RECIPE and behaves exactly as it did
-    // before this task.
-    const detection = await this.detectWorkspaceStack(exec, spec.workDir);
-    const recipe = detection && detection.stack !== 'unknown' ? detection.verification : null;
-    this.log.info(
-      {
-        projectId: spec.projectId,
-        generationId: spec.generationId,
-        workDir: spec.workDir,
-        stack: detection?.stack ?? 'undetected',
-        why: detection?.reason ?? 'the workspace snapshot could not be read',
-        recipe: recipe ? describeRecipe(recipe) : 'legacy (typecheck + build:verify)',
-      },
-      'clean_build_gate_recipe',
-    );
-
-    const probe = spec.previewPort
-      ? async (path: string): Promise<{ status: number; body: string }> => {
-          const res = await fetch(`http://${await this.reachableHost(spec.containerId)}:${spec.previewPort}${path}`, {
-            signal: AbortSignal.timeout(15_000),
-          });
-          // Bounded read: an error page is small, and a huge HTML page has
-          // nothing useful past the first chunk for our purposes.
-          const body = (await res.text()).slice(0, 20_000);
-          return { status: res.status, body };
-        }
-      : undefined;
-
-    const maxRepairs = this.config.agent.cleanBuildMaxRepairs;
-    let result: CleanBuildResult | null = null;
-
-    // THE PLATFORM OWNS THE DEV SERVER, not the model.
-    //
-    // The route stage is the only gate that observes what the app actually
-    // SERVES rather than what it compiles to, and it can only do that against a
-    // live dev server. This used to rely on the model's own self-verify happening
-    // to leave one running — and when it hadn't, every probe failed to connect,
-    // `findings` stayed empty, and `clean` was therefore computed as `true`. A
-    // build with a dead dev server reported itself as a clean build. Boot it
-    // ourselves first so the strongest check in the gate runs deterministically
-    // instead of by luck.
-    if (probe) {
-      await this.restorePreviewAfterModelBuild({
-        containerId: spec.containerId,
-        projectId: spec.projectId,
-        previewPort: spec.previewPort,
-        workDir: spec.workDir,
-      }).catch((err: unknown) =>
-        this.log.warn(
-          { err, projectId: spec.projectId, workDir: spec.workDir },
-          'clean_build_gate_preview_boot_failed',
-        ),
-      );
-    }
-
-    /**
-     * Bounded revivals of an unreachable dev server, shared across the whole
-     * gate rather than per attempt.
-     *
-     * A revival is deliberately NOT a repair attempt — there is nothing in the
-     * source for the model to fix, so spending one of its capped turns on a
-     * liveness problem wastes the budget that exists for real defects. Because
-     * it doesn't consume that budget it needs a cap of its own, or a workspace
-     * that can never boot would restart forever.
-     */
-    const maxRevivals = 2;
-    let revivals = 0;
-    /**
-     * The container this gate was verifying no longer exists.
-     *
-     * A DIFFERENT thing from `routeUnreachable`, and the distinction is the
-     * whole point: an unreachable route on a live container is a preview-liveness
-     * problem the revival loop fixes, while an unreachable route on a container
-     * Docker has never heard of means nothing about this generation was ever
-     * verified and nothing about it can be. Generation 70db5940 was the second
-     * case reported as the first — `clean: true` (findings empty because every
-     * stage's `docker exec` threw), `generation_terminal reason: completed`,
-     * `warm_generation_complete ok: true`, no preview, $0.65 spent.
-     */
-    let containerLost = false;
-
-    /**
-     * Run the gate, restarting the dev server and re-gating when the route stage
-     * could not reach the app at all. Returns a result whose route verdict is
-     * either trustworthy or explicitly flagged `routeUnreachable`.
-     */
-    const gateAgainstLiveServer = async (): Promise<CleanBuildResult> => {
-      let r = await runCleanBuildGate({
-        workDir: spec.workDir,
-        exec,
-        ...(probe ? { probe } : {}),
-        routes: await this.discoverProbeRoutes(exec, spec.workDir),
-        ...(recipe ? { recipe } : {}),
-        ...(spec.abortSignal ? { abortSignal: spec.abortSignal } : {}),
-      });
-      while (r.routeUnreachable && revivals < maxRevivals && !spec.abortSignal?.aborted) {
-        // ASK DOCKER BEFORE RESTARTING SOMETHING THAT ISN'T THERE.
-        //
-        // Checked here rather than after the loop so a dead container costs one
-        // inspect instead of two pointless dev-server restarts, and only on the
-        // path where the gate has already failed to reach anything — the happy
-        // path pays nothing. Only a DEFINITIVE `gone` counts: an unreachable
-        // daemon must leave today's behaviour alone, because this flag decides
-        // whether the user's generation is declared a failure.
-        if ((await this.container.containerLiveness(spec.containerId)) === 'gone') {
-          containerLost = true;
-          this.log.error(
-            {
-              projectId: spec.projectId,
-              generationId: spec.generationId,
-              containerId: spec.containerId,
-              revivals,
-            },
-            'clean_build_gate_container_lost',
-          );
-          break;
-        }
-        revivals++;
-        this.log.warn(
-          { projectId: spec.projectId, generationId: spec.generationId, revivals },
-          'clean_build_gate_route_unreachable_reviving',
-        );
-        spec.onChunk?.('[verify] the dev server was not answering — restarting it and re-checking\n');
-        await this.restorePreviewAfterModelBuild({
-          containerId: spec.containerId,
-          projectId: spec.projectId,
-          previewPort: spec.previewPort,
-          workDir: spec.workDir,
-        }).catch((err: unknown) =>
-          this.log.warn({ err, projectId: spec.projectId }, 'clean_build_gate_revive_failed'),
-        );
-        r = await runCleanBuildGate({
-          workDir: spec.workDir,
-          exec,
-          ...(probe ? { probe } : {}),
-          routes: await this.discoverProbeRoutes(exec, spec.workDir),
-          ...(recipe ? { recipe } : {}),
-          ...(spec.abortSignal ? { abortSignal: spec.abortSignal } : {}),
-        });
-      }
-
-      // Revivals exhausted and the route is STILL unreachable — the other way
-      // into the same question. The loop above catches a container that was
-      // already gone; this catches one that died during the restarts. Skipped
-      // entirely when the route came back, so a healthy build never pays for it.
-      if (r.routeUnreachable && !containerLost && !spec.abortSignal?.aborted) {
-        if ((await this.container.containerLiveness(spec.containerId)) === 'gone') {
-          containerLost = true;
-          this.log.error(
-            {
-              projectId: spec.projectId,
-              generationId: spec.generationId,
-              containerId: spec.containerId,
-              revivals,
-            },
-            'clean_build_gate_container_lost',
-          );
-        }
-      }
-
-      // Completeness findings are merged AFTER the revivals settle, and they
-      // force `clean` false on their own. A compiling app that is not the app
-      // the user asked for is not a clean build, however green the three stages
-      // are — that verdict is exactly what shipped feb1c2c2.
-      //
-      // Never allowed to break the gate: a check that throws must leave the
-      // compile verdict standing, not fail a working generation.
-      const extra = spec.extraFindings
-        ? await spec.extraFindings().catch((err: unknown) => {
-            this.log.warn(
-              { err, projectId: spec.projectId, generationId: spec.generationId },
-              'clean_build_extra_findings_failed',
-            );
-            return [] as CleanBuildFinding[];
-          })
-        : [];
-      if (extra.length > 0) {
-        // Completeness first — it is the finding the user actually feels, and
-        // renderRepairPrompt reads the order back out.
-        r = { ...r, findings: [...extra, ...r.findings], clean: false };
-      }
-      return r;
-    };
-
-    for (let attempt = 0; attempt <= maxRepairs; attempt++) {
-      result = await gateAgainstLiveServer();
-      // Stop means stop. Without this the loop would keep spending repair turns
-      // after the user has already walked away.
-      if (spec.abortSignal?.aborted) break;
-      this.log.info(
-        {
-          projectId: spec.projectId,
-          generationId: spec.generationId,
-          attempt,
-          clean: result.clean,
-          skipped: result.skipped,
-          stages: result.stagesRun,
-          findings: result.findings.length,
-          routeUnreachable: result.routeUnreachable,
-          containerLost,
-        },
-        'clean_build_gate',
-      );
-      // Nothing left to gate or repair: a repair turn drives the engine over
-      // HTTP inside a container that no longer exists, so every attempt would
-      // burn the loop's budget failing to connect. Leave immediately and let the
-      // caller fail the run.
-      if (containerLost) break;
-      if (result.clean) {
-        // `clean` after a harness failure means "found nothing", NOT "verified":
-        // the checker never ran, so no repair turn is spent (correct) but no
-        // compilation was observed either. Logged at error level because this is
-        // a platform fault we must see immediately — the previous behaviour filed
-        // it as a code finding and it cost a 52-minute generation to notice.
-        if (result.harnessFailure) {
-          this.log.error(
-            {
-              projectId: spec.projectId,
-              generationId: spec.generationId,
-              workDir: spec.workDir,
-              harnessFailure: result.harnessFailure,
-            },
-            'clean_build_gate_harness_failed',
-          );
-        }
-        // A "clean" verdict we were never able to VERIFY is not a pass, and must
-        // not be reported as one — that is the exact confusion this whole change
-        // exists to remove. Compilation succeeded; rendering is unknown.
-        if (result.routeUnreachable) {
-          this.log.warn(
-            { projectId: spec.projectId, generationId: spec.generationId, revivals },
-            'clean_build_gate_routes_unverified',
-          );
-          spec.onChunk?.(renderUnreachableRouteWarning());
-          spec.onEvent?.(
-            'preview_unverified',
-            JSON.stringify({
-              engine: spec.engine,
-              data: { reason: 'dev server did not answer — pages were never checked' },
-            }),
-          );
-        } else if (attempt > 0) {
-          spec.onChunk?.('[verify] build is clean\n');
-        }
-        break;
-      }
-      if (attempt >= maxRepairs) {
-        // Out of attempts. Say so plainly, WITH the findings, rather than
-        // letting the run read as a success — the user is about to be handed
-        // whatever is left, and a silent hand-off is how a broken build gets
-        // mistaken for a finished one.
-        this.log.warn(
-          {
-            projectId: spec.projectId,
-            generationId: spec.generationId,
-            findings: result.findings,
-          },
-          'clean_build_gate_unresolved',
-        );
-        spec.onChunk?.(renderUnresolvedSummary(result));
-        break;
-      }
-      spec.onChunk?.(
-        `[verify] found ${result.findings.length} build issue(s) — fixing (${attempt + 1}/${maxRepairs})\n`,
-      );
-      const repair = await this.runOneEngineAstra({
-        bridgeIp: spec.bridgeIp,
-        port: spec.port,
-        containerId: spec.containerId,
-        engine: spec.engine,
-        platform: spec.platform,
-        motionLevel: spec.motionLevel,
-        projectId: spec.projectId,
-        generationId: spec.generationId,
-        userId: spec.userId,
-        prompt: renderRepairPrompt(result, attempt + 1, maxRepairs, spec.repairContext),
-        stage: 'astra_repair',
-        outputDir: spec.workDir,
-        ...(spec.resumeSessionId ? { resumeSessionId: spec.resumeSessionId } : {}),
-        onChunk: spec.onChunk,
-        onEvent: spec.onEvent,
-        abortSignal: spec.abortSignal,
-      });
-      // A repair turn runs `build:verify`, which can take the live dev server
-      // down. Restore it before the next attempt probes routes against it.
-      await this.restorePreviewAfterModelBuild({
-        containerId: spec.containerId,
-        projectId: spec.projectId,
-        previewPort: spec.previewPort,
-        workDir: spec.workDir,
-      });
-      // A cancelled repair means the user pressed stop — do not keep spending.
-      if (repair.killed) break;
-      // OUT OF MONEY, or nearly. Another repair round is the most expensive
-      // thing left on the table and the least likely to land: a turn that gets
-      // killed by the cap half-way through an edit leaves the workspace in a
-      // state worse than the one we were trying to fix. Stop here and let the
-      // unresolved-summary path tell the user the truth instead.
-      if (repair.spendCapped || repair.spendWinddown) {
-        this.log.warn(
-          {
-            projectId: spec.projectId,
-            generationId: spec.generationId,
-            attempt,
-            spendCapped: repair.spendCapped,
-          },
-          'clean_build_gate_stopping_on_budget',
-        );
-        spec.onChunk?.(renderUnresolvedSummary(result));
-        break;
-      }
-      // Continue the SAME session across attempts when we can, so attempt 2
-      // remembers what attempt 1 already tried.
-      if (repair.sessionId && repair.contextTokens > 0) {
-        spec.resumeSessionId =
-          sameInvocationResumeSessionId({
-            sessionId: repair.sessionId,
-            contextTokens: repair.contextTokens,
-          }) ?? undefined;
-      }
-    }
-    // The gate ran `build:verify` itself, so it owns the throwaway dist dir it
-    // created. The repair loop sweeps between attempts; a gate that passed on
-    // the first try never entered that loop and would otherwise leave the
-    // directory behind for the finalize/dehydrate path to reason about.
-    // Reuses the workspace-owner `exec`: `.next-verify` is written by that user,
-    // and a root `rm -rf` cannot unlink inside an astra-owned 0755 tree without
-    // CAP_DAC_OVERRIDE, which this container drops.
-    await exec(buildVerifyDistCleanupCommand([spec.workDir])).catch(() => undefined);
-    // `result` is null only when the loop never ran a gate (maxRepairs < 0, i.e.
-    // misconfiguration). Returning null there is the pre-existing contract; the
-    // container-loss flag has no verdict to attach to and no run to fail.
-    return result ? { ...result, containerLost } : null;
+    return await enforceCleanBuild(this, spec);
   }
 
   /**
@@ -5684,53 +4669,7 @@ export class SandboxPipelineService {
     screenshots: readonly { path: string | null }[],
     onUsage?: ((u: RecordedUsage) => void) | undefined,
   ): Promise<VisionVerdict | null> {
-    const apiKey = this.config.openrouter.apiKey;
-    if (!apiKey) return null;
-    // A screenshot the probe could not write carries a null path; there is
-    // nothing to read and asking a vision model about it is meaningless.
-    const picked = screenshots
-      .filter((sc): sc is { path: string } => typeof sc.path === 'string' && sc.path.length > 0)
-      .slice(0, VISION_MAX_SCREENSHOTS);
-    if (picked.length === 0) return null;
-
-    const images: Array<{ base64: string; contentType: string }> = [];
-    for (const shot of picked) {
-      const b64 = await exec(
-        // Size-gated in the shell rather than after the read: refusing a huge
-        // PNG only once it is already a string in this process defeats the cap.
-        `f=${JSON.stringify(shot.path)}; ` +
-          `[ -f "$f" ] && [ "$(wc -c < "$f")" -le ${VISION_MAX_SCREENSHOT_BYTES} ] && ` +
-          `base64 -w0 "$f" 2>/dev/null || true`,
-      ).catch(() => '');
-      const clean = b64.trim();
-      if (clean.length > 0) images.push({ base64: clean, contentType: 'image/png' });
-    }
-    if (images.length === 0) return null;
-
-    try {
-      const res = await describeImages({
-        images,
-        instruction: renderVisionPrompt({
-          url: 'the generated page',
-          screenshotCount: images.length,
-        }),
-        apiKey,
-        model: this.config.openrouter.visionModel,
-        timeoutMs: this.config.openrouter.visionTimeoutMs,
-        appUrl: this.config.github.frontendUrl,
-        log: this.log,
-        ...(onUsage ? { onUsage } : {}),
-      });
-      const parsed = parseVisionVerdict(res.text);
-      if (!parsed.ok) {
-        this.log.warn({ projectId, reason: parsed.reason }, 'visual_verify_vision_unparseable');
-        return null;
-      }
-      return parsed.verdict;
-    } catch (err) {
-      this.log.warn({ err, projectId }, 'visual_verify_vision_failed');
-      return null;
-    }
+    return await runVisionCritique(this, exec, projectId, screenshots, onUsage);
   }
 
   /**
@@ -5773,49 +4712,7 @@ export class SandboxPipelineService {
     onChunk?: ((text: string) => void) | undefined;
     onEvent?: ((eventName: string, data: string) => void) | undefined;
   }): Promise<void> {
-    if (spec.motionLevel !== '3d' && spec.motionLevel !== 'animated') return;
-
-    // WORKSPACE_USER, like every other gate exec: /app is mode 1777 and the
-    // exec-identity invariant lives in one place rather than one per caller.
-    const exec = this.makeExec(spec.containerId, WORKSPACE_USER);
-    const raw = await exec(buildSceneBaselineCommand({ workDir: spec.workDir })).catch(
-      (err: unknown) => {
-        this.log.warn({ err, projectId: spec.projectId }, 'scene_baseline_exec_failed');
-        return '';
-      },
-    );
-    const result = evaluateSceneBaseline(parseSceneBaselineOutput(raw));
-
-    this.log.info(
-      {
-        projectId: spec.projectId,
-        generationId: spec.generationId,
-        checked: result.checked,
-        clean: result.clean,
-        findings: result.totalFindings,
-        sceneFindings: result.sceneFindings,
-        uncheckedReason: result.uncheckedReason,
-        paths: result.findings.map((f) => `${f.kind}:${f.path}`),
-      },
-      'scene_baseline',
-    );
-
-    if (result.checked && result.clean) return;
-
-    for (const line of renderSceneBaselineSummary(result)) spec.onChunk?.(line);
-    spec.onEvent?.(
-      'scene_baseline',
-      JSON.stringify({
-        engine: 'web',
-        data: {
-          checked: result.checked,
-          reason: result.uncheckedReason,
-          findings: result.findings.map((f) => ({ kind: f.kind, path: f.path, isScene: f.isScene })),
-          total: result.totalFindings,
-          scenes: result.sceneFindings,
-        },
-      }),
-    );
+    return await enforceSceneBaseline(this, spec);
   }
 
   /**
@@ -5878,182 +4775,7 @@ export class SandboxPipelineService {
     onEvent?: ((eventName: string, data: string) => void) | undefined;
     abortSignal?: AbortSignal | undefined;
   }): Promise<void> {
-    // See `visualVerifyRequired` for why `3d` is not subject to the flag.
-    if (
-      !visualVerifyRequired({
-        motionLevel: spec.motionLevel,
-        flagEnabled: this.config.agent.visualVerifyEnabled,
-      })
-    ) {
-      return;
-    }
-    if (!spec.previewPort) return;
-
-    const exec = this.makeExec(spec.containerId);
-    const maxRepairs = this.config.agent.visualVerifyMaxRepairs;
-    let resumeSessionId = spec.resumeSessionId;
-
-    for (let attempt = 0; attempt <= maxRepairs; attempt++) {
-      if (spec.abortSignal?.aborted) return;
-
-      // The probe loads the page from INSIDE the container, so it targets the
-      // dev server's own port, not the host-published one. Make sure something
-      // is serving there first — the same reason the build gate boots it.
-      await this.restorePreviewAfterModelBuild({
-        containerId: spec.containerId,
-        projectId: spec.projectId,
-        previewPort: spec.previewPort,
-        workDir: spec.workDir,
-      }).catch(() => undefined);
-
-      const raw = await exec(
-        // In-container URL: the probe runs beside the dev server, which binds
-        // :3000 for the web lane (see bootPreviewBestEffort's `internalPort`).
-        // The host-published port is not reachable from inside the sandbox.
-        buildProbeCommand({ url: 'http://127.0.0.1:3000/' }),
-      ).catch((err: unknown) => {
-        this.log.warn({ err, projectId: spec.projectId }, 'visual_verify_exec_failed');
-        return '';
-      });
-      const result = evaluateVisualVerify(parseProbeReport(raw));
-
-      this.log.info(
-        {
-          projectId: spec.projectId,
-          generationId: spec.generationId,
-          attempt,
-          verified: result.verified,
-          clean: result.clean,
-          findings: result.findings.length,
-          thirdParty: result.thirdPartyNetworkIssues,
-          unverifiedReason: result.unverifiedReason,
-        },
-        'visual_verify',
-      );
-
-      // The probe could not run. Say so and stop — there is nothing here a model
-      // could fix, and spending a repair turn on it would be spending it on the
-      // wrong thing entirely.
-      if (!result.verified) {
-        spec.onChunk?.(
-          `[verify] could not render the page to check it (${result.unverifiedReason ?? 'unknown'}) — ` +
-            'the build passed its other checks but nothing looked at it\n',
-        );
-        spec.onEvent?.(
-          'preview_unverified',
-          JSON.stringify({
-            engine: spec.engine,
-            data: { reason: result.unverifiedReason ?? 'probe did not run' },
-          }),
-        );
-        return;
-      }
-
-      // A SECOND OPINION THE PROBE CANNOT GIVE.
-      //
-      // The probe answers "is anything BROKEN" — a blank canvas, an uncaught
-      // error, a request that 404d. It cannot answer "does this look like a
-      // machine made it", which is the actual complaint about generated 3D and
-      // generated layout, and the reason a page can pass every mechanical check
-      // and still be unshippable.
-      //
-      // A null verdict is NO OPINION, never approval: an unreadable screenshot
-      // or an unparseable reply must not be able to turn a bad page into a
-      // passing one — the same rule `verified` enforces for the probe itself.
-      const verdict = await this.runVisionCritique(
-        exec,
-        spec.projectId,
-        result.screenshots,
-        spec.onUsage,
-      );
-      if (verdict) {
-        this.log.info(
-          {
-            projectId: spec.projectId,
-            generationId: spec.generationId,
-            attempt,
-            looksDesigned: verdict.looksDesigned,
-            confidence: verdict.confidence,
-            issues: verdict.issues,
-          },
-          'visual_verify_vision',
-        );
-      }
-      // Only a CONFIDENT negative overrides an otherwise-clean probe. A
-      // low-confidence "looks generic" is not worth a paid repair turn, and
-      // acting on it would let the gate flip on its own noise between runs.
-      const visionRejects =
-        verdict !== null && !verdict.looksDesigned && verdict.confidence !== 'low';
-
-      if (result.clean && !visionRejects) {
-        if (attempt > 0) spec.onChunk?.('[verify] the page renders correctly\n');
-        return;
-      }
-
-      if (attempt >= maxRepairs) {
-        this.log.warn(
-          {
-            projectId: spec.projectId,
-            generationId: spec.generationId,
-            findings: result.findings,
-          },
-          'visual_verify_unresolved',
-        );
-        // A run can reach here with zero mechanical findings and a confident
-        // "this looks generic" — so report the vision issues too, or the user is
-        // told N issues remain and then shown nothing when N is 0.
-        const visionLines =
-          verdict && !verdict.looksDesigned
-            ? verdict.issues.map((i) => `[verify]   look: ${i}\n`).join('')
-            : '';
-        spec.onChunk?.(
-          `[verify] ${result.findings.length} rendering issue(s) remain after ${maxRepairs} attempt(s):\n` +
-            result.findings.map((f) => `[verify]   ${f.stage}: ${f.message}\n`).join('') +
-            visionLines +
-            '[verify] The app is still here and still editable — tell me what to fix.\n',
-        );
-        return;
-      }
-
-      spec.onChunk?.(
-        `[verify] the page does not render correctly — fixing (${attempt + 1}/${maxRepairs})\n`,
-      );
-      const repair = await this.runOneEngineAstra({
-        bridgeIp: spec.bridgeIp,
-        port: spec.port,
-        containerId: spec.containerId,
-        engine: spec.engine,
-        platform: spec.platform,
-        motionLevel: spec.motionLevel,
-        projectId: spec.projectId,
-        generationId: spec.generationId,
-        userId: spec.userId,
-        prompt: renderVisualRepairPrompt(result, attempt + 1, maxRepairs, verdict),
-        stage: 'astra_repair',
-        outputDir: spec.workDir,
-        ...(resumeSessionId ? { resumeSessionId } : {}),
-        onChunk: spec.onChunk,
-        onEvent: spec.onEvent,
-        abortSignal: spec.abortSignal,
-      });
-      if (repair.killed) return;
-      // Same budget rule as the other repair loops: a cap breach mid-edit leaves
-      // the workspace worse than the rendering fault being chased.
-      if (repair.spendCapped || repair.spendWinddown) {
-        this.log.warn(
-          { projectId: spec.projectId, generationId: spec.generationId, attempt },
-          'visual_verify_stopping_on_budget',
-        );
-        return;
-      }
-      if (repair.sessionId && repair.contextTokens > 0) {
-        resumeSessionId =
-          sameInvocationResumeSessionId({
-            sessionId: repair.sessionId,
-            contextTokens: repair.contextTokens,
-          }) ?? undefined;
-      }
-    }
+    return await enforceVisualVerify(this, spec);
   }
 
   /**
@@ -6075,31 +4797,7 @@ export class SandboxPipelineService {
     template: string,
     ctx: { projectId: string; generationId: string },
   ): Promise<CleanBuildFinding | null> {
-    try {
-      const exec = this.makeExec(containerId, await this.detectWorkspaceUser(containerId));
-      const out = await exec(buildPageWiringProbe(workDir, `${TEMPLATES_ROOT}/${template}`));
-      const probe = parsePageWiringProbe(out);
-      const finding = pageWiringFinding(probe);
-      this.log.info(
-        {
-          ...ctx,
-          workDir,
-          template,
-          inconclusive: probe.inconclusive,
-          pageUnchanged: probe.pageUnchanged,
-          newFeatureFiles: probe.newFeatureFiles,
-          subRoutes: probe.subRoutes,
-          finding: Boolean(finding),
-        },
-        'page_wiring_check',
-      );
-      return finding;
-    } catch (err) {
-      // Fail SILENT, never loud: a probe that cannot run must not manufacture a
-      // repair turn against a page that may be perfectly correct.
-      this.log.warn({ ...ctx, err, workDir, template }, 'page_wiring_check_failed');
-      return null;
-    }
+    return await collectPageWiringFinding(this, containerId, workDir, template, ctx);
   }
 
   /**
@@ -6122,43 +4820,7 @@ export class SandboxPipelineService {
     assets: ImageAsset[],
     ctx: { projectId: string; generationId: string },
   ): Promise<CleanBuildFinding | null> {
-    try {
-      const first = assets[0];
-      if (!first) return null;
-      let host: string;
-      try {
-        host = new URL(first.url).host;
-      } catch {
-        return null;
-      }
-      if (host.length === 0) return null;
-      const exec = this.makeExec(containerId, await this.detectWorkspaceUser(containerId));
-      const out = await exec(
-        buildImageUsageProbe(workDir, `${TEMPLATES_ROOT}/${template}`, host),
-      );
-      const probe = parseImageUsageProbe(out);
-      const finding = imageUsageFinding(probe, assets.length);
-      this.log.info(
-        {
-          ...ctx,
-          workDir,
-          template,
-          host,
-          assetCount: assets.length,
-          inconclusive: probe.inconclusive,
-          authoredImageFiles: probe.authoredImageFiles,
-          remoteRefFiles: probe.remoteRefFiles,
-          finding: Boolean(finding),
-        },
-        'image_usage_check',
-      );
-      return finding;
-    } catch (err) {
-      // Fail SILENT for the same reason as page wiring: a probe that cannot run
-      // must not manufacture a repair turn against a page that may be fine.
-      this.log.warn({ ...ctx, err, workDir, template }, 'image_usage_check_failed');
-      return null;
-    }
+    return await collectImageUsageFinding(this, containerId, workDir, template, assets, ctx);
   }
 
   /**
@@ -6426,31 +5088,7 @@ export class SandboxPipelineService {
     exec: (cmd: string) => Promise<string>,
     workDir: string,
   ): Promise<string[]> {
-    try {
-      const out = await exec(
-        `cd ${JSON.stringify(workDir)} 2>/dev/null && ` +
-          `find app src/app -type f \\( -name 'page.tsx' -o -name 'page.jsx' \\) 2>/dev/null | head -20 || true`,
-      );
-      const routes = out
-        .split('\n')
-        .map((l) => l.trim())
-        .filter((l) => l.length > 0)
-        .map((file) => {
-          const m = /^(?:src\/)?app\/(.*)\/?page\.[jt]sx$/.exec(file);
-          if (!m) return null;
-          const segs = (m[1] ?? '')
-            .split('/')
-            .filter((s) => s.length > 0 && !(s.startsWith('(') && s.endsWith(')')));
-          // A dynamic segment has no concrete value to request.
-          if (segs.some((s) => s.startsWith('['))) return null;
-          return `/${segs.join('/')}`;
-        })
-        .filter((r): r is string => r !== null);
-      const unique = Array.from(new Set(['/', ...routes]));
-      return unique;
-    } catch {
-      return ['/'];
-    }
+    return await discoverProbeRoutes(exec, workDir);
   }
 
   /**
@@ -6473,23 +5111,7 @@ export class SandboxPipelineService {
     bridgeIp: string | null;
     port: number;
   }): Promise<SessionReuseDecision> {
-    if (!this.projectsRepo || !input.bridgeIp) {
-      return { resumeSessionId: null, reason: 'no_session' };
-    }
-    const [sessionId, meta] = await Promise.all([
-      this.projectsRepo.getAstraSessionFor(input.projectId, input.platform).catch(() => null),
-      this.projectsRepo.getAstraSessionMeta(input.projectId, input.platform).catch(() => null),
-    ]);
-    const client = new OpencodeClient({
-      baseUrl: `http://${input.bridgeIp}:${input.port}`,
-      directory: '/app',
-    });
-    return decideRefineSessionReuse({
-      sessionId,
-      meta,
-      containerId: input.containerId,
-      probeLive: (id) => client.sessionExists(id),
-    });
+    return await resolveRefineSessionReuse(this, input);
   }
 
   /**
@@ -7726,7 +6348,7 @@ export class SandboxPipelineService {
    * already use for "is this preview actually serving?" — instead of the
    * in-container/wrong-port probe.
    */
-  private async restorePreviewAfterModelBuild(spec: {
+  async restorePreviewAfterModelBuild(spec: {
     containerId: string;
     projectId: string;
     /** Undefined ⇒ no dev server to protect; the cleanup still runs. */
@@ -7852,7 +6474,7 @@ export class SandboxPipelineService {
    * stat a file the engine wrote (package.json, else index.html) rather than the
    * /app dir; falling back to the astra default when the workspace is empty.
    */
-  private async detectWorkspaceUser(containerId: string): Promise<string> {
+  async detectWorkspaceUser(containerId: string): Promise<string> {
     try {
       const root = this.makeExec(containerId);
       const owner = (
@@ -7939,58 +6561,7 @@ export class SandboxPipelineService {
     outputDir: string,
     ctx: { projectId: string; generationId: string; engine: Lane },
   ): Promise<string> {
-    // Sentinels let one cheap exec carry many files back; \x01 cannot appear in source.
-    const FILE_SEP = '\x01FILE\x01';
-    // Scan the same extensions checkOfflineAssets understands — a remote @import
-    // or font URL in globals.css hangs the page exactly like one in a .tsx, and
-    // config files are where a CDN image host gets allow-listed. Restricting the
-    // collector to ts/tsx would starve the rule of its most likely hits.
-    const cmd =
-      `cd ${outputDir} 2>/dev/null || exit 0; ` +
-      `find . app components lib -maxdepth 4 -type f ` +
-      `\\( -name '*.ts' -o -name '*.tsx' -o -name '*.css' -o -name '*.json' -o -name '*.mjs' \\) ` +
-      `-not -path '*/node_modules/*' -not -path '*/.next/*' -not -name 'package-lock.json' ` +
-      `2>/dev/null | sort -u | head -400 | ` +
-      `while IFS= read -r f; do printf '${FILE_SEP}%s\\n' "$f"; cat "$f"; done`;
-    try {
-      const raw = await this.makeExec(containerId)(cmd);
-      const files: MotionGateSourceFile[] = [];
-      for (const chunk of raw.split(FILE_SEP)) {
-        if (!chunk.trim()) continue;
-        const nl = chunk.indexOf('\n');
-        if (nl < 0) continue;
-        const path = chunk.slice(0, nl).trim().replace(/^\.\//, '');
-        if (!path) continue;
-        files.push({ path, content: chunk.slice(nl + 1) });
-      }
-      if (files.length === 0) return '';
-      const blocks = [checkComposeEnforcement(files), checkOfflineAssets(files)]
-        .filter((r) => !r.ok)
-        .map((r) => formatGateFindings(r))
-        .filter(Boolean);
-      // Cinematic quality rides the SAME audit turn as the correctness gates —
-      // no extra Astra turn, no extra build, no extra spend — which is what
-      // makes it affordable to police craft and not just correctness.
-      const cinematic = checkCinematicQuality(files);
-      const cinematicBlock = formatCinematicFindings(cinematic);
-      if (cinematicBlock) blocks.push(cinematicBlock);
-      // Logged UNCONDITIONALLY: a clean page's score is the number the E2E
-      // scoring loop reads, so it must exist even when nothing is wrong.
-      this.log.info(
-        {
-          ...ctx,
-          scanned: files.length,
-          gates: blocks.length,
-          cinematicScore: cinematic.score,
-          cinematicBreakdown: cinematic.scoreBreakdown,
-        },
-        blocks.length > 0 ? 'motion_gates_violations_found' : 'motion_gates_clean',
-      );
-      return blocks.join('\n\n');
-    } catch (err) {
-      this.log.warn({ err, ...ctx }, 'motion_gates_scan_failed_continuing');
-      return '';
-    }
+    return await collectMotionGateFindings(this, containerId, outputDir, ctx);
   }
 
   // ─── AI scroll-video hero (host-side media production) ────────────────────
@@ -8650,7 +7221,8 @@ export class SandboxPipelineService {
    * project (staging media into that one would drop stray files into a stranger's
    * workspace). A missing row is treated as "no contradicting evidence" — the row
    * is written at claim time, but a DB hiccup must not disable staging on its own.
-   */  private async mediaContainerIsLive(projectId: string, containerId: string): Promise<boolean> {
+   */
+  private async mediaContainerIsLive(projectId: string, containerId: string): Promise<boolean> {
     return await mediaContainerIsLive(this, projectId, containerId);
   }
 
@@ -8666,7 +7238,8 @@ export class SandboxPipelineService {
    * Inherits that path's ownership trade-off too: the tar builder bakes uid/gid 0,
    * so files land root-owned and mode 644. That is correct here — Next.js only
    * needs to READ them out of `public/`, and the model never edits them.
-   */  private async stageMediaFiles(
+   */
+  private async stageMediaFiles(
     containerId: string,
     files: Array<{ containerPath: string; content: Buffer }>,
   ): Promise<void> {
@@ -8681,7 +7254,8 @@ export class SandboxPipelineService {
    * through a heredoc rather than an echo so quotes and newlines in the prose
    * survive intact. Best-effort: losing it costs a later refinement some context,
    * never the build.
-   */  private async persistProjectBrief(containerId: string, outputDir: string, brief: string): Promise<void> {
+   */
+  private async persistProjectBrief(containerId: string, outputDir: string, brief: string): Promise<void> {
     return await persistProjectBrief(this, containerId, outputDir, brief);
   }
 
@@ -8731,7 +7305,8 @@ export class SandboxPipelineService {
    *
    * Best-effort: staging failure degrades to the digest-only behaviour that
    * shipped run-003 rather than failing the generation.
-   */  private async stageConversionSourceData(
+   */
+  private async stageConversionSourceData(
     containerId: string,
     files: Array<{ path: string; content: string }>,
     ctx: { projectId: string; generationId: string; onChunk?: (t: string) => void },
@@ -8745,7 +7320,8 @@ export class SandboxPipelineService {
    * (except node_modules) only when greenfield, and symlinks node_modules to the
    * read-only baked template in either case (so a resumed workspace — which
    * excludes node_modules from its volume — still resolves the backend's deps).
-   */  private async stageMobileBackendTemplate(
+   */
+  private async stageMobileBackendTemplate(
     containerId: string,
     appDir: string,
     ctx: { projectId: string; generationId: string; onChunk?: (t: string) => void },
@@ -8773,7 +7349,8 @@ export class SandboxPipelineService {
    * Never clobbers the user's own `lib/api.ts` — falls back to
    * `lib/backend-api.ts`. Returns the repo-relative path written (null on failure,
    * which degrades to a generic prompt rather than failing the run).
-   */  private async stagePartialApiClient(
+   */
+  private async stagePartialApiClient(
     containerId: string,
     appDir: string,
     projectId: string,
@@ -8913,7 +7490,7 @@ export class SandboxPipelineService {
    * Cleared by `flushPipelineSideCalls`, which runs on every exit path, so this
    * cannot grow without bound.
    */
-  private readonly generationRefinementTag = new Map<string, boolean>();
+  readonly generationRefinementTag = new Map<string, boolean>();
 
   /**
    * generationIds that have already emitted their `generation_terminal` line.
@@ -8938,15 +7515,7 @@ export class SandboxPipelineService {
     explicit: boolean | undefined,
     resumeSessionId: string | null | undefined,
   ): boolean {
-    if (typeof explicit === 'boolean') {
-      this.generationRefinementTag.set(generationId, explicit);
-      return explicit;
-    }
-    const latched = this.generationRefinementTag.get(generationId);
-    if (typeof latched === 'boolean') return latched;
-    const seeded = !!resumeSessionId;
-    this.generationRefinementTag.set(generationId, seeded);
-    return seeded;
+    return resolveRefinementTag(this, generationId, explicit, resumeSessionId);
   }
 
   /**
@@ -12032,7 +10601,7 @@ export class SandboxPipelineService {
     return { containerId, containerIp, previewPort, claimMs, stageMs, bootMs };
   }
 
-  private async reachableHost(containerId: string): Promise<string> {
+  async reachableHost(containerId: string): Promise<string> {
     // try/catch around the CALL, not just the promise: a narrow test double
     // may not implement getContainerEndpoints at all, and a missing method
     // throws a TypeError synchronously — before any .catch() could see it.
@@ -12794,7 +11363,7 @@ export class SandboxPipelineService {
    * caller must treat as "keep doing what you did before" and never as "this
    * project has no checks".
    */
-  private async detectWorkspaceStack(
+  async detectWorkspaceStack(
     exec: (cmd: string) => Promise<string>,
     workDir: string,
   ): Promise<StackDetection | null> {

@@ -125,7 +125,8 @@ describe('layer 3 — the healer acts on it', () => {
     // the whole file finds the first probePreviewPortHealthy call anywhere, which
     // sits earlier and inverts the comparison for reasons that have nothing to do
     // with this fix.
-    const fnAt = pipeline.indexOf('private async restorePreviewAfterModelBuild');
+    // Public since T100: the gates phase in run/ stands on it.
+    const fnAt = pipeline.indexOf('async restorePreviewAfterModelBuild');
     expect(fnAt).toBeGreaterThan(-1);
     const probeAt = pipeline.indexOf('buildProdChunksProbeCommand(workDir)', fnAt);
     const httpAt = pipeline.indexOf('await this.probePreviewPortHealthy(', fnAt);

@@ -136,7 +136,7 @@ describe('the live preview is re-probed after a turn that may have built', () =>
   const pipeline = read('src/services/sandbox/pipeline.service.ts');
 
   it('the pipeline exposes the restore helper and probes the dev port', () => {
-    expect(pipeline).toContain('private async restorePreviewAfterModelBuild');
+    expect(pipeline).toContain('async restorePreviewAfterModelBuild');
     // FIX-4: the health check is HOST-SIDE (probePreviewPortHealthy — the same
     // helper P1/P2 and the mobile-lane watcher use), not an in-container exec
     // curling the HOST port from inside the container's own network namespace
