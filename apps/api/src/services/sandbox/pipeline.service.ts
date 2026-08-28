@@ -30,16 +30,8 @@ import {
   type RunTokenTotals,
 } from './run-cost.js';
 
-import type { QuestionEmitter } from '../generation/questions/pre-build-gate.js';
 import { matchScene, renderSceneMatchPrompt } from './scene-catalog.js';
 import { GenerationCancelRegistry } from './cancel-registry.js';
-import {
-  type DevServerStrategy,
-} from './dev-server.strategy.js';
-import {
-  type StackDetection,
-} from './stack-detector.js';
-import { type IntrospectPhase, type RuntimeInfo } from './runtime-introspector.js';
 import { VolumeService } from './volume.service.js';
 import {
   createSchemaDb,
@@ -57,9 +49,7 @@ import {
 } from './session-reuse.js';
 import {
   truncatedTurnFinding,
-  type CleanBuildResult,
   type CleanBuildFinding,
-  type RepairPromptContext,
 } from './clean-build-gate.js';
 import {
   shouldCheckPageWiring,
@@ -69,18 +59,8 @@ import {
 } from './image-usage-gate.js';
 import {
   TS_ONLY_SERVER_RULE,
-  buildTsOnlyProbe,
-  parseTsOnlyProbe,
-  renderTsOnlyRepairPrompt,
-  serverJsOffenders,
-  shouldCheckTsOnly,
-  tsOnlyFinding,
-  tsOnlyGateWorkspaces,
 } from './ts-only-gate.js';
-import { SideCallRecorder, type SpendStage } from '../usage/side-call-recorder.js';
-import {
-  type VisionVerdict,
-} from './visual-verify.js';
+import { SideCallRecorder } from '../usage/side-call-recorder.js';
 import { type RecordedUsage } from '../generation/openrouter.client.js';
 import {
   buildAppCredentials,
@@ -209,6 +189,10 @@ import {
 } from '../run/finalize.js';
 import { discoverProbeRoutes, enforceCleanBuild } from '../run/gates.js';
 import {
+  enforceTsOnlyEverywhereWeWrote,
+  enforceTsOnlyServer,
+} from '../run/gates-ts-only.js';
+import {
   collectImageUsageFinding,
   collectMotionGateFindings,
   collectPageWiringFinding,
@@ -268,7 +252,6 @@ export type { CompanionBackendMode, MotionLevel } from '../run/policy.js';
 export type Lane = 'web' | 'mobile';
 import {
   planRestructure,
-  type RestructurePlan,
 } from './workspace-layout.js';
 
 /**
@@ -293,7 +276,6 @@ import type { LlmUsageRepository } from '../usage/llm-usage.repository.js';
 import type { ProjectEngine } from '../project/types/project.types.js';
 import type { ConfirmedSpec, PartialScope } from '../generation/types/partial-gen.types.js';
 import { buildExistingCodeContext } from '../generation/partial/existing-context.js';
-import type { AnalysisResult } from '../ingestion/types.js';
 
 /** In-container path of the staged Figma context (pinned cross-repo contract). */
 const FIGMA_CONTEXT_CONTAINER_PATH = '/app/.figma/figma-context.json';
@@ -696,6 +678,15 @@ export { WORKSPACE_USER, containerUserForUid } from './workspace-user.js';
  */
 export { buildRestructureScript, classifyRestructureOutcome } from './workspace-layout.js';
 
+/**
+ * Everything after the `deps` a `run/` phase takes first.
+ *
+ * The delegators below use it to state their parameters off the function they
+ * forward to, rather than repeating a signature that already exists beside the
+ * implementation. Two copies of a signature is one copy that goes stale.
+ */
+type Tail<T extends readonly unknown[]> = T extends readonly [unknown, ...infer R] ? R : never;
+
 export class SandboxPipelineService {
   readonly volumes: VolumeService;
   readonly neon: NeonClient;
@@ -883,76 +874,24 @@ export class SandboxPipelineService {
     this.cancelRegistry.release(generationId);
   }
 
-  /** Expand a stored `ProjectEngine` into the set of concrete engines it owns. */
-  private expandEngine(engine: ProjectEngine | null | undefined): Set<Lane> {
-    return expandEngine(engine);
+  /** @see {@link expandEngine} — the implementation moved out of this class in T100. */
+  private expandEngine(...args: Parameters<typeof expandEngine>): ReturnType<typeof expandEngine> {
+    return expandEngine(...args);
   }
 
-  /**
-   * Decide the per-engine output-dir layout for this run.
-   *
-   * `finalSet` is the union of the project's EXISTING engine(s) and the engine(s)
-   * this run targets ('both' expands to {anton,dax}). When the final set holds
-   * BOTH web (anton) and mobile (dax) the project is DUAL and each engine writes
-   * its named subfolder (anton→/app/website, dax→/app/mobile-app); otherwise it
-   * is single and writes /app.
-   *
-   * `restructureFrom` is set ONLY for the incremental SINGLE→DUAL transition: a
-   * project that previously generated exactly one engine at the /app root and is
-   * now adding the other. The existing root content must be moved into its named
-   * subfolder ('website' if the prior lane was web, else 'mobile-app')
-   * BEFORE the new engine writes its own subfolder. Null when no move is needed
-   * (already dual, staying single, or no prior engine).
-   */
-  private decideOutputLayout(
-    existingEngine: ProjectEngine | null,
-    targetEngines: Lane[],
-  ): {
-    finalEngine: ProjectEngine;
-    isDual: boolean;
-    outputDirFor: (engine: Lane) => string;
-    restructureFrom: 'website' | 'mobile-app' | null;
-  } {
-    return decideOutputLayout(existingEngine, targetEngines);
+  /** @see {@link decideOutputLayout} — the implementation moved out of this class in T100. */
+  private decideOutputLayout(...args: Parameters<typeof decideOutputLayout>): ReturnType<typeof decideOutputLayout> {
+    return decideOutputLayout(...args);
   }
 
-  /**
-   * B-M3-05 — detect the EXISTING half of a partial-gen's cloned /app so
-   * decideOutputLayout can pick web+mobile DUAL when the gap adds the other half.
-   * An Expo/React-Native repo (app.json present, or an `expo`/`react-native` dep)
-   * ⇒ Dax (mobile); anything else ⇒ Anton (web/backend). Never throws.
-   */
-  private async detectExistingEngineFromWorkspace(containerId: string): Promise<ProjectEngine> {
-    return await detectExistingEngineFromWorkspace(this, containerId);
+  /** @see {@link detectExistingEngineFromWorkspace} — the implementation moved out of this class in T100. */
+  private async detectExistingEngineFromWorkspace(...args: Tail<Parameters<typeof detectExistingEngineFromWorkspace>>): ReturnType<typeof detectExistingEngineFromWorkspace> {
+    return await detectExistingEngineFromWorkspace(this, ...args);
   }
 
-  /**
-   * Incremental SINGLE→DUAL restructure: lay the existing /app content out as
-   * NAMED SIBLINGS so the new engine can write its own dir beside it.
-   *
-   *   plan 'whole' → /app/<subdir>                     (unchanged behaviour)
-   *   plan 'split' → /app/website + /app/backend        (cloned monorepo)
-   *
-   * The split exists because a cloned MERN monorepo used to end up as
-   * /app/website/{frontend,backend} — the user's backend NESTED inside a dir
-   * called "website". See workspace-layout.ts for the full mapping rationale.
-   *
-   * Idempotent: the persisted marker short-circuits a re-run, and the move scripts
-   * skip the sibling dirs so a partially-applied layout is never re-nested.
-   *
-   * FAILS THE GENERATION rather than continuing (P3). It used to log-and-continue,
-   * which is how production shipped a half-restructured tree: the moves were all
-   * EPERM (see buildRestructureScript for the sticky-bit/root analysis) yet the
-   * run carried on and both engines built on a layout where the web app was still
-   * at the root AND a `/app/website` existed. A corrupt layout produces a
-   * plausible-looking but wrong build, which is strictly worse than a clear error.
-   */
-  private async restructureExistingEngineDir(
-    containerId: string,
-    plan: RestructurePlan,
-    log: { projectId: string; generationId: string },
-  ): Promise<void> {
-    return await restructureExistingEngineDir(this, containerId, plan, log);
+  /** @see {@link restructureExistingEngineDir} — the implementation moved out of this class in T100. */
+  private async restructureExistingEngineDir(...args: Tail<Parameters<typeof restructureExistingEngineDir>>): ReturnType<typeof restructureExistingEngineDir> {
+    return await restructureExistingEngineDir(this, ...args);
   }
 
   /**
@@ -2938,48 +2877,19 @@ export class SandboxPipelineService {
     );
   }
 
-  /**
-   * B-M2-05 — runtime-augment a cloned repo's static analysis by RUNNING it in
-   * the still-warm analyze container. Detects the runner over /app, installs +
-   * boots it under the M2 security/detection primitives, probes health + the
-   * statically-found routes, and returns a populated RuntimeInfo. Best-effort and
-   * non-throwing: on any failure the caller keeps the static-only runtime. The
-   * `analysis` is mutated in place to adopt a runtime-discovered db_schema when
-   * static analysis found none. `onPhase` streams installing → booting → probing.
-   */
-  async introspectClonedRuntime(
-    containerId: string,
-    analysis: AnalysisResult,
-    opts: { onPhase?: (phase: IntrospectPhase) => void } = {},
-  ): Promise<RuntimeInfo> {
-    return await introspectClonedRuntime(this, containerId, analysis, opts);
+  /** @see {@link introspectClonedRuntime} — the implementation moved out of this class in T100. */
+  async introspectClonedRuntime(...args: Tail<Parameters<typeof introspectClonedRuntime>>): ReturnType<typeof introspectClonedRuntime> {
+    return await introspectClonedRuntime(this, ...args);
   }
 
-  /**
-   * Probe opencode's `GET /config` over the bridge IP — the same "is it up"
-   * check `OpencodeClient.ping()` uses (Controller). Never throws. opencode
-   * has no `/health` route (that was Anton/Dax/IC's convention).
-   */
-  async probeAstraHealth(bridgeIp: string, port: number, timeoutMs = 2_000): Promise<boolean> {
-    return await probeAstraHealth(bridgeIp, port, timeoutMs);
+  /** @see {@link probeAstraHealth} — the implementation moved out of this class in T100. */
+  async probeAstraHealth(...args: Parameters<typeof probeAstraHealth>): ReturnType<typeof probeAstraHealth> {
+    return await probeAstraHealth(...args);
   }
 
-  /**
-   * Readiness guard for the warm container's in-container Astra (opencode)
-   * service. After a claim, before driving a generation, block until
-   * `GET /config` answers on the bridge IP. Warm containers boot opencode via
-   * entrypoint.sh, so in practice it's already up; this is a guard with
-   * a sane timeout and a clear error.
-   *
-   * Polls every `intervalMs` until the service is up or the deadline fires
-   * (then throws naming the timeout).
-   */
-  async waitForEngineServices(
-    host: string,
-    ports: { agent: number },
-    opts: { timeoutMs?: number; intervalMs?: number } = {},
-  ): Promise<void> {
-    return await waitForEngineServices(this, host, ports, opts);
+  /** @see {@link waitForEngineServices} — the implementation moved out of this class in T100. */
+  async waitForEngineServices(...args: Tail<Parameters<typeof waitForEngineServices>>): ReturnType<typeof waitForEngineServices> {
+    return await waitForEngineServices(this, ...args);
   }
 
   /**
@@ -3117,239 +3027,34 @@ export class SandboxPipelineService {
     return await runOneEngineAstra(this, spec);
   }
 
-  /**
-   * Prove the app compiles and serves, and repair it if it does not.
-   *
-   * Runs AFTER the model's turn and BEFORE the user is told the preview is
-   * ready. Until this existed, verification was on the honour system: the
-   * prompt asked the model to run `build:verify`, and a turn that skipped it —
-   * or ran it, saw errors and stopped — finished indistinguishably from a clean
-   * one. This is the host-side check that closes that.
-   *
-   * Bounded on purpose. Each repair is a real model turn, so the loop stops at
-   * `cleanBuildMaxRepairs` and reports honestly rather than grinding: a defect
-   * that survives two focused attempts is one the model cannot fix, and further
-   * attempts mostly rewrite working code. Repair turns CONTINUE the session that
-   * wrote the code, so the model is fixing something it remembers instead of
-   * rediscovering the file first.
-   *
-   * Never throws. A gate that cannot run reports `skipped` and the caller ships
-   * exactly as it did before — refusing to release a working app because a
-   * `docker exec` failed would be a worse bug than the one this prevents.
-   */
-  async enforceCleanBuild(spec: {
-    containerId: string;
-    bridgeIp: string | null;
-    port: number;
-    projectId: string;
-    generationId: string;
-    userId: string;
-    platform: AstraPlatform;
-    engine: Lane;
-    workDir: string;
-    /** Live dev-server port. Absent ⇒ the route gate is skipped. */
-    previewPort?: number | undefined;
-    motionLevel?: MotionLevel | undefined;
-    /** Session to continue for repairs. Absent ⇒ repairs open a fresh session. */
-    resumeSessionId?: string | undefined;
-    /**
-     * Findings this module cannot derive, re-evaluated BEFORE EVERY ATTEMPT.
-     *
-     * The gate's three stages answer "is it broken?". Some defects are invisible
-     * to all three because the app compiles perfectly and simply is not the app
-     * that was asked for — a homepage still showing the starter demo, a turn that
-     * was cut off before it wrote the page. Those are supplied here.
-     *
-     * A CALLBACK, not a list, so the repair loop can watch them clear: the wiring
-     * check re-runs against the workspace each attempt, so once the model rewrites
-     * the page the finding disappears and the loop exits like any other.
-     */
-    extraFindings?: (() => Promise<CleanBuildFinding[]>) | undefined;
-    /**
-     * Bounded build facts re-embedded into every repair prompt this gate issues —
-     * see `RepairPromptContext`'s doc comment for the incident (generation
-     * cb64cbe5) this fixes: a repair turn resuming a session with 270k+
-     * accumulated tokens could no longer reliably retrieve the build brief or
-     * image URL list, so it burned entire attempts searching instead of fixing.
-     * Absent ⇒ `renderRepairPrompt` falls back to its pre-existing
-     * pointer-only wording — this is additive, not required.
-     */
-    repairContext?: RepairPromptContext | undefined;
-    onChunk?: ((text: string) => void) | undefined;
-    onEvent?: ((eventName: string, data: string) => void) | undefined;
-    abortSignal?: AbortSignal | undefined;
-    // Returns the gate's verdict PLUS `containerLost`. That flag is deliberately
-    // not part of `CleanBuildResult` — that type is the pure verdict of the three
-    // stages and is unit-tested as such, while this is a fact about the
-    // infrastructure that the caller, not the gate, has to act on.
-  }): Promise<(CleanBuildResult & { containerLost: boolean }) | null> {
-    return await enforceCleanBuild(this, spec);
+  /** @see {@link enforceCleanBuild} — the implementation moved out of this class in T100. */
+  async enforceCleanBuild(...args: Tail<Parameters<typeof enforceCleanBuild>>): ReturnType<typeof enforceCleanBuild> {
+    return await enforceCleanBuild(this, ...args);
   }
 
-  /**
-   * Poll the companion backend's host-published port until it answers, or the
-   * budget runs out. Never throws; returns whether it came up.
-   */
-  /**
-   * Is the companion backend up, AND is the thing answering OURS?
-   *
-   * `probeBackendHealthy` asks only for `GET / < 500`, which ANY listener on the
-   * port satisfies. That is not a bug in the probe — a REST API with no `/` route
-   * answers 404, and demanding more would fail healthy backends — but it means
-   * the probe alone cannot tell our supervised, credential-carrying server from
-   * a process the model started during a repair turn. Generation 9dd12d42 is
-   * exactly that: the model's env-less `tsx src/index.ts` bound :5000, our
-   * supervised launch EADDRINUSE-looped 106 times, the probe got its 200, and the
-   * run logged `backend_ready_after_repair` and shipped an API that answered
-   * `500 DATABASE_URL is not set` on every data route.
-   *
-   * The discriminator is the supervisor's own log: if OUR launch could not bind,
-   * whatever is answering is not it. `lastLaunchSlice` scopes that question to
-   * the current attempt so a stale EADDRINUSE from ten minutes ago cannot veto a
-   * healthy server.
-   *
-   * On detection this RECLAIMS the port (free it, relaunch, re-probe) rather than
-   * reporting failure or spending a model repair turn — there is nothing in the
-   * source for the model to fix, the same reasoning as the build gate's
-   * `routeUnreachable` revivals. Exactly one reclaim per call, so a port we can
-   * never win terminates instead of looping.
-   */
-  private async waitForSupervisedBackendHealthy(spec: {
-    exec: (cmd: string) => Promise<string>;
-    containerId: string;
-    projectId: string;
-    generationId: string;
-    workDir: string;
-    backendPort: number;
-    abortSignal?: AbortSignal | undefined;
-  }): Promise<boolean> {
-    return await waitForSupervisedBackendHealthy(this, spec);
+  /** @see {@link waitForSupervisedBackendHealthy} — the implementation moved out of this class in T100. */
+  private async waitForSupervisedBackendHealthy(...args: Tail<Parameters<typeof waitForSupervisedBackendHealthy>>): ReturnType<typeof waitForSupervisedBackendHealthy> {
+    return await waitForSupervisedBackendHealthy(this, ...args);
   }
 
-  private async waitForBackendHealthy(
-    host: string,
-    backendPort: number,
-    timeoutMs: number,
-    abortSignal?: AbortSignal | undefined,
-  ): Promise<boolean> {
-    return await waitForBackendHealthy(this, host, backendPort, timeoutMs, abortSignal);
+  /** @see {@link waitForBackendHealthy} — the implementation moved out of this class in T100. */
+  private async waitForBackendHealthy(...args: Tail<Parameters<typeof waitForBackendHealthy>>): ReturnType<typeof waitForBackendHealthy> {
+    return await waitForBackendHealthy(this, ...args);
   }
 
-  /**
-   * The companion backend is UP before the run is called finished — or the user
-   * is told, in words, that it is not.
-   *
-   * WHAT THIS REPLACES. `bootMobileBackendBestEffort` launched the server and
-   * then did:
-   *
-   *     void this.waitForDevServer(backendPort, …)
-   *       .then(()  => log.info('mobile_backend_ready'))
-   *       .catch(() => log.warn('mobile_backend_not_ready_continuing'));
-   *
-   * Fire-and-forget, into a server log. A backend that failed to start was
-   * indistinguishable — to the user, to the UI, and to the generation's own
-   * success/failure verdict — from one that started perfectly. The user was
-   * handed an app whose every data operation fails, told it was ready, and left
-   * to work out why on their own. That is the defect this method exists to
-   * close; the boot itself is unchanged.
-   *
-   * SCOPED TIGHTLY. Returns immediately when the project has no `server/`
-   * workspace, which is most of them — a plain website must never see an API
-   * message. The repair loop mirrors the clean-build gate's: capped, driven off
-   * the REAL log rather than a guess, continuing the same engine session across
-   * attempts so the second try remembers the first, and stopping the moment the
-   * user cancels.
-   */
-  private async enforceBackendReady(spec: {
-    containerId: string;
-    bridgeIp: string | null;
-    port: number;
-    projectId: string;
-    generationId: string;
-    userId: string;
-    platform: AstraPlatform;
-    engine: Lane;
-    workDir: string;
-    /** Host-published port for container :5000. Null ⇒ this project has no backend lane. */
-    backendPort: number | null;
-    motionLevel?: MotionLevel | undefined;
-    resumeSessionId?: string | undefined;
-    onChunk?: ((text: string) => void) | undefined;
-    onEvent?: ((eventName: string, data: string) => void) | undefined;
-    abortSignal?: AbortSignal | undefined;
-  }): Promise<void> {
-    return await enforceBackendReady(this, spec);
+  /** @see {@link enforceBackendReady} — the implementation moved out of this class in T100. */
+  private async enforceBackendReady(...args: Tail<Parameters<typeof enforceBackendReady>>): ReturnType<typeof enforceBackendReady> {
+    return await enforceBackendReady(this, ...args);
   }
 
-  /**
-   * Ask a vision model whether the rendered page looks deliberately designed.
-   *
-   * The deterministic probe answers "is anything BROKEN" — a blank canvas, an
-   * uncaught error, a request that 404d. It cannot answer "does this look like
-   * a machine made it", which is the actual complaint about generated 3D and
-   * generated layout, and the reason a page can pass every check and still be
-   * unshippable.
-   *
-   * Screenshots are read out of the container as base64. Bounded hard: a couple
-   * of images at a sane size, because this is a per-attempt cost on every web
-   * build and an unbounded read of an arbitrarily large PNG through a docker
-   * exec is a memory problem, not just a slow one.
-   *
-   * Never throws, and a failure is NOT a verdict: an unreadable screenshot or an
-   * unparseable reply returns null, and the caller treats null as "no opinion"
-   * rather than as approval. Same rule as `verified` — a check that did not run
-   * must never read as a check that passed.
-   */
-  private async runVisionCritique(
-    exec: (cmd: string) => Promise<string>,
-    projectId: string,
-    screenshots: readonly { path: string | null }[],
-    onUsage?: ((u: RecordedUsage) => void) | undefined,
-  ): Promise<VisionVerdict | null> {
-    return await runVisionCritique(this, exec, projectId, screenshots, onUsage);
+  /** @see {@link runVisionCritique} — the implementation moved out of this class in T100. */
+  private async runVisionCritique(...args: Tail<Parameters<typeof runVisionCritique>>): ReturnType<typeof runVisionCritique> {
+    return await runVisionCritique(this, ...args);
   }
 
-  /**
-   * Is the FROZEN 3D scene library still the one the image shipped?
-   *
-   * One exec, no model call, no repair turn. `THREE_D_RULE`, the scene-match
-   * block and §3 of the `react-three-fiber` skill all now say the same thing —
-   * the 28-scene catalogue is frozen, pick the closest and brand it through
-   * `params` — but all three of those are PROMPT, and the one time it was
-   * measured the model wrote its own scene anyway and edited two frozen registry
-   * files to mount it. Nothing noticed, because the result typechecked, built and
-   * served a 200.
-   *
-   * This is what notices: `components/three/` in the workspace, hashed, against
-   * the identical directory baked into the image the workspace was staged from.
-   * See scene-baseline.ts for why the comparison is in-container (the API image
-   * carries no copy of the templates) and why "the check could not run" can never
-   * compute as a pass.
-   *
-   * REPORTED, NOT REPAIRED. There is no repair machinery to feed this to that
-   * would not make things worse: the only mechanical fix is deleting the model's
-   * scene and swapping the page to a catalogue one, which is a design decision
-   * about the user's page, and a repair turn told to "undo your scene" is as
-   * likely to hand-write a second one. So the finding goes to the user, on the
-   * stream, with the file names — the same posture the visual gate takes when it
-   * runs out of repair attempts, and the same one `collectPageWiringFinding`
-   * takes. It is a `scene_baseline` event so a caller can branch on it, and the
-   * log line is the machine-readable copy.
-   *
-   * WEB + 3D/animated ONLY. `standard` never stages `web-experience`, so there is
-   * no frozen library in the workspace to compare and the check would report its
-   * own absence on every plain build.
-   */
-  private async enforceSceneBaseline(spec: {
-    containerId: string;
-    projectId: string;
-    generationId: string;
-    workDir: string;
-    motionLevel?: MotionLevel | undefined;
-    onChunk?: ((text: string) => void) | undefined;
-    onEvent?: ((eventName: string, data: string) => void) | undefined;
-  }): Promise<void> {
-    return await enforceSceneBaseline(this, spec);
+  /** @see {@link enforceSceneBaseline} — the implementation moved out of this class in T100. */
+  private async enforceSceneBaseline(...args: Tail<Parameters<typeof enforceSceneBaseline>>): ReturnType<typeof enforceSceneBaseline> {
+    return await enforceSceneBaseline(this, ...args);
   }
 
   /**
@@ -3415,49 +3120,14 @@ export class SandboxPipelineService {
     return await enforceVisualVerify(this, spec);
   }
 
-  /**
-   * Did the model write the feature and leave the template's demo page in front
-   * of it?
-   *
-   * One exec, no model call. See `page-wiring-gate.ts` for why this combination
-   * — page byte-identical to its template AND new source under lib/components —
-   * is the signal, and why nothing the clean-build gate runs can see it.
-   *
-   * Runs as the WORKSPACE OWNER for the same reason every other gate exec does:
-   * `/app` is mode 1777 and `fs.protected_symlinks` refuses root the node_modules
-   * symlink. Nothing here follows that link, but sharing the rule keeps the
-   * exec-identity invariant in one place rather than one-per-caller.
-   */
-  private async collectPageWiringFinding(
-    containerId: string,
-    workDir: string,
-    template: string,
-    ctx: { projectId: string; generationId: string },
-  ): Promise<CleanBuildFinding | null> {
-    return await collectPageWiringFinding(this, containerId, workDir, template, ctx);
+  /** @see {@link collectPageWiringFinding} — the implementation moved out of this class in T100. */
+  private async collectPageWiringFinding(...args: Tail<Parameters<typeof collectPageWiringFinding>>): ReturnType<typeof collectPageWiringFinding> {
+    return await collectPageWiringFinding(this, ...args);
   }
 
-  /**
-   * Did the photos this run sourced actually reach the page?
-   *
-   * Runs as the WORKSPACE OWNER, for the same reason every other gate exec does
-   * (see collectPageWiringFinding): `/app` is mode 1777 and
-   * `fs.protected_symlinks` refuses root the node_modules symlink. Sharing the
-   * rule keeps the exec-identity invariant in one place.
-   *
-   * The host is derived from the assets themselves rather than hard-coded, so
-   * the check keeps matching if the image source is ever swapped. A malformed
-   * URL degrades to "no host to look for" and the probe simply reports zero
-   * remote references, which the finding's other two conjuncts still guard.
-   */
-  private async collectImageUsageFinding(
-    containerId: string,
-    workDir: string,
-    template: string,
-    assets: ImageAsset[],
-    ctx: { projectId: string; generationId: string },
-  ): Promise<CleanBuildFinding | null> {
-    return await collectImageUsageFinding(this, containerId, workDir, template, assets, ctx);
+  /** @see {@link collectImageUsageFinding} — the implementation moved out of this class in T100. */
+  private async collectImageUsageFinding(...args: Tail<Parameters<typeof collectImageUsageFinding>>): ReturnType<typeof collectImageUsageFinding> {
+    return await collectImageUsageFinding(this, ...args);
   }
 
   /**
@@ -3501,231 +3171,17 @@ export class SandboxPipelineService {
     onEvent?: ((engine: Lane, eventName: string, data: string) => void) | undefined;
     abortSignal?: AbortSignal | undefined;
   }): Promise<void> {
-    if (!shouldCheckTsOnly({ partial: spec.partial, companionBackend: spec.companionBackend })) {
-      return;
-    }
-    const workspaces = tsOnlyGateWorkspaces({
-      engines: spec.engines,
-      outputDirFor: spec.outputDirFor,
-    });
-    // Logged BEFORE the probes: the defect this replaces was invisible precisely
-    // because the only evidence of which workspace ran was buried in one
-    // `ts_only_check` line per call.
-    this.log.info(
-      {
-        projectId: spec.projectId,
-        generationId: spec.generationId,
-        workspaces: workspaces.map((w) => `${w.engine}:${w.workDir}`),
-      },
-      'ts_only_gate_targets',
-    );
-    for (const ws of workspaces) {
-      if (spec.abortSignal?.aborted) return;
-      const run = spec.perEngine.find((e) => e.engine === ws.engine);
-      const session = sameInvocationResumeSessionId(run);
-      await this.enforceTsOnlyServer({
-        containerId: spec.containerId,
-        bridgeIp: spec.bridgeIp,
-        port: spec.port,
-        projectId: spec.projectId,
-        generationId: spec.generationId,
-        userId: spec.userId,
-        platform: ws.engine === 'mobile' ? 'mobile' : 'web',
-        engine: ws.engine,
-        workDir: ws.workDir,
-        partial: spec.partial,
-        companionBackend: spec.companionBackend,
-        baseSha: spec.baseSha,
-        motionLevel: spec.motionLevelFor(ws.engine),
-        ...(session ? { resumeSessionId: session } : {}),
-        onChunk: (t) => spec.onChunk?.(ws.engine, t),
-        onEvent: (name, data) => spec.onEvent?.(ws.engine, name, data),
-        abortSignal: spec.abortSignal,
-      }).catch((err: unknown) => {
-        this.log.warn(
-          { err, projectId: spec.projectId, generationId: spec.generationId, workDir: ws.workDir },
-          'ts_only_gate_failed_continuing',
-        );
-        return undefined;
-      });
-    }
+    return await enforceTsOnlyEverywhereWeWrote(this, spec);
   }
 
-  /**
-   * Did this generation write server-side code in JavaScript? ONE workspace —
-   * `enforceTsOnlyEverywhereWeWrote` above decides which, and calls this per
-   * directory with that directory's own engine and session.
-   *
-   * Everything this platform emits on the server is TypeScript, including into a
-   * JavaScript repository — see `ts-only-gate.ts` for the import run that
-   * shipped a JavaScript backend and for the rule that now travels in the
-   * prompt. The prompt rule is necessary and not sufficient, so this is the
-   * deterministic net behind it.
-   *
-   * Its OWN small repair loop rather than a `CleanBuildFinding` handed to
-   * `enforceCleanBuild`, for one reason: the clean-build gate is web-only (a
-   * mobile app has no dev server to request pages from) and the reported defect
-   * was on a mobile-only run. The finding SHAPE is still the gate's, so it
-   * renders through `renderRepairPrompt` unchanged if it is ever routed there.
-   *
-   * Bounded exactly like `enforceBackendReady`: capped attempts, the same engine
-   * session carried across them, stop on cancel, stop on the spend cap. Failing
-   * SILENT is deliberate — a probe that cannot run must never manufacture a
-   * repair turn against code that is fine.
-   */
-  private async enforceTsOnlyServer(spec: {
-    containerId: string;
-    bridgeIp: string | null;
-    port: number;
-    projectId: string;
-    generationId: string;
-    userId: string;
-    platform: AstraPlatform;
-    engine: Lane;
-    workDir: string;
-    /** This run cloned the user's own repo (import / extend / partial). */
-    partial: boolean;
-    /** A `server/` workspace was staged for this run. */
-    companionBackend: boolean;
-    /** The cloned repo's base commit — what "we created it" is measured against. */
-    baseSha: string | null;
-    motionLevel?: MotionLevel | undefined;
-    resumeSessionId?: string | undefined;
-    onChunk?: ((text: string) => void) | undefined;
-    onEvent?: ((eventName: string, data: string) => void) | undefined;
-    abortSignal?: AbortSignal | undefined;
-  }): Promise<void> {
-    if (!shouldCheckTsOnly({ partial: spec.partial, companionBackend: spec.companionBackend })) {
-      return;
-    }
-    const exec = this.makeExec(spec.containerId, await this.detectWorkspaceUser(spec.containerId));
-    const probeOnce = async (): Promise<CleanBuildFinding | null> => {
-      try {
-        const out = await exec(buildTsOnlyProbe(spec.workDir, spec.baseSha));
-        const probe = parseTsOnlyProbe(out);
-        const finding = tsOnlyFinding(probe);
-        this.log.info(
-          {
-            projectId: spec.projectId,
-            generationId: spec.generationId,
-            workDir: spec.workDir,
-            mode: probe.mode,
-            inconclusive: probe.inconclusive,
-            createdJs: probe.createdJs.length,
-            offenders: serverJsOffenders(probe.createdJs).slice(0, 20),
-            finding: Boolean(finding),
-          },
-          'ts_only_check',
-        );
-        return finding;
-      } catch (err) {
-        this.log.warn(
-          { err, projectId: spec.projectId, generationId: spec.generationId, workDir: spec.workDir },
-          'ts_only_check_failed',
-        );
-        return null;
-      }
-    };
-
-    let finding = await probeOnce();
-    if (!finding) return;
-
-    const maxRepairs = this.config.agent.cleanBuildMaxRepairs;
-    let resumeSessionId = spec.resumeSessionId;
-    for (let attempt = 1; attempt <= maxRepairs; attempt++) {
-      if (spec.abortSignal?.aborted) return;
-      // Re-derive the paths from the probe rather than parsing them back out of
-      // the message: the repair prompt names every offender, the finding's
-      // message names the first few.
-      const out = await exec(buildTsOnlyProbe(spec.workDir, spec.baseSha)).catch(() => '');
-      const offenders = serverJsOffenders(parseTsOnlyProbe(out).createdJs);
-      if (offenders.length === 0) break;
-
-      spec.onChunk?.(
-        `[verify] server code was written in JavaScript — rewriting it in TypeScript (${attempt}/${maxRepairs})\n`,
-      );
-      const repair = await this.runOneEngineAstra({
-        bridgeIp: spec.bridgeIp,
-        port: spec.port,
-        containerId: spec.containerId,
-        engine: spec.engine,
-        platform: spec.platform,
-        motionLevel: spec.motionLevel,
-        projectId: spec.projectId,
-        generationId: spec.generationId,
-        userId: spec.userId,
-        prompt: renderTsOnlyRepairPrompt(offenders, attempt, maxRepairs),
-        stage: 'astra_repair',
-        outputDir: spec.workDir,
-        ...(resumeSessionId ? { resumeSessionId } : {}),
-        onChunk: spec.onChunk,
-        onEvent: spec.onEvent,
-        abortSignal: spec.abortSignal,
-      });
-      if (repair.killed) break;
-      // Same budget rule as the other gates: another repair round is the most
-      // expensive remaining option, and a cap breach mid-rewrite leaves the
-      // workspace worse off than the JavaScript we were replacing.
-      if (repair.spendCapped || repair.spendWinddown) {
-        this.log.warn(
-          {
-            projectId: spec.projectId,
-            generationId: spec.generationId,
-            attempt,
-            spendCapped: repair.spendCapped,
-          },
-          'ts_only_repair_stopping_on_budget',
-        );
-        break;
-      }
-      finding = await probeOnce();
-      if (!finding) {
-        this.log.info(
-          { projectId: spec.projectId, generationId: spec.generationId, attempt },
-          'ts_only_clean_after_repair',
-        );
-        return;
-      }
-      if (repair.sessionId && repair.contextTokens > 0) {
-        resumeSessionId =
-          sameInvocationResumeSessionId({
-            sessionId: repair.sessionId,
-            contextTokens: repair.contextTokens,
-          }) ?? undefined;
-      }
-    }
-
-    // UNRECOVERED. Logged, and said out loud once — the user is about to be
-    // handed a change-set that does not meet the platform's own contract, and a
-    // silent hand-off is how that gets mistaken for a finished build.
-    if (spec.abortSignal?.aborted) return;
-    this.log.warn(
-      {
-        projectId: spec.projectId,
-        generationId: spec.generationId,
-        workDir: spec.workDir,
-        message: finding?.message,
-      },
-      'ts_only_unrecovered',
-    );
-    spec.onChunk?.(
-      '[verify] Some server-side files were left in JavaScript — the platform writes TypeScript, ' +
-        'so tell me and I will convert them.\n',
-    );
+  /** @see {@link enforceTsOnlyServer} — the implementation moved out of this class in T100. */
+  private async enforceTsOnlyServer(...args: Tail<Parameters<typeof enforceTsOnlyServer>>): ReturnType<typeof enforceTsOnlyServer> {
+    return await enforceTsOnlyServer(this, ...args);
   }
 
-  /**
-   * Which paths the route gate should request.
-   *
-   * The home page alone misses the common case where a sub-page throws, so we
-   * read the App Router's own page files. Bounded by the gate itself; a failure
-   * degrades to probing `/`, which is what a single-route check would have done.
-   */
-  private async discoverProbeRoutes(
-    exec: (cmd: string) => Promise<string>,
-    workDir: string,
-  ): Promise<string[]> {
-    return await discoverProbeRoutes(exec, workDir);
+  /** @see {@link discoverProbeRoutes} — the implementation moved out of this class in T100. */
+  private async discoverProbeRoutes(...args: Parameters<typeof discoverProbeRoutes>): ReturnType<typeof discoverProbeRoutes> {
+    return await discoverProbeRoutes(...args);
   }
 
   /**
@@ -3877,246 +3333,35 @@ export class SandboxPipelineService {
     return await finalizeGeneration(this, process.env.FIGMA_FAITHFUL_HOME === '1', spec);
   }
 
-  /**
-   * docker exec helper: run a shell command in the container, return combined
-   * output. Optionally runs as a specific user.
-   *
-   * Preview boot MUST run as the engine's user (anton for web, dax for mobile),
-   * NOT root: the workspace (/app) and the engine's dev-server processes are
-   * owned by that user, and the sandbox container runs with CAP_KILL dropped —
-   * so a root exec CANNOT signal the engine's processes ("kill: Operation not
-   * permitted", cross-UID signal needs CAP_KILL) and `npm install` run as root
-   * churns the engine-owned node_modules into root ownership. Both broke
-   * preview boot: pkill never killed the engine's leftover dev server (it
-   * squatted the port serving a stale 500) and the dep install silently
-   * failed. Same-UID signalling + same-owner installs need the exec to BE that
-   * user — see `detectWorkspaceUser`. Left unset (root) for callers that only
-   * touch root-accessible paths.
-   */
-  /**
-   * P1 — restore the live preview after a turn that may have run a production build.
-   *
-   * `next build` writes into `.next`, the SAME directory the preview's `next dev`
-   * serves from. When a refine turn ran a bare `npm run build` against a LIVE preview
-   * the production chunk graph replaced the dev one underneath the running server:
-   * every route answered 500 (`Cannot find module './379.js'`), stylesheets 404'd,
-   * and it never self-healed (p5-admin-panel run-001).
-   *
-   * The templates now isolate verification builds into `.next-verify` via
-   * `NEXT_DIST_DIR`, so this is the SECOND line of defence — it covers projects
-   * generated before `build:verify` existed and any turn where the model ignored the
-   * instruction. Drop the throwaway dist dir, probe the dev server, and restart it if
-   * it is no longer serving. Best-effort throughout: nothing here fails the turn.
-   *
-   * FIX-4 (investigated: "preview goes black during/after refine on imported Vite
-   * projects"). `spec.previewPort` is the HOST-published port
-   * (project_containers.preview_port). This health check used to run
-   * `buildProbeCommand`/`isProbeUp` via `makeExec` — an IN-CONTAINER `docker exec
-   * curl 127.0.0.1:<hostPort>` — but nothing inside the container ever listens on
-   * the HOST port; the dev server binds its CONTAINER-INTERNAL port (3000, forced
-   * by pinDevServerToInternalPort), and the host port only exists as Docker's NAT
-   * mapping, reachable from the HOST side, never from inside the container's own
-   * network namespace. PREVIEW_PORT_MIN/MAX (8100-8200 by default) never coincides
-   * with 3000, so that probe was connection-refused on EVERY refine turn — read as
-   * "down" — which meant this unconditionally kill+relaunched the dev server (and
-   * ran out the 180s readiness wait) after literally every refine, successful or
-   * not. The platform's own Next templates hide this behind the template-backed
-   * fast-resume path (symlinked node_modules, preserved `.next/cache`), so the
-   * forced restart is a barely-noticeable flicker; an IMPORTED repo (Vite or
-   * otherwise) gets none of that — a genuinely cold `npm install` + first compile —
-   * so the SAME forced restart is slow and visibly "goes black", and can outright
-   * miss the readiness budget. This is very likely the real mechanism behind the
-   * reported symptom, not a Vite-specific build/dev-server collision: unlike
-   * `next dev`/`next build` (which share `.next/`), Vite's dev server does not read
-   * anything `vite build` writes (`dist/`), so no NEXT_DIST_DIR-style isolation
-   * exists to port over — see the investigation notes in the runbook.
-   *
-   * Fixed by reusing `probePreviewPortHealthy` — the same HOST-SIDE `fetch
-   * 127.0.0.1:<hostPort>` helper the P1/P2 boot checks and the mobile-lane watcher
-   * already use for "is this preview actually serving?" — instead of the
-   * in-container/wrong-port probe.
-   */
-  async restorePreviewAfterModelBuild(spec: {
-    containerId: string;
-    projectId: string;
-    /** Undefined ⇒ no dev server to protect; the cleanup still runs. */
-    previewPort?: number | undefined;
-    workDir?: string | undefined;
-    /** Every app dir to sweep — dual workspaces have two. */
-    cleanupDirs?: string[] | undefined;
-  }): Promise<void> {
-    return await restorePreviewAfterModelBuild(this, spec);
+  /** @see {@link restorePreviewAfterModelBuild} — the implementation moved out of this class in T100. */
+  async restorePreviewAfterModelBuild(...args: Tail<Parameters<typeof restorePreviewAfterModelBuild>>): ReturnType<typeof restorePreviewAfterModelBuild> {
+    return await restorePreviewAfterModelBuild(this, ...args);
   }
 
   makeExec(containerId: string, user?: string): (cmd: string) => Promise<string> {
     return makeExec(this, containerId, user);
   }
 
-  /**
-   * Owner of the generated workspace — the in-container user that wrote the
-   * files, which preview-boot execs must run as (see makeExec). In the Astra
-   * image this is always `astra` (uid 1100); the legacy `anton`/`dax` engine
-   * users no longer exist, so running a preview exec as them fails with
-   * "unable to find user anton: no matching entries in passwd file".
-   *
-   * NOTE: /app itself is root-owned + sticky world-writable (mode 1777), so we
-   * stat a file the engine wrote (package.json, else index.html) rather than the
-   * /app dir; falling back to the astra default when the workspace is empty.
-   */
-  async detectWorkspaceUser(containerId: string): Promise<string> {
-    return await detectWorkspaceUser(this, containerId);
+  /** @see {@link detectWorkspaceUser} — the implementation moved out of this class in T100. */
+  async detectWorkspaceUser(...args: Tail<Parameters<typeof detectWorkspaceUser>>): ReturnType<typeof detectWorkspaceUser> {
+    return await detectWorkspaceUser(this, ...args);
   }
 
-  /**
-   * Greenfield scaffold: stage the starter template for `engine` into `outputDir`
-   * so the model customizes a REAL, buildable project (Next.js App Router for web,
-   * Expo for mobile) instead of improvising a bare static file — which produced no
-   * package.json, so dehydrate aborted ("missing sentinel") and no preview booted.
-   *
-   * Runs AS agent: the hardened container's root holds no CAP_CHOWN, so files must
-   * be created already-owned by the engine user; a `cp` by astra does that, and
-   * /app is mode 1777 so astra can write it. The 478 MB frozen node_modules is
-   * SYMLINKED (not copied) to the shared read-only template — validated that
-   * `next build` runs fine against it, and it keeps staging near-instant. The
-   * template ships its own AGENTS.md which opencode auto-reads to steer the build.
-   *
-   * No-op when outputDir already has a package.json (resume / iterative /
-   * partial-clone runs keep their existing code) or the template is missing.
-   * Non-fatal on error: the engine can still scaffold from scratch (lower quality).
-   *
-   * `motionLevel` is the composer's standard/animated/3D selector (web-only —
-   * the caller forces 'standard' for a mobile engine). 'animated'/'3d' stage the
-   * `web-experience` template (pre-built motion + 3D component library) and take
-   * precedence over the plain DB template — UNLESS `adminPanel` is set. A hosted
-   * admin panel edits real rows through `lib/db/schema.ts`, which only
-   * `web-crud-db` ships (`web-experience` has none), so for an admin-panel build
-   * the DB template wins over motion — mirroring `webScaffoldFor`, which already
-   * gives `adminPanel` this same precedence for the PROMPT's scaffold text. Before
-   * this fix the two disagreed (prompt said DB scaffold via webScaffoldFor's
-   * adminPanel check, disk got web-experience via this function's motion-first
-   * check), which is why an admin-panel build with motion on shipped no DB
-   * scaffold and `provisioned:false`.
-   *
-   * `web-crud-db` ships gsap (the 'animated' tier's library) but NOT three.js —
-   * so an admin-panel build downgrades a requested '3d' to 'animated' rather than
-   * silently ordering react-three-fiber code into a workspace that never
-   * installed it (an offline sandbox, so the import would fail the build).
-   * 'animated' itself is NOT downgraded — the DB scaffold's preamble already
-   * documents `components/motion/*`. See `motionDowngradedForDatabase` below.
-   */
-  /**
-   * Run the motion/3D static gates over the app's OWN source and return an
-   * LLM-actionable repair block (empty string = clean).
-   *
-   * These catch what `tsc`/`npm run build` structurally cannot: hand-rolled
-   * WebGL/animation instead of composition (fragile + reintroduces the
-   * reduced-motion/SSR bugs the curated components already solve), and any
-   * remote asset URL — fatal offline, where it hangs `<Suspense>` forever with
-   * NO error, so the build stays green and the page renders blank.
-   *
-   * Cheap by construction: one `find`+`cat` exec, then pure in-process regex.
-   * Reads only the app's own `.ts/.tsx` (node_modules/.next excluded) and skips
-   * the curated library itself, which is legitimately allowed to touch three/gsap.
-   * BEST-EFFORT: any failure returns '' so a gate problem can never fail a
-   * generation that already built successfully.
-   */
-  private async collectMotionGateFindings(
-    containerId: string,
-    outputDir: string,
-    ctx: { projectId: string; generationId: string; engine: Lane },
-  ): Promise<string> {
-    return await collectMotionGateFindings(this, containerId, outputDir, ctx);
+  /** @see {@link collectMotionGateFindings} — the implementation moved out of this class in T100. */
+  private async collectMotionGateFindings(...args: Tail<Parameters<typeof collectMotionGateFindings>>): ReturnType<typeof collectMotionGateFindings> {
+    return await collectMotionGateFindings(this, ...args);
   }
 
   // ─── AI scroll-video hero (host-side media production) ────────────────────
 
-  /**
-   * Everything the SYNCHRONOUS half of the scroll-video feature does: decide
-   * whether this build wants a cinematic hero, secure a source image (asking the
-   * user which photo when we can), stage that image as `poster.webp` so the
-   * component has something to paint immediately, and hand back the prompt block
-   * plus a FIRE-AND-FORGET promise for the expensive half.
-   *
-   * NEVER THROWS and never blocks the build on a media failure: every exit
-   * returns `{ promptBlock: '', job: null }`, which leaves the generation
-   * byte-identical to one where the feature does not exist. The one deliberately
-   * blocking step is `askImageChoice` (≤5 min, fail-open) — it is a user question,
-   * exactly like the pre-build ambiguity gate, and the container sits idle for its
-   * duration by design.
-   *
-   * Called ONCE per generation, by the web engine's owner — see the call site.
-   */
-  private async prepareScrollVideoHero(spec: {
-    projectId: string;
-    generationId: string;
-    containerId: string;
-    prompt: string;
-    /** `/app` (single) or `/app/website` (dual) — the Next.js app root. */
-    webOutputDir: string;
-    attachments?: AttachmentRecord[] | undefined;
-    questionEmitter?: QuestionEmitter | undefined;
-    abortSignal?: AbortSignal | undefined;
-    /**
-     * The film was authorised by an act OUTSIDE the brief (the composer switch
-     * or an answer). Passed to the classifier so it describes the shot instead
-     * of re-deciding whether there should be one — see `filmAlreadyRequested`.
-     */
-    filmRequestedOutsideBrief?: boolean | undefined;
-    /**
-     * Tally of what fal was paid for, MUTATED here at the real spend points.
-     * Read by the caller when it assembles the run's reported cost.
-     */
-    mediaSpend?: MediaSpendCounts | undefined;
-    /** Billing hook — see runGenerationInWarmContainer's spec. */
-    onMediaClipGenerated?: (() => void) | undefined;
-    onChunk?: ((text: string) => void) | undefined;
-  }): Promise<{ promptBlock: string; job: Promise<void> | null }> {
-    return await prepareScrollVideoHero(this, spec);
+  /** @see {@link prepareScrollVideoHero} — the implementation moved out of this class in T100. */
+  private async prepareScrollVideoHero(...args: Tail<Parameters<typeof prepareScrollVideoHero>>): ReturnType<typeof prepareScrollVideoHero> {
+    return await prepareScrollVideoHero(this, ...args);
   }
 
-  /**
-   * Pick the still image the clip is generated FROM, and return its bytes for
-   * the immediate poster.
-   *
-   * THREE sources, in the priority order encoded by `planHeroImageSource`
-   * (services/media/hero-image-source.ts — pure, and tested there):
-   *   1. The user's OWN attached image — they already told us what to show, so
-   *      asking them to choose a stock photo instead would be absurd. Inlined as
-   *      a `data:` URI (fal accepts one for `image_url`) and capped, because a
-   *      very large attachment makes the fal request itself the failure mode.
-   *   2. A GENERATED KEYFRAME (A1) from the planner's photographic brief, when
-   *      image generation is enabled. NO image-choice question on this path:
-   *      generation returns ONE image made to the brief, so there is nothing to
-   *      choose between and fabricating four candidates would be a lie.
-   *   3. Unsplash candidates for the planner's query, with a BLOCKING pick when
-   *      there is a real choice to make and an emitter to ask through.
-   *
-   * Every failure in (1) or (2) falls through to (3) WITH its question intact —
-   * a degraded hero must be the full stock experience, not a silently worse one.
-   *
-   * Returns null when nothing usable was found. Never throws.
-   */
-  private async sourceScrollVideoImage(
-    intent: { subject: string; imageQuery: string; imagePrompt: string },
-    workDir: string,
-    spec: {
-      projectId: string;
-      generationId: string;
-      attachments?: AttachmentRecord[] | undefined;
-      questionEmitter?: QuestionEmitter | undefined;
-      abortSignal?: AbortSignal | undefined;
-      /** Tally of fal purchases — incremented when an image is generated. */
-      mediaSpend?: MediaSpendCounts | undefined;
-      onChunk?: ((text: string) => void) | undefined;
-    },
-  ): Promise<{
-    imageUrl: string;
-    posterBytes: Buffer;
-    source: 'attachment' | 'generated' | 'unsplash';
-    /** Unsplash credit line for the chosen photo; absent for the other sources. */
-    attribution?: string;
-  } | null> {
-    return await sourceScrollVideoImage(this, intent, workDir, spec);
+  /** @see {@link sourceScrollVideoImage} — the implementation moved out of this class in T100. */
+  private async sourceScrollVideoImage(...args: Tail<Parameters<typeof sourceScrollVideoImage>>): ReturnType<typeof sourceScrollVideoImage> {
+    return await sourceScrollVideoImage(this, ...args);
   }
 
   /**
@@ -4170,51 +3415,19 @@ export class SandboxPipelineService {
     return await produceAndStageScrollVideo(this, spec, ctx);
   }
 
-  /**
-   * Is `containerId` still THIS project's live sandbox?
-   *
-   * Two independent checks, because either alone is insufficient: the docker
-   * inspect catches a stopped/removed container, and the project_containers row
-   * catches a warm container that was released and re-claimed by a DIFFERENT
-   * project (staging media into that one would drop stray files into a stranger's
-   * workspace). A missing row is treated as "no contradicting evidence" — the row
-   * is written at claim time, but a DB hiccup must not disable staging on its own.
-   */
-  async mediaContainerIsLive(projectId: string, containerId: string): Promise<boolean> {
-    return await mediaContainerIsLive(this, projectId, containerId);
+  /** @see {@link mediaContainerIsLive} — the implementation moved out of this class in T100. */
+  async mediaContainerIsLive(...args: Tail<Parameters<typeof mediaContainerIsLive>>): ReturnType<typeof mediaContainerIsLive> {
+    return await mediaContainerIsLive(this, ...args);
   }
 
-  /**
-   * Push media bytes into the container at container-absolute paths.
-   *
-   * Same mechanism the attachment staging uses (AttachmentService.
-   * stageAttachmentsIntoAssets): a tar of buffers pushed through dockerode
-   * `putArchive` at `/app`, with an EXPLICIT directory entry for every path
-   * segment — `public/media/hero` does not exist yet on a fresh workspace and
-   * this module never relies on the extractor auto-vivifying parents.
-   *
-   * Inherits that path's ownership trade-off too: the tar builder bakes uid/gid 0,
-   * so files land root-owned and mode 644. That is correct here — Next.js only
-   * needs to READ them out of `public/`, and the model never edits them.
-   */
-  async stageMediaFiles(
-    containerId: string,
-    files: Array<{ containerPath: string; content: Buffer }>,
-  ): Promise<void> {
-    return await stageMediaFiles(this, containerId, files);
+  /** @see {@link stageMediaFiles} — the implementation moved out of this class in T100. */
+  async stageMediaFiles(...args: Tail<Parameters<typeof stageMediaFiles>>): ReturnType<typeof stageMediaFiles> {
+    return await stageMediaFiles(this, ...args);
   }
 
-  /**
-   * Write the interpreted brief to `.vessel/brief.md` in the workspace.
-   *
-   * Under the workspace root on purpose, so the dehydrate/hydrate cycle carries
-   * it for free — the same reason the opencode session DB lives there. Written
-   * through a heredoc rather than an echo so quotes and newlines in the prose
-   * survive intact. Best-effort: losing it costs a later refinement some context,
-   * never the build.
-   */
-  private async persistProjectBrief(containerId: string, outputDir: string, brief: string): Promise<void> {
-    return await persistProjectBrief(this, containerId, outputDir, brief);
+  /** @see {@link persistProjectBrief} — the implementation moved out of this class in T100. */
+  private async persistProjectBrief(...args: Tail<Parameters<typeof persistProjectBrief>>): ReturnType<typeof persistProjectBrief> {
+    return await persistProjectBrief(this, ...args);
   }
 
   async stageStarterTemplate(
@@ -4241,100 +3454,29 @@ export class SandboxPipelineService {
     );
   }
 
-  /**
-   * FIX-H2 — stage the SOURCE app's own data files into `/app/.source/<path>` as
-   * read-only reference material for a conversion.
-   *
-   * Why this exists: a conversion is a greenfield rebuild driven by the prompt
-   * ALONE, and the prompt's source-data digest is bounded (≈60 rows × a few
-   * fields), so it can carry which items exist but never their bodies. Run-003
-   * reproduced all 10 source meal titles character-for-character and then
-   * invented every body — wrong durations, no matching ingredients or steps — and
-   * shipped `imageUrl: ''` on all 10. Full bodies don't fit a prompt; files do.
-   *
-   * Why `.source` specifically: it mirrors `.figma`, the existing staged-context
-   * dir, and inherits its whole disposal story — excluded from the artifact zip
-   * and from the volume dehydrate, and removed before dehydrate — so it never
-   * reaches the user's download, their repo, or a resumed workspace. A leading
-   * dot also keeps it out of the build: TypeScript's `include` globs do not match
-   * dot-prefixed directories, and Next/Metro only compile what is imported, so a
-   * tree of foreign (possibly React-Native) source files sitting at the workspace
-   * root cannot break `tsc` or the dev server.
-   *
-   * Best-effort: staging failure degrades to the digest-only behaviour that
-   * shipped run-003 rather than failing the generation.
-   */
-  private async stageConversionSourceData(
-    containerId: string,
-    files: Array<{ path: string; content: string }>,
-    ctx: { projectId: string; generationId: string; onChunk?: (t: string) => void },
-  ): Promise<void> {
-    return await stageConversionSourceData(this, containerId, files, ctx);
+  /** @see {@link stageConversionSourceData} — the implementation moved out of this class in T100. */
+  private async stageConversionSourceData(...args: Tail<Parameters<typeof stageConversionSourceData>>): ReturnType<typeof stageConversionSourceData> {
+    return await stageConversionSourceData(this, ...args);
   }
 
-  /**
-   * Stage the companion Node backend template into `<appDir>/server` for a
-   * data-driven mobile app. Mirrors stageStarterTemplate: copies the source
-   * (except node_modules) only when greenfield, and symlinks node_modules to the
-   * read-only baked template in either case (so a resumed workspace — which
-   * excludes node_modules from its volume — still resolves the backend's deps).
-   */
-  private async stageMobileBackendTemplate(
-    containerId: string,
-    appDir: string,
-    ctx: { projectId: string; generationId: string; onChunk?: (t: string) => void },
-  ): Promise<void> {
-    return await stageMobileBackendTemplate(this, containerId, appDir, ctx);
+  /** @see {@link stageMobileBackendTemplate} — the implementation moved out of this class in T100. */
+  private async stageMobileBackendTemplate(...args: Tail<Parameters<typeof stageMobileBackendTemplate>>): ReturnType<typeof stageMobileBackendTemplate> {
+    return await stageMobileBackendTemplate(this, ...args);
   }
 
-  /**
-   * D4 — inject a COMMITTED API client into a cloned repo so the delivered PR is
-   * actually wired to the generated backend.
-   *
-   * Why a source file and not just `.env`: `collectChangeSet` builds the PR from
-   * `git ls-files --others --exclude-standard`, and practically every JS/Expo/Next
-   * repo gitignores `.env*` — so the base URL we write at preview boot is filtered
-   * straight out of the PR and the user receives a `server/` folder their app never
-   * calls. A `.ts` module is never gitignored, so the URL survives as a baked
-   * DEFAULT (still overridable by NEXT_PUBLIC_API_URL / EXPO_PUBLIC_API_URL when
-   * they deploy the server themselves). `.env.example` is written alongside as
-   * documentation, and change-set.ts force-includes that one path.
-   *
-   * Runs at STAGING time, before the agent starts, for two reasons: the URL is
-   * already known (`api-<projectId>` is port-independent behind the proxy), and the
-   * agent must be able to import a file that exists while it typechecks.
-   *
-   * Never clobbers the user's own `lib/api.ts` — falls back to
-   * `lib/backend-api.ts`. Returns the repo-relative path written (null on failure,
-   * which degrades to a generic prompt rather than failing the run).
-   */
-  private async stagePartialApiClient(
-    containerId: string,
-    appDir: string,
-    projectId: string,
-    backendPort: number | null,
-  ): Promise<string | null> {
-    return await stagePartialApiClient(this, containerId, appDir, projectId, backendPort);
+  /** @see {@link stagePartialApiClient} — the implementation moved out of this class in T100. */
+  private async stagePartialApiClient(...args: Tail<Parameters<typeof stagePartialApiClient>>): ReturnType<typeof stagePartialApiClient> {
+    return await stagePartialApiClient(this, ...args);
   }
 
-  /** True when the workspace is an Expo (React Native) project — package.json lists `expo`. */
-  async isExpoApp(
-    exec: (cmd: string) => Promise<string>,
-    workDir = '/app',
-  ): Promise<boolean> {
-    return await isExpoApp(exec, workDir);
+  /** @see {@link isExpoApp} — the implementation moved out of this class in T100. */
+  async isExpoApp(...args: Parameters<typeof isExpoApp>): ReturnType<typeof isExpoApp> {
+    return await isExpoApp(...args);
   }
 
-  /**
-   * Re-point a dev-server strategy from the default `/app` workspace to `workDir`
-   * (e.g. `/app/website` for the web app of a dual web+mobile run). chooseDevServer
-   * / commandFromTechStack hardcode `/app` in both `cwd` and the shell command
-   * (`/app/frontend`, `/app/.dev.log`, …); this rewrites those literal `/app`
-   * references so the same strategy boots from the named subfolder. A no-op when
-   * workDir is `/app`.
-   */
-  retargetStrategyCwd(strategy: DevServerStrategy, workDir: string): DevServerStrategy {
-    return retargetStrategyCwd(strategy, workDir);
+  /** @see {@link retargetStrategyCwd} — the implementation moved out of this class in T100. */
+  retargetStrategyCwd(...args: Parameters<typeof retargetStrategyCwd>): ReturnType<typeof retargetStrategyCwd> {
+    return retargetStrategyCwd(...args);
   }
 
   /**
@@ -4426,172 +3568,39 @@ export class SandboxPipelineService {
    */
   readonly terminalEmitted = new Set<string>();
 
-  /**
-   * The `is_refinement` value every ledger row of one generation must share.
-   *
-   * Precedence: what the caller stated > what the first turn of this generation
-   * already latched > the persisted-session heuristic. The heuristic is last
-   * because it is only trustworthy BEFORE this generation has written a session
-   * id of its own — see the note on `resumeSessionId` in `runOneEngineAstra`.
-   */
-  private resolveRefinementTag(
-    generationId: string,
-    explicit: boolean | undefined,
-    resumeSessionId: string | null | undefined,
-  ): boolean {
-    return resolveRefinementTag(this, generationId, explicit, resumeSessionId);
+  /** @see {@link resolveRefinementTag} — the implementation moved out of this class in T100. */
+  private resolveRefinementTag(...args: Tail<Parameters<typeof resolveRefinementTag>>): ReturnType<typeof resolveRefinementTag> {
+    return resolveRefinementTag(this, ...args);
   }
 
-  /**
-   * ONE greppable line per generation, on EVERY exit path.
-   *
-   * The pipeline already logged `generation_cost_total` — but only on the
-   * success path, after the audit turn and the media settle. The `cancelled`
-   * and `timed_out` early returns skipped it entirely, so a run that stopped was
-   * a run with no terminal record: `warm_generation_complete` never ran either,
-   * and the only trace left was whatever partial rows reached the ledger. A run
-   * that did not finish is exactly the one someone comes looking for.
-   *
-   * `reason` is always present, so `grep generation_terminal` gives one line per
-   * generation and the outcome is a field rather than an event name. Never
-   * throws — a log line is not worth failing a generation over.
-   */
-  logGenerationTerminal(input: {
-    projectId: string;
-    generationId: string;
-    userId?: string | null;
-    /**
-     * `container_lost` is a distinct member rather than a flavour of `failed`
-     * because the two need different responses. `failed` means the generated code
-     * or the engine is at fault and the run is worth reading; `container_lost`
-     * means OUR sandbox went away underneath a run that may have been going
-     * perfectly, and the thing to look at is the pool, not the prompt. It was
-     * indistinguishable from `completed` until 2026-08-03.
-     */
-    reason: 'completed' | 'failed' | 'cancelled' | 'timed_out' | 'container_lost';
-    startedAt: number;
-    perEngine: ReadonlyArray<{ llmUsd?: number | undefined; tokens?: RunTokenTotals | undefined }>;
-    mediaUsd?: number;
-    /**
-     * Ledger-derived totals, when the caller has them.
-     *
-     * Preferred over summing `perEngine`, which only sees the engine runs the
-     * caller happens to hold — not the plan turn, the repair turns each gate
-     * ran and discarded, or the pre-engine side calls. On generation d2c13c7d
-     * that difference was $0.16231 reported against $0.239302 spent.
-     */
-    total?: { llmUsd: number; tokens: RunTokenTotals } | undefined;
-  }): void {
-    return logGenerationTerminal(this, input);
+  /** @see {@link logGenerationTerminal} — the implementation moved out of this class in T100. */
+  logGenerationTerminal(...args: Tail<Parameters<typeof logGenerationTerminal>>): ReturnType<typeof logGenerationTerminal> {
+    return logGenerationTerminal(this, ...args);
   }
 
-  /**
-   * The generation's FINAL totals, read back from the ledger.
-   *
-   * `logGenerationTerminal` falls back to summing `perEngine` when no `total`
-   * is supplied, and `perEngine` only holds the engine runs the caller happens
-   * to be holding — not the plan turn, not the repair turns each gate ran and
-   * discarded, not the pre-engine side calls. On the cancelled/timed-out early
-   * returns that fallback was ALL there was, which is why web run-4 reported
-   * 58% of what it actually spent. Call this AFTER `flushPipelineSideCalls` so
-   * the rows it reads are complete.
-   *
-   * Returns undefined when there is no ledger, the read fails, or the
-   * generation has no rows — every one of which means "keep the old fallback",
-   * never "report zero".
-   */
-  private async terminalTotals(
-    generationId: string,
-    userId?: string | null,
-  ): Promise<{ llmUsd: number; tokens: RunTokenTotals } | undefined> {
-    return await terminalTotals(this, generationId, userId);
+  /** @see {@link terminalTotals} — the implementation moved out of this class in T100. */
+  private async terminalTotals(...args: Tail<Parameters<typeof terminalTotals>>): ReturnType<typeof terminalTotals> {
+    return await terminalTotals(this, ...args);
   }
 
-  /**
-   * The safety net that guarantees a `generation_terminal` line for runs that
-   * end in a way none of the pipeline's straight-line emit sites can see.
-   *
-   * `runGenerationInWarmContainer` and `runRefinementAstra` emit their terminal
-   * event from four straight-line early returns, all of them AFTER the engine
-   * promises settle. Anything that throws before that point — a gate, a
-   * hydrate, a staging step, or an abort that surfaces as a rejection rather
-   * than as `killed: true` — unwinds past every one of them, and the route's
-   * catch records `failed_pipeline` without ever emitting a terminal event or
-   * draining the side-call recorder. Web run-4 (eee44259) ended exactly that
-   * way: no terminal event of ANY class, and 42% of the spend still sitting in
-   * an undrained recorder.
-   *
-   * Call this from the route's `finally`, unconditionally. It is a no-op when
-   * the pipeline already emitted (the `terminalEmitted` latch), and otherwise
-   * flushes the ledger FIRST and emits with the real totals — so the numbers on
-   * the line are the ones the run actually spent, read after the engine stopped
-   * rather than when the status flipped.
-   */
-  async ensureGenerationTerminal(input: {
-    projectId: string;
-    generationId: string;
-    userId?: string | null;
-    /** What the route believes happened. Only used if nothing was emitted yet. */
-    reason: 'completed' | 'failed' | 'cancelled' | 'timed_out' | 'container_lost';
-    startedAt: number;
-  }): Promise<void> {
-    return await ensureGenerationTerminal(this, input);
+  /** @see {@link ensureGenerationTerminal} — the implementation moved out of this class in T100. */
+  async ensureGenerationTerminal(...args: Tail<Parameters<typeof ensureGenerationTerminal>>): ReturnType<typeof ensureGenerationTerminal> {
+    return await ensureGenerationTerminal(this, ...args);
   }
 
-  /**
-   * A usage sink for a non-engine model call made inside the pipeline (the
-   * image-to-app vision pre-pass, the scroll-video media planner).
-   *
-   * Returns undefined when there is no ledger wired, which makes every call site
-   * a plain optional-spread and keeps this from being a reason a generation
-   * fails. Rows are flushed once, by `flushPipelineSideCalls`.
-   */
-  sideCallSink(
-    ctx: { generationId: string; projectId: string; userId: string; isRefinement?: boolean },
-    stage: SpendStage,
-  ): ((u: RecordedUsage) => void) | undefined {
-    return sideCallSink(this, ctx, stage);
+  /** @see {@link sideCallSink} — the implementation moved out of this class in T100. */
+  sideCallSink(...args: Tail<Parameters<typeof sideCallSink>>): ReturnType<typeof sideCallSink> {
+    return sideCallSink(this, ...args);
   }
 
-  /**
-   * Write this generation's pipeline-side calls to the ledger and drop the
-   * recorder. Best-effort and idempotent — a second call finds nothing to do.
-   */
-  async flushPipelineSideCalls(generationId: string, projectId: string): Promise<void> {
-    return await flushPipelineSideCalls(this, generationId, projectId);
+  /** @see {@link flushPipelineSideCalls} — the implementation moved out of this class in T100. */
+  async flushPipelineSideCalls(...args: Tail<Parameters<typeof flushPipelineSideCalls>>): ReturnType<typeof flushPipelineSideCalls> {
+    return await flushPipelineSideCalls(this, ...args);
   }
 
-  /**
-   * Which layout a RESUMED workspace actually has, decided AFTER hydrate.
-   *
-   * A DUAL (web+mobile) project lays its two apps out as `/app/website` +
-   * `/app/mobile-app`, so a resume that boots from `/app` finds no package.json
-   * there — `chooseDevServer` returns the 'none' strategy and the resume yields
-   * no preview at all. The `projects.engine` row is the DECLARED source of truth
-   * ('both'), but it can be null or stale for a project whose engine was never
-   * written back, so the hydrated filesystem gets the final say: the app dirs
-   * that are actually on disk are the ones we can boot.
-   *
-   * Degraded-safe — any probe failure reports the single `/app` layout, which is
-   * exactly the pre-existing behaviour.
-   */
-  async detectResumeLayout(
-    containerId: string,
-    projectId: string,
-  ): Promise<{
-    isDual: boolean;
-    webDir: string;
-    mobileDir: string | null;
-    /**
-     * The cloned repo's OWN backend workspace, hoisted to a sibling by the
-     * restructure. Reported (and persisted by the dehydrate, which now enumerates
-     * `backend` as an app root) but NOT booted: the platform boots the companion
-     * `<appDir>/server` it generated itself, and starting a user's arbitrary
-     * backend is a separate concern from getting the layout right.
-     */
-    backendDir: string | null;
-  }> {
-    return await detectResumeLayout(this, containerId, projectId);
+  /** @see {@link detectResumeLayout} — the implementation moved out of this class in T100. */
+  async detectResumeLayout(...args: Tail<Parameters<typeof detectResumeLayout>>): ReturnType<typeof detectResumeLayout> {
+    return await detectResumeLayout(this, ...args);
   }
 
   async hydrateAndBootPreview(
@@ -4605,153 +3614,39 @@ export class SandboxPipelineService {
     return await hydrateAndBootPreview(this, containerId, projectId, userId, previewPort, backendPort);
   }
 
-  /** The real body of {@link hydrateAndBootPreview}; wrapped there for timing. */
-  private async hydrateAndBootPreviewInner(
-    containerId: string,
-    projectId: string,
-    userId: string,
-    previewPort: number,
-    backendPort?: number,
-  ): Promise<string | null> {
-    return await hydrateAndBootPreviewInner(this, containerId, projectId, userId, previewPort, backendPort);
+  /** @see {@link hydrateAndBootPreviewInner} — the implementation moved out of this class in T100. */
+  private async hydrateAndBootPreviewInner(...args: Tail<Parameters<typeof hydrateAndBootPreviewInner>>): ReturnType<typeof hydrateAndBootPreviewInner> {
+    return await hydrateAndBootPreviewInner(this, ...args);
   }
 
-  /**
-   * FIX-1a — bounded late-registration watcher for a dual project's mobile lane.
-   *
-   * `waitForDevServerReady`'s 180s budget is right for the common case, but a
-   * cold Metro re-bundle on a fresh resume container has been observed taking
-   * 42-161s PER ATTEMPT — comfortably able to blow the budget without the lane
-   * being dead, because `bootPreviewBestEffort`'s launch is SUPERVISED
-   * (launchSupervisedDevServer / dev-server.sh): the `expo start --web` process
-   * keeps running (and restarting on crash) after the caller here gives up
-   * waiting on it. Resume must not block on that — the web lane's UX is
-   * unchanged — so instead of leaving `mobilePreviewUrl` null forever, keep
-   * polling the host-published port in the background and register the lane
-   * the INSTANT it answers. This mirrors the P1 web early-register pattern
-   * (earlyRegisterPreviewWhenHealthy), just triggered from the LATE side of a
-   * failed readiness wait instead of the early side of a fresh boot.
-   *
-   * At most one watcher runs per project (`mobileLaneWatchers`, keyed by
-   * projectId): arming a new one cancels whatever was still running — see
-   * cancelMobileLaneWatcher, called both here and up front in
-   * hydrateAndBootPreview. There is no separate hook into the container
-   * stop/reap paths (stopContainerForInactivity / stopProjectContainer /
-   * deleteProjectContainer, all in container.service.ts, none of which this
-   * service reaches into): every tick re-reads the live ContainerState FIRST
-   * and self-cancels the moment it no longer matches the container this
-   * watcher was armed for — a stop/reap (status flips off 'running') or a
-   * fresh resume (a new containerId) both make that true within one poll
-   * interval. That bounds the leak to MOBILE_LANE_WATCHER_POLL_MS, not to the
-   * container's lifetime, and the outer MOBILE_LANE_WATCHER_MAX_MS deadline
-   * bounds it further even if nothing ever stops the container at all.
-   */
-  armMobileLaneWatcher(
-    projectId: string,
-    containerId: string,
-    mobilePort: number,
-    opts: { maxWaitMs?: number; pollIntervalMs?: number } = {},
-  ): void {
-    return armMobileLaneWatcher(this, projectId, containerId, mobilePort, opts);
+  /** @see {@link armMobileLaneWatcher} — the implementation moved out of this class in T100. */
+  armMobileLaneWatcher(...args: Tail<Parameters<typeof armMobileLaneWatcher>>): ReturnType<typeof armMobileLaneWatcher> {
+    return armMobileLaneWatcher(this, ...args);
   }
 
-  /** Idempotent — a no-op when no watcher is running for this project. */
-  cancelMobileLaneWatcher(projectId: string): void {
-    return cancelMobileLaneWatcher(this, projectId);
+  /** @see {@link cancelMobileLaneWatcher} — the implementation moved out of this class in T100. */
+  cancelMobileLaneWatcher(...args: Tail<Parameters<typeof cancelMobileLaneWatcher>>): ReturnType<typeof cancelMobileLaneWatcher> {
+    return cancelMobileLaneWatcher(this, ...args);
   }
 
-  /**
-   * Mark a project FAILED because its workspace produced no preview on ANY lane —
-   * either nothing was bootable (`WorkspaceNotBootableError`) or the dev server
-   * never became ready inside its readiness budget.
-   *
-   * Called from BOTH terminal checks: the resume path's (after hydrate) and the
-   * GENERATION path's in finalizeGeneration. Both need the same outcome — with
-   * nothing serving there is nothing for the client to poll into, so the row must
-   * be terminal or the UI spins on "Starting your preview…" forever.
-   *
-   * Best-effort exactly like the cancel path's terminal write: `projectsRepo` is
-   * optional on this service, and a repository failure must never turn a
-   * degraded-but-live run into a thrown one. The log line is the backstop when
-   * the write itself is what failed.
-   */
-  async failUnbootableWorkspace(
-    projectId: string,
-    containerId: string,
-    webDir: string,
-    cause: unknown,
-  ): Promise<void> {
-    return await failUnbootableWorkspace(this, projectId, containerId, webDir, cause);
+  /** @see {@link failUnbootableWorkspace} — the implementation moved out of this class in T100. */
+  async failUnbootableWorkspace(...args: Tail<Parameters<typeof failUnbootableWorkspace>>): ReturnType<typeof failUnbootableWorkspace> {
+    return await failUnbootableWorkspace(this, ...args);
   }
 
-  /**
-   * FIX-A4 — is a dev server / bundler still RUNNING inside this container?
-   *
-   * Only lines carrying DEV_PROC_SENTINEL count, so an `exec` that returns
-   * something unrelated can never be mistaken for a live process. "No" is the
-   * conservative answer and preserves the pre-fix behaviour (latch immediately),
-   * so every failure mode here degrades toward the old semantics rather than
-   * toward a project that never reaches a terminal state.
-   */
-  private async devServerProcessAlive(containerId: string): Promise<boolean> {
-    return await devServerProcessAlive(this, containerId);
+  /** @see {@link devServerProcessAlive} — the implementation moved out of this class in T100. */
+  private async devServerProcessAlive(...args: Tail<Parameters<typeof devServerProcessAlive>>): ReturnType<typeof devServerProcessAlive> {
+    return await devServerProcessAlive(this, ...args);
   }
 
-  /**
-   * FIX-A3/A4 — the gate in front of `failUnbootableWorkspace`.
-   *
-   * A readiness budget expiring is a statement about a DEADLINE, not about the
-   * app. Production run 2d464e3b latched
-   * `workspace_not_bootable_failing_project` on a mobile generation whose Expo
-   * server answered 200 seconds later and is answering still — the readiness
-   * wait had killed a Metro cold-bundle at 37.3%. Two cheap checks separate that
-   * case from a genuinely dead workspace:
-   *
-   *   1. Probe the port once more. The app very often came up in the gap between
-   *      the throw and this line.
-   *   2. Ask whether a dev server is still RUNNING. If it is, the honest state is
-   *      "preview pending", not "failed" — the supervised launch keeps bundling
-   *      after the caller stops waiting on it — so hand the lane to a bounded
-   *      background watcher (the same shape `armMobileLaneWatcher` already uses
-   *      for the dual mobile lane on resume) that registers it the instant it
-   *      answers and only latches if its own deadline passes.
-   *
-   * `WorkspaceNotBootableError` is exempt and latches immediately: no strategy
-   * matched, so no amount of waiting invents one.
-   *
-   * @returns true when the caller must NOT fail the project row.
-   */
-  async deferUnbootableLatch(spec: {
-    projectId: string;
-    containerId: string;
-    previewPort: number;
-    cause: unknown;
-  }): Promise<boolean> {
-    return await deferUnbootableLatch(this, spec);
+  /** @see {@link deferUnbootableLatch} — the implementation moved out of this class in T100. */
+  async deferUnbootableLatch(...args: Tail<Parameters<typeof deferUnbootableLatch>>): ReturnType<typeof deferUnbootableLatch> {
+    return await deferUnbootableLatch(this, ...args);
   }
 
-  /**
-   * FIX-A4 — bounded late-registration watcher for the PRIMARY preview port,
-   * the web/mobile-only counterpart to `armMobileLaneWatcher`'s dual-lane one.
-   *
-   * Registers the preview the instant the port answers (and reverses any
-   * previously-written unbootable latch on the project row, so the failure is
-   * not permanent), or writes the terminal failure itself when its own deadline
-   * passes — the latch is DEFERRED, never dropped. Kept in its own registry so
-   * arming it can never cancel a dual project's mobile-lane watcher, which polls
-   * a different port for a different lane.
-   *
-   * Every tick re-reads the live ContainerState first and self-cancels when it
-   * no longer owns the container (a stop/reap, or a fresh resume with a new
-   * containerId), exactly as the mobile-lane watcher does.
-   */
-  private armLatePreviewWatcher(
-    projectId: string,
-    containerId: string,
-    previewPort: number,
-    opts: { maxWaitMs?: number; pollIntervalMs?: number } = {},
-  ): void {
-    return armLatePreviewWatcher(this, projectId, containerId, previewPort, opts);
+  /** @see {@link armLatePreviewWatcher} — the implementation moved out of this class in T100. */
+  private armLatePreviewWatcher(...args: Tail<Parameters<typeof armLatePreviewWatcher>>): ReturnType<typeof armLatePreviewWatcher> {
+    return armLatePreviewWatcher(this, ...args);
   }
 
   /**
@@ -4834,805 +3729,208 @@ export class SandboxPipelineService {
     return await provisionAppDatabase(this, exec, projectId, workDir, resume);
   }
 
-  /**
-   * REFINE GAP (train #17 — Kilnhouse d866ed96). `provisionAppDatabase` above only
-   * ever runs BEFORE a refine's model turn — it is the resume boot's job, called
-   * from `hydrateAndBootPreview` while the container is still starting up, well
-   * before `runRefinementAstra` drives the model against it. A refine that itself
-   * edits the schema (e.g. "add a date and time to bookings") therefore has its
-   * verified push land against the PRE-edit `schema.ts`; the model's own edit lands
-   * on disk afterwards with nothing watching it. Production evidence:
-   * `db_provision_push_verified` logged at 16:58:36, the model's last `schema.ts`
-   * write at 16:59:18 — the app shipped querying `bookings.booking_date` against a
-   * table that was verified before that column existed.
-   *
-   * Call this ONCE, right after the model's turn completes (and BEFORE the caller
-   * reports the refine done), to close the window: it re-hashes the schema file(s)
-   * against the `.vessel-schema-applied` marker and only re-pushes when they moved
-   * (see `reapplySchemaIfChanged` in schema-apply.ts for the mechanism and why an
-   * old/back-compat marker also triggers exactly one re-apply). The DSN is read
-   * from the workspace's own `.env.local` rather than re-provisioned from Neon —
-   * the resume boot already wrote it and the model has no reason to touch that
-   * file.
-   *
-   * Fail-open: every step is best-effort and every error is logged loudly
-   * (`schema_reapply_*`) rather than thrown — a re-apply hiccup must never turn an
-   * otherwise-good refine into a failed one.
-   */
-  async reapplySchemaAfterModelEdit(
-    containerId: string,
-    projectId: string,
-    workDir: string,
-  ): Promise<void> {
-    return await reapplySchemaAfterModelEdit(this, containerId, projectId, workDir);
+  /** @see {@link reapplySchemaAfterModelEdit} — the implementation moved out of this class in T100. */
+  async reapplySchemaAfterModelEdit(...args: Tail<Parameters<typeof reapplySchemaAfterModelEdit>>): ReturnType<typeof reapplySchemaAfterModelEdit> {
+    return await reapplySchemaAfterModelEdit(this, ...args);
   }
 
-  /**
-   * The branch DSN already persisted in the workspace's `.env.local`, without a
-   * Neon API round-trip. Shared by the admin-content resume fast path and the
-   * schema-marker freshness probe (both need "the DSN that's already on disk",
-   * never "go ask Neon again"). Returns null when the file has no DSN.
-   */
-  private async readDsnFromEnvFile(
-    exec: (cmd: string) => Promise<string>,
-    workDir: string,
-  ): Promise<string | null> {
-    return await readDsnFromEnvFile(this, exec, workDir);
+  /** @see {@link readDsnFromEnvFile} — the implementation moved out of this class in T100. */
+  private async readDsnFromEnvFile(...args: Tail<Parameters<typeof readDsnFromEnvFile>>): ReturnType<typeof readDsnFromEnvFile> {
+    return await readDsnFromEnvFile(this, ...args);
   }
 
-  /**
-   * Admin-content provisioning for the resume fast path, using the DSN already
-   * persisted in the workspace's `.env.local` instead of asking Neon again.
-   * Silent no-op when the panel is off or the file carries no DSN.
-   */
-  private async provisionAdminContentFromEnvFile(
-    exec: (cmd: string) => Promise<string>,
-    projectId: string,
-    workDir: string,
-  ): Promise<void> {
-    return await provisionAdminContentFromEnvFile(this, exec, projectId, workDir);
+  /** @see {@link provisionAdminContentFromEnvFile} — the implementation moved out of this class in T100. */
+  private async provisionAdminContentFromEnvFile(...args: Tail<Parameters<typeof provisionAdminContentFromEnvFile>>): ReturnType<typeof provisionAdminContentFromEnvFile> {
+    return await provisionAdminContentFromEnvFile(this, ...args);
   }
 
-  /**
-   * npm install + start the generated app's dev server, then wait for it to
-   * respond. Returns the preview URL, or null if no dev-server strategy matched.
-   * Best-effort — callers wrap in try/catch.
-   *
-   * `workDir` is the app workspace to boot from: `/app` for a single-engine run,
-   * `/app/website` for the web app of a dual web+mobile run. Defaults to `/app`.
-   */
-  async bootPreviewBestEffort(
-    containerId: string,
-    previewPort: number,
-    projectId: string,
-    workDir = '/app',
-    // RESUME fast paths. When true (only the hydrateAndBootPreview resume caller
-    // passes it), the boot skips work that generation already did on this exact,
-    // unchanged code — node_modules materialize/chmod (run off the read-only
-    // template symlink), the idempotent import/tailwind heals, and the Neon schema
-    // push when the schema hash is unchanged — cutting the 4-5 min resume stall.
-    resume = false,
-    // Host-published backend port (container :5000). Present for ANY run that may
-    // carry a companion backend (<workDir>/server) — a greenfield full-stack mobile
-    // app, or a partial/extend run for either backend pairing: when that folder
-    // exists we provision its DB, write the app's API base URL, and boot it on :5000.
-    backendPort?: number,
-    // D6: promote that backend to the longer-lived tier (partial/extend runs only).
-    liveBackendTier = false,
-    // Which preview LANE this boot owns. Everything else about the boot — deps,
-    // heals, supervisor, readiness — is identical; the lane only decides which
-    // container port the dev server binds, which ContainerState fields the live
-    // registration writes, and which public host the returned URL points at.
-    //   'web'    — container :3000 → `port` / `previewUrl` → `<projectId>` host.
-    //   'mobile' — container :3001 → `mobilePort` / `mobilePreviewUrl`
-    //              → `mobile-<projectId>` host. DUAL web+mobile projects only.
-    lane: PreviewLane = 'web',
-    /**
-     * Bypass the double-start guard below and relaunch even though the port is
-     * answering.
-     *
-     * The guard exists to stop us restarting a HEALTHY server. Its test is
-     * `GET / < 500`, which is exactly what a LIVE-BUT-STALE server returns: a
-     * refinement changed `next.config.mjs` or a dependency, Next read that file
-     * once at startup and will never read it again, and the process keeps
-     * cheerfully serving the old behaviour. Without this flag the one caller
-     * that has positive evidence a restart is required — the changed-path
-     * classifier in `dev-server-restart.ts` — is silently turned into a no-op
-     * by a guard designed for the opposite situation.
-     */
-    forceRestart = false,
-    /**
-     * Fires once, right after `provisionAppDatabase` resolves, with whatever it
-     * decided about THIS boot's database — additive and purely observational
-     * (never gates anything in this function). Added (night3/admin-db-precedence,
-     * 2026-08-05) so `finalizeGeneration`'s web-lane boot can carry the outcome
-     * out to `runGenerationInWarmContainer`'s return value and, from there, to
-     * the route's post-generation summary — which otherwise has no way to know
-     * whether an admin-panel build actually got a real database. Every other
-     * caller of this function simply never passes it.
-     */
-    onDbProvisionOutcome?: (outcome: {
-      /** `null` = not known, because a concurrent worker held the provisioning lock. */
-      dbProvisioned: boolean | null;
-      seedPending: boolean;
-    }) => void,
-    /**
-     * Whether to BLOCK until the dev server actually answers, or return as soon
-     * as it has been launched.
-     *
-     * True everywhere except a wake. A generation must not report a finished
-     * preview over a server that is still compiling — the user is watching that
-     * build happen, and the URL is the result.
-     *
-     * A WAKE is the opposite case, and ADR-0003 has the measurement: the whole
-     * platform side of a resume is 931 ms, and `devserver_ready` is 94 s of a
-     * 96.7 s wake. Blocking on it means "your workspace is awake" takes a minute
-     * and a half to say. The proxy already serves a self-refreshing interstitial
-     * for an unreachable upstream and kicks a heal, which is exactly the state a
-     * just-launched dev server is in — so the wake returns in about a second and
-     * the interstitial covers the compile.
-     */
-    awaitDevServer = true,
-  ): Promise<string | null> {
-    return await bootPreviewBestEffort(this, containerId, previewPort, projectId, workDir, resume, backendPort, liveBackendTier, lane, forceRestart, onDbProvisionOutcome, awaitDevServer);
+  /** @see {@link bootPreviewBestEffort} — the implementation moved out of this class in T100. */
+  async bootPreviewBestEffort(...args: Tail<Parameters<typeof bootPreviewBestEffort>>): ReturnType<typeof bootPreviewBestEffort> {
+    return await bootPreviewBestEffort(this, ...args);
   }
 
-  /**
-   * Boot the companion Node backend, if one was staged (<workDir>/server) — a
-   * greenfield full-stack mobile app, or a partial/extend run for either backend
-   * pairing (D1). Self-gating on `server/package.json`, so it is a no-op for a
-   * project without one and is therefore safe to call unconditionally.
-   * Best-effort: everything here is wrapped so a backend failure NEVER stops the
-   * app's own preview from coming up.
-   *
-   * Order matters: the app's API base URL is written into <workDir>/.env FIRST —
-   * Expo inlines EXPO_PUBLIC_* and Next.js inlines NEXT_PUBLIC_* at bundle time, so
-   * it must exist before the caller launches the dev server. Then the backend's DB
-   * is provisioned and the server is booted on :5000 under the in-container
-   * supervisor.
-   */
-  /**
-   * Write the shared backend's base URL into an app workspace's `.env`, under
-   * BOTH public prefixes (Expo inlines EXPO_PUBLIC_*, Next.js inlines
-   * NEXT_PUBLIC_*, and the same `server/` is staged beside either kind of app).
-   *
-   * Split out of `bootMobileBackendBestEffort` because the dual MOBILE lane needs
-   * exactly this and nothing else: it must not boot a second server (one :5000
-   * per container) but its bundle is useless without the URL.
-   *
-   * `gateOnServerDir` — when given, the write is skipped unless that directory
-   * holds a real backend (`server/package.json`). The dual mobile lane points it
-   * at the WEBSITE workspace, so an app in a project with no shared backend is
-   * never handed a URL to a server that does not exist.
-   */
-  async writeCompanionApiEnv(
-    exec: (cmd: string) => Promise<string>,
-    projectId: string,
-    workDir: string,
-    backendPort: number | undefined,
-    gateOnServerDir?: string,
-  ): Promise<void> {
-    return await writeCompanionApiEnv(this, exec, projectId, workDir, backendPort, gateOnServerDir);
+  /** @see {@link writeCompanionApiEnv} — the implementation moved out of this class in T100. */
+  async writeCompanionApiEnv(...args: Tail<Parameters<typeof writeCompanionApiEnv>>): ReturnType<typeof writeCompanionApiEnv> {
+    return await writeCompanionApiEnv(this, ...args);
   }
 
-  async bootMobileBackendBestEffort(
-    exec: (cmd: string) => Promise<string>,
-    containerId: string,
-    projectId: string,
-    workDir: string,
-    backendPort: number | undefined,
-    resume: boolean,
-    // D6: true only for a PARTIAL run that generated the backend the user will
-    // develop against. A greenfield app's backend stays on the preview lifecycle —
-    // promoting every one of them to the long-lived tier is the cost blow-up R2 warns
-    // about.
-    liveBackendTier = false,
-  ): Promise<void> {
-    return await bootMobileBackendBestEffort(this, exec, containerId, projectId, workDir, backendPort, resume, liveBackendTier);
+  /** @see {@link bootMobileBackendBestEffort} — the implementation moved out of this class in T100. */
+  async bootMobileBackendBestEffort(...args: Tail<Parameters<typeof bootMobileBackendBestEffort>>): ReturnType<typeof bootMobileBackendBestEffort> {
+    return await bootMobileBackendBestEffort(this, ...args);
   }
 
-  /**
-   * Provision the companion mobile backend's database: create/reuse the app's Neon
-   * branch (the SAME `app-<projectId>` project the web-db path uses), write
-   * server/.env, and push the Drizzle schema. Returns the runtime env for the boot
-   * (DATABASE_URL + a stable AUTH_SECRET), or null when there's nothing to
-   * provision (no schema / Neon unconfigured). Mirrors provisionAppDatabase.
-   *
-   * Like the web path, drizzle-kit push connects over Postgres/TLS (5432), so the
-   * sandbox egress allowlist must permit the Neon host on 5432 (see the infra rules).
-   */
-  private async provisionMobileBackend(
-    exec: (cmd: string) => Promise<string>,
-    projectId: string,
-    serverDir: string,
-    resume: boolean,
-  ): Promise<{ databaseUrl: string; authSecret: string } | null> {
-    return await provisionMobileBackend(this, exec, projectId, serverDir, resume);
+  /** @see {@link provisionMobileBackend} — the implementation moved out of this class in T100. */
+  private async provisionMobileBackend(...args: Tail<Parameters<typeof provisionMobileBackend>>): ReturnType<typeof provisionMobileBackend> {
+    return await provisionMobileBackend(this, ...args);
   }
 
-  /**
-   * Poll a freshly-started dev server until it serves a non-5xx response,
-   * self-healing undeclared npm dependencies along the way. On a 5xx whose body
-   * names unresolved bare imports (e.g. "Can't resolve 'zustand'"), it calls
-   * `healMissing` with the sanitised, not-yet-tried package names (which installs
-   * them and restarts the dev server) and keeps polling. Returns when the server
-   * responds <500. Throws on timeout, or if no dev-server process is ever
-   * observed (crashed before binding).
-   */
-  async waitForDevServerReady(
-    host: string,
-    port: number,
-    options: {
-      maxWaitMs?: number;
-      checkProcess?: () => Promise<string>;
-      healMissing?: (modules: string[]) => Promise<void>;
-      /** Framework health path (e.g. /_next/static); when set, GET / <500 is
-       *  not enough — this path must also return <500 before "ready". */
-      healthPath?: string | null;
-      /**
-       * FIX-A2 — an opaque "is it still working?" snapshot, sampled periodically
-       * and again at the deadline (in practice the tail of the bundler log). A
-       * snapshot that CHANGED between those two samples, on a lane whose dev
-       * process is still running, is positive evidence of forward progress and
-       * buys a grace extension instead of a terminal verdict.
-       */
-      progressProbe?: () => Promise<string>;
-    } = {},
-  ): Promise<void> {
-    return await waitForDevServerReady(this, host, port, options);
+  /** @see {@link waitForDevServerReady} — the implementation moved out of this class in T100. */
+  async waitForDevServerReady(...args: Tail<Parameters<typeof waitForDevServerReady>>): ReturnType<typeof waitForDevServerReady> {
+    return await waitForDevServerReady(this, ...args);
   }
 
-  /**
-   * If `workDir/node_modules` is a symlink (the baked-template seed points it at
-   * the read-only /opt/templates/<id>/node_modules), replace it with a hardlink
-   * copy so a subsequent `npm install` adds to a real, complete directory instead
-   * of clobbering the symlink and losing every baked package. Hardlinks are
-   * instant and share storage (same filesystem), so this keeps the template-first
-   * speed win. Best-effort: any failure leaves the symlink as-is.
-   */
-  /**
-   * When `workDir/node_modules` is ABSENT (a resumed workspace — node_modules is
-   * excluded from the project volume), symlink it to the closest baked template's
-   * node_modules (`/opt/resources/templates/<name>/node_modules`, npm-installed at
-   * image-build time). Mirrors what `stageStarterTemplate` does at generation but
-   * which the resume path never runs — so the install in bootPreviewBestEffort
-   * becomes a fast DELTA reconcile (materializeNodeModulesIfSymlinked then copies
-   * the symlink to a real, writable dir) instead of a multi-minute full install.
-   * Best-effort: any failure leaves node_modules absent and the full-install
-   * fallback runs exactly as before.
-   */
-  async seedResumeNodeModulesFromTemplate(
-    exec: (cmd: string) => Promise<string>,
-    workDir: string,
-  ): Promise<void> {
-    return await seedResumeNodeModulesFromTemplate(this, exec, workDir);
+  /** @see {@link seedResumeNodeModulesFromTemplate} — the implementation moved out of this class in T100. */
+  async seedResumeNodeModulesFromTemplate(...args: Tail<Parameters<typeof seedResumeNodeModulesFromTemplate>>): ReturnType<typeof seedResumeNodeModulesFromTemplate> {
+    return await seedResumeNodeModulesFromTemplate(this, ...args);
   }
 
-  /**
-   * Pick the baked template whose stack best matches the app's package.json, so a
-   * resume seeds the node_modules that needs the smallest delta install. Any
-   * Next.js template already carries next+react+the common UI deps, so a
-   * mismatch among the web templates still saves almost the whole install.
-   *
-   * The motion/3D (`web-experience`) check sits right after the Expo one: those
-   * deps (three / @react-three/fiber / gsap / motion / framer-motion) exist in NO
-   * other template, so a workspace that DECLARES them would otherwise be seeded a
-   * node_modules missing its heaviest packages. Only a declared motion dep hits
-   * this branch, so a plain DB app still lands on web-crud-db.
-   */
-  pickTemplateForWorkspace(pkgRaw: string): string {
-    return pickTemplateForWorkspace(this, pkgRaw);
+  /** @see {@link pickTemplateForWorkspace} — the implementation moved out of this class in T100. */
+  pickTemplateForWorkspace(...args: Tail<Parameters<typeof pickTemplateForWorkspace>>): ReturnType<typeof pickTemplateForWorkspace> {
+    return pickTemplateForWorkspace(this, ...args);
   }
 
-  /**
-   * node_modules reconcile against the baked template. Returns true when the
-   * workspace's dependency tree is ready to boot a dev server WITHOUT the
-   * expensive path (the ~478 MB `cp -a` materialize + blanket `npm install` +
-   * recursive `chmod -R`).
-   *
-   * Named for resume because that is where it started, but it now runs on the
-   * GENERATION preview boot too: `stageStarterTemplate` leaves node_modules as the
-   * same read-only template symlink the resume seed creates, so the same probe →
-   * delta → farm sequence applies and a generation no longer pays the full copy
-   * (33 s standard / 85 s on the 3D template) just to reach a dev server.
-   *
-   * Two ways that can be true:
-   *   • `symlink` — every declared dependency already resolves against the baked
-   *     template the seed symlinked in, so there is nothing to do at all.
-   *   • `delta`   — a few declared packages are missing, so install JUST those (at
-   *     their DECLARED ranges, into their own prefix) and splice them into a
-   *     symlink farm over the template. The result is an ordinary complete
-   *     node_modules, so Next/webpack and Metro resolve normally.
-   *
-   * Returns false — the caller then takes the proven full path — for anything we
-   * cannot reproduce faithfully: an unreadable package.json, a non-semver spec, a
-   * missing SDK-pinned Expo web package, a delta big enough to mean the template
-   * simply doesn't match this app, or any step of the delta failing. Generation
-   * saves every healed dep into package.json, so on resume the declared set is the
-   * authoritative "what this app needs" list.
-   *
-   * See resume-deps.ts for the (unit-tested) script builders and the dedupe rule.
-   */
-  async reconcileResumeNodeModules(
-    exec: (cmd: string) => Promise<string>,
-    projectId: string,
-    workDir: string,
-  ): Promise<boolean> {
-    return await reconcileResumeNodeModules(this, exec, projectId, workDir);
+  /** @see {@link reconcileResumeNodeModules} — the implementation moved out of this class in T100. */
+  async reconcileResumeNodeModules(...args: Tail<Parameters<typeof reconcileResumeNodeModules>>): ReturnType<typeof reconcileResumeNodeModules> {
+    return await reconcileResumeNodeModules(this, ...args);
   }
 
-  /**
-   * Install `specs` into the resume delta prefix and re-splice the symlink farm so
-   * `<workDir>/node_modules` exposes template + delta as one tree. Used both by the
-   * resume reconcile and by the readiness heal (an undeclared bare import), because
-   * both must add packages WITHOUT writing through the read-only template symlink.
-   *
-   * Returns false on any failure — the caller falls back to the path that predates
-   * this (materialize + install), so a delta that can't be built never leaves the
-   * workspace un-bootable.
-   */
-  async installResumeDeltaPackages(
-    exec: (cmd: string) => Promise<string>,
-    projectId: string,
-    workDir: string,
-    specs: string[],
-  ): Promise<boolean> {
-    return await installResumeDeltaPackages(this, exec, projectId, workDir, specs);
+  /** @see {@link installResumeDeltaPackages} — the implementation moved out of this class in T100. */
+  async installResumeDeltaPackages(...args: Tail<Parameters<typeof installResumeDeltaPackages>>): ReturnType<typeof installResumeDeltaPackages> {
+    return await installResumeDeltaPackages(this, ...args);
   }
 
-  async materializeNodeModulesIfSymlinked(
-    exec: (cmd: string) => Promise<string>,
-    workDir: string,
-  ): Promise<void> {
-    return await materializeNodeModulesIfSymlinked(this, exec, workDir);
+  /** @see {@link materializeNodeModulesIfSymlinked} — the implementation moved out of this class in T100. */
+  async materializeNodeModulesIfSymlinked(...args: Tail<Parameters<typeof materializeNodeModulesIfSymlinked>>): ReturnType<typeof materializeNodeModulesIfSymlinked> {
+    return await materializeNodeModulesIfSymlinked(this, ...args);
   }
 
-  /**
-   * Launch the dev server under the in-container supervisor (dev-server.sh)
-   * baked into the sandbox image, so a crashed dev server restarts itself with
-   * no docker-exec from the host (TASK 1.2). The raw command is written to a
-   * file and the supervisor reads it from there — keeping 'npm run dev' out of
-   * the supervisor's argv so the missing-dep heal's `pkill -f 'npm run dev'`
-   * hits only the real server, never the supervisor.
-   *
-   * Falls back to the legacy fire-and-forget launch when the image predates the
-   * supervisor or the command can't be parsed, so an un-rebuilt warm image still
-   * serves a preview. Returns whether supervision is active (the heal path must
-   * NOT re-exec under supervision — the supervisor handles the restart).
-   */
-  async launchSupervisedDevServer(
-    exec: (cmd: string) => Promise<string>,
-    strategy: DevServerStrategy,
-  ): Promise<{ supervised: boolean }> {
-    return await launchSupervisedDevServer(exec, strategy);
+  /** @see {@link launchSupervisedDevServer} — the implementation moved out of this class in T100. */
+  async launchSupervisedDevServer(...args: Parameters<typeof launchSupervisedDevServer>): ReturnType<typeof launchSupervisedDevServer> {
+    return await launchSupervisedDevServer(...args);
   }
 
-  /**
-   * Probe the framework health path (e.g. /_next/static). Returns true when it
-   * answers <500 (the compiler is up). Any error / 5xx → false (keep waiting).
-   */
-  /**
-   * The address THIS PROCESS reaches a container on.
-   *
-   * Its bridge IP on the sandbox network normally; `127.0.0.1` under the Docker
-   * Desktop escape hatch, where loopback genuinely is the reachable address.
-   * `getContainerEndpoints` already encodes that branch, so this is the one
-   * place the distinction has to be understood.
-   *
-   * Falls back to loopback when the container cannot be inspected — the probe
-   * then fails honestly rather than throwing inside a boot path.
-   */
-  /**
-   * DEVELOPMENT ONLY — the shortest honest path from "nothing" to "a preview
-   * answering", used by `POST /dev/workspaces` (T045).
-   *
-   * It exists to prove the substrate end to end without a generation: no model,
-   * no prompt, no tokens. Every step below is the REAL one the generation path
-   * takes — the same warm-pool claim (which binds the workspace volume, ADR-0002),
-   * the same template staging, the same dev-server boot. Nothing here is a
-   * shortcut or a stub, because a shortcut would prove nothing.
-   *
-   * The one thing it does that generation does not: write `containerIp` into
-   * ContainerState itself. The proxy synthesizes a preview target from that
-   * field when no target is registered, and only the resume path writes it today.
-   */
-  async provisionDevWorkspace(
-    projectId: string,
-    userId: string,
-  ): Promise<{
-    containerId: string;
-    containerIp: string;
-    previewPort: number;
-    claimMs: number;
-    stageMs: number;
-    bootMs: number;
-  }> {
-    return await provisionDevWorkspace(this, projectId, userId);
+  /** @see {@link provisionDevWorkspace} — the implementation moved out of this class in T100. */
+  async provisionDevWorkspace(...args: Tail<Parameters<typeof provisionDevWorkspace>>): ReturnType<typeof provisionDevWorkspace> {
+    return await provisionDevWorkspace(this, ...args);
   }
 
-  async reachableHost(containerId: string): Promise<string> {
-    return await reachableHost(this, containerId);
+  /** @see {@link reachableHost} — the implementation moved out of this class in T100. */
+  async reachableHost(...args: Tail<Parameters<typeof reachableHost>>): ReturnType<typeof reachableHost> {
+    return await reachableHost(this, ...args);
   }
 
-  private async probeHealthPath(host: string, port: number, healthPath: string): Promise<boolean> {
-    return await probeHealthPath(host, port, healthPath);
+  /** @see {@link probeHealthPath} — the implementation moved out of this class in T100. */
+  private async probeHealthPath(...args: Parameters<typeof probeHealthPath>): ReturnType<typeof probeHealthPath> {
+    return await probeHealthPath(...args);
   }
 
-  /**
-   * One-shot liveness probe of the host-published preview port. Mirrors the
-   * primary gate of waitForDevServerReady: GET / must answer <500 and, when a
-   * framework health path is supplied, that path too (so a still-compiling shell
-   * doesn't read as "ready"). Any connection error / timeout / 5xx → false;
-   * never throws. Shared by the P1 parallel early-registration probe and the P2
-   * finalize double-start guard so their "is the preview already serving?" test
-   * can't drift.
-   */
-  async probePreviewPortHealthy(
-    host: string,
-    port: number,
-    healthPath?: string | null,
-  ): Promise<boolean> {
-    return await probePreviewPortHealthy(this, host, port, healthPath);
+  /** @see {@link probePreviewPortHealthy} — the implementation moved out of this class in T100. */
+  async probePreviewPortHealthy(...args: Tail<Parameters<typeof probePreviewPortHealthy>>): ReturnType<typeof probePreviewPortHealthy> {
+    return await probePreviewPortHealthy(this, ...args);
   }
 
-  /**
-   * One-shot liveness probe of the companion backend's host-published port.
-   *
-   * `< 500` rather than `=== 200` on purpose: a REST API that serves nothing at
-   * `/` answers 404, and a 404 from the app's own router is positive proof the
-   * process is up and routing. Only a 5xx or a refused connection means it is
-   * not. Never throws.
-   */
-  async probeBackendHealthy(host: string, backendPort: number): Promise<boolean> {
-    return await probeBackendHealthy(host, backendPort);
+  /** @see {@link probeBackendHealthy} — the implementation moved out of this class in T100. */
+  async probeBackendHealthy(...args: Parameters<typeof probeBackendHealthy>): ReturnType<typeof probeBackendHealthy> {
+    return await probeBackendHealthy(...args);
   }
 
-  /**
-   * P1 — fire-and-forget: poll the host-published preview port until the dev
-   * server (booted by the engine's own self-verify during Phase 2) answers, then
-   * register it in the Redis ContainerState the preview proxy's WEB lane reads —
-   * so the public subdomain goes live the INSTANT the app is up, WITHOUT waiting
-   * for the whole Phase-2 engine run + Phase-3 verify/heal loop to finish.
-   * Idempotent with the finalize/bootPreview registration (setState merges).
-   * Bounded by a 5-min deadline AND `signal` (the caller aborts it the moment
-   * Phase 2 returns, so finalizeGeneration is authoritative thereafter). Fully
-   * best-effort: every error is swallowed — this must NEVER delay or fail
-   * generation.
-   */
-  private earlyRegisterPreviewWhenHealthy(spec: {
-    containerId: string;
-    projectId: string;
-    previewPort: number;
-    signal: AbortSignal;
-    /** Dev-server strategy serving this preview, surfaced in the 503 body. */
-    strategyLabel?: string;
-    // Emits `preview_ready` into the SSE stream the moment the dev server
-    // answers, so the browser can mount the iframe MID-run. The Postgres
-    // container row stays 'provisioning' until finalize (the idle-reaper only
-    // spares 'provisioning' rows, so we must NOT flip it to 'running' early) —
-    // this event is the ONLY early signal the frontend can act on.
-    onEvent?: (eventName: string, data: string) => void;
-  }): void {
-    return earlyRegisterPreviewWhenHealthy(this, spec);
+  /** @see {@link earlyRegisterPreviewWhenHealthy} — the implementation moved out of this class in T100. */
+  private earlyRegisterPreviewWhenHealthy(...args: Tail<Parameters<typeof earlyRegisterPreviewWhenHealthy>>): ReturnType<typeof earlyRegisterPreviewWhenHealthy> {
+    return earlyRegisterPreviewWhenHealthy(this, ...args);
   }
 
-  /**
-   * Last few dev-server log lines, for a `failed` readiness payload.
-   *
-   * One-shot and best-effort — deliberately NOT `tailDevLogs`, which is a
-   * streaming generator built for the live log route. Here the process has
-   * already given up waiting; all that is wanted is the tail that explains why,
-   * and an empty string is an acceptable answer.
-   */
-  async readDevLogTail(containerId: string, lines = 5): Promise<string> {
-    return await readDevLogTail(this, containerId, lines);
+  /** @see {@link readDevLogTail} — the implementation moved out of this class in T100. */
+  async readDevLogTail(...args: Tail<Parameters<typeof readDevLogTail>>): ReturnType<typeof readDevLogTail> {
+    return await readDevLogTail(this, ...args);
   }
 
-  /** Extract sanitised npm package names from a bundler "module not found" page. */
-  extractMissingModules(body: string): string[] {
-    return extractMissingModules(this, body);
+  /** @see {@link extractMissingModules} — the implementation moved out of this class in T100. */
+  extractMissingModules(...args: Tail<Parameters<typeof extractMissingModules>>): ReturnType<typeof extractMissingModules> {
+    return extractMissingModules(this, ...args);
   }
 
-  /** 'zustand/middleware' -> 'zustand'; '@scope/pkg/sub' -> '@scope/pkg'; local -> null. */
-  private basePackageName(spec: string): string | null {
-    return basePackageName(spec);
+  /** @see {@link basePackageName} — the implementation moved out of this class in T100. */
+  private basePackageName(...args: Parameters<typeof basePackageName>): ReturnType<typeof basePackageName> {
+    return basePackageName(...args);
   }
 
-  /**
-   * Install every bare npm import the generated app uses that is missing from
-   * node_modules — pinning known breaking-major packages
-   * (PINNED_HEAL_DEP_VERSIONS) to a compatible version. Runs DEP_SCAN_SCRIPT
-   * inside the container (base64-piped, so no shell-escaping of the import
-   * regex). Best-effort: a failure is logged and the readiness wait (with its
-   * own heal) still runs.
-   *
-   * `templateBacked` routes the INSTALL, not the scan. When node_modules is a
-   * symlink/farm over the read-only baked template, the scanner only reports the
-   * gaps and they are installed into the resume delta prefix and spliced into the
-   * farm — an in-app `npm install` there would reify the farm's per-package
-   * symlinks into registry downloads of the entire tree.
-   */
-  async ensureCompatibleDeps(
-    exec: (cmd: string) => Promise<string>,
-    projectId: string,
-    containerId: string,
-    workDir = '/app',
-    templateBacked = false,
-  ): Promise<void> {
-    return await ensureCompatibleDeps(this, exec, projectId, containerId, workDir, templateBacked);
+  /** @see {@link ensureCompatibleDeps} — the implementation moved out of this class in T100. */
+  async ensureCompatibleDeps(...args: Tail<Parameters<typeof ensureCompatibleDeps>>): ReturnType<typeof ensureCompatibleDeps> {
+    return await ensureCompatibleDeps(this, ...args);
   }
 
-  /**
-   * Heal the generated app's broken `@/` imports (wrong casing / missing module)
-   * before the dev server boots — see IMPORT_HEAL_SCRIPT. Best-effort: never
-   * throws, never touches an import that already resolves.
-   */
-  async healGeneratedImports(
-    exec: (cmd: string) => Promise<string>,
-    projectId: string,
-    containerId: string,
-    workDir = '/app',
-  ): Promise<void> {
-    return await healGeneratedImports(this, exec, projectId, containerId, workDir);
+  /** @see {@link healGeneratedImports} — the implementation moved out of this class in T100. */
+  async healGeneratedImports(...args: Tail<Parameters<typeof healGeneratedImports>>): ReturnType<typeof healGeneratedImports> {
+    return await healGeneratedImports(this, ...args);
   }
 
-  /**
-   * Heal a Tailwind v4 globals.css that @apply-s colour utilities without an
-   * @theme block — see TAILWIND_HEAL_SCRIPT. Best-effort; only touches v4 files
-   * missing @theme, so a correctly-generated app is untouched.
-   */
-  async healTailwindV4Theme(
-    exec: (cmd: string) => Promise<string>,
-    projectId: string,
-    containerId: string,
-    workDir = '/app',
-  ): Promise<void> {
-    return await healTailwindV4Theme(this, exec, projectId, containerId, workDir);
+  /** @see {@link healTailwindV4Theme} — the implementation moved out of this class in T100. */
+  async healTailwindV4Theme(...args: Tail<Parameters<typeof healTailwindV4Theme>>): ReturnType<typeof healTailwindV4Theme> {
+    return await healTailwindV4Theme(this, ...args);
   }
 
-  /**
-   * Heal the mobile ENTRY ROUTE — remove a leftover Expo-template `app/index.tsx`
-   * starter that shadows the real `app/(tabs)/index.tsx` home (see
-   * MOBILE_ENTRY_HEAL_SCRIPT). Best-effort; only deletes a non-Redirect index
-   * when a `(tabs)` home exists, so a correctly-built app is untouched.
-   */
-  async healExpoEntryRoute(
-    exec: (cmd: string) => Promise<string>,
-    projectId: string,
-    containerId: string,
-    workDir = '/app',
-  ): Promise<void> {
-    return await healExpoEntryRoute(this, exec, projectId, containerId, workDir);
+  /** @see {@link healExpoEntryRoute} — the implementation moved out of this class in T100. */
+  async healExpoEntryRoute(...args: Tail<Parameters<typeof healExpoEntryRoute>>): ReturnType<typeof healExpoEntryRoute> {
+    return await healExpoEntryRoute(this, ...args);
   }
 
-  /**
-   * Make an Expo app's entry module resolve INSIDE the project root, so Metro's
-   * bundle URL doesn't escape it and 404 (see EXPO_LOCAL_ENTRY_SCRIPT for the full
-   * mechanism). Without this the preview renders — Expo server-renders the HTML —
-   * but its JS bundle 404s, so React never hydrates and NOTHING in the app can be
-   * clicked.
-   *
-   * Returns true when it changed the workspace, so the caller can drop Metro's
-   * `.expo` cache: the cache holds the resolved entry from the previous boot, and
-   * serving that would re-emit the escaping URL we just fixed.
-   *
-   * Idempotent + best-effort: a `main` that is already project-local is left alone,
-   * and any failure leaves the app exactly as it was (the preview is then no worse
-   * than before this heal existed).
-   */
-  async ensureExpoProjectLocalEntry(
-    exec: (cmd: string) => Promise<string>,
-    projectId: string,
-    containerId: string,
-    workDir = '/app',
-  ): Promise<boolean> {
-    return await ensureExpoProjectLocalEntry(this, exec, projectId, containerId, workDir);
+  /** @see {@link ensureExpoProjectLocalEntry} — the implementation moved out of this class in T100. */
+  async ensureExpoProjectLocalEntry(...args: Tail<Parameters<typeof ensureExpoProjectLocalEntry>>): ReturnType<typeof ensureExpoProjectLocalEntry> {
+    return await ensureExpoProjectLocalEntry(this, ...args);
   }
 
-  /**
-   * Tear down a project's container on cancel — stops + removes it regardless of
-   * status (a mid-clone/mid-build container is recorded as 'provisioning', which
-   * the inactivity reaper ignores, so it must be removed explicitly or it leaks).
-   * Idempotent: a no-op when there is no project_containers row.
-   */
-  async releaseProjectContainer(projectId: string): Promise<void> {
-    return await releaseProjectContainer(this, projectId);
+  /** @see {@link releaseProjectContainer} — the implementation moved out of this class in T100. */
+  async releaseProjectContainer(...args: Tail<Parameters<typeof releaseProjectContainer>>): ReturnType<typeof releaseProjectContainer> {
+    return await releaseProjectContainer(this, ...args);
   }
 
-  /**
-   * Marks a generation as cancelled so that:
-   * 1. finalizeAfterGeneration skips the npm install / dev-server startup if the
-   *    a late completion callback arrives after the user cancelled (checks
-   *    EITHER the container-status cache OR the gen:<id>:cancelled marker below
-   *    — see item 2).
-   * 2. Any status endpoint reflects the cancellation immediately (unless
-   *    preserved — see opts.preservePreview).
-   *
-   * A `gen:<generationId>:cancelled` marker is ALWAYS written first,
-   * independent of what happens to the container-status cache. This is the
-   * durable, generation-scoped record of "this generation was cancelled" —
-   * it used to live ONLY in the container-status cache (setState({status:
-   * 'cancelled'})), which conflated a generation-lifecycle fact with a
-   * container-lifecycle fact: the preview proxy serves only when the cache
-   * says status==='running' && port (preview-proxy.server.ts:137-150), so
-   * that single write 503'd a container that was still up and fine.
-   *
-   * `opts.preservePreview` (set by the two client-close handlers in
-   * generation.routes.ts — a close is NOT necessarily a real disconnect; see
-   * their comments) skips the cache downgrade when the container is provably
-   * wired and serving (cached status 'running' + a truthy port): the marker
-   * above already carries the cancellation, so finalizeAfterGeneration still
-   * skips correctly, and the healthy preview is left alone. Every OTHER
-   * caller (explicit cancel routes, cancelEnginePipeline, early-cancel-during-
-   * provisioning) omits opts and keeps the original unconditional downgrade —
-   * those really do mean "kill it".
-   *
-   * This is intentionally non-throwing — cancellation is best-effort.
-   */
-  async cancelGeneration(
-    projectId: string,
-    generationId: string,
-    opts?: { preservePreview?: boolean },
-  ): Promise<void> {
-    return await cancelGeneration(this, projectId, generationId, opts);
+  /** @see {@link cancelGeneration} — the implementation moved out of this class in T100. */
+  async cancelGeneration(...args: Tail<Parameters<typeof cancelGeneration>>): ReturnType<typeof cancelGeneration> {
+    return await cancelGeneration(this, ...args);
   }
 
-  /**
-   * Resolve the project's currently-active generationId (the inverse of
-   * getProjectIdForGeneration). Written at prepare time and cleared on a
-   * terminal cancel; the binding's TTL bounds staleness. Returns null when no
-   * generation is in flight for the project.
-   */
-  async getActiveGenerationForProject(projectId: string): Promise<string | null> {
-    return await getActiveGenerationForProject(this, projectId);
+  /** @see {@link getActiveGenerationForProject} — the implementation moved out of this class in T100. */
+  async getActiveGenerationForProject(...args: Tail<Parameters<typeof getActiveGenerationForProject>>): ReturnType<typeof getActiveGenerationForProject> {
+    return await getActiveGenerationForProject(this, ...args);
   }
 
-  /**
-   * Shared cancel mechanism used by both cancel routes (the generationId-keyed
-   * POST /generate/plan/:generationId/cancel and the projectId-keyed
-   * POST /projects/:id/cancel). Flips the container state to 'cancelled' (so a
-   * late finalize is skipped) and tells the host-side Anton to kill the detached
-   * pipeline task (LLM calls + SSH sessions). Best-effort and non-throwing: the
-   * container-state flip is the authoritative stop signal, and the
-   * grace-then-escalate backstop is the insurance behind it.
-   */
-  async cancelEnginePipeline(projectId: string, generationId: string): Promise<void> {
-    return await cancelEnginePipeline(this, projectId, generationId);
+  /** @see {@link cancelEnginePipeline} — the implementation moved out of this class in T100. */
+  async cancelEnginePipeline(...args: Tail<Parameters<typeof cancelEnginePipeline>>): ReturnType<typeof cancelEnginePipeline> {
+    return await cancelEnginePipeline(this, ...args);
   }
 
-  /**
-   * Ask the in-container agent to abort its live session(s).
-   *
-   * Cancelling used to be purely local: flip the container state and drop the
-   * SSE stream. Dropping an SSE stream does NOT abort an opencode session — the
-   * agent keeps driving the model, and keeps spending, long after the user
-   * clicked Stop. `POST /session/:id/abort` is the only thing that actually
-   * stops the work.
-   *
-   * A project can hold more than one session (the per-platform `astra_sessions`
-   * map for a dual web+mobile run), so every id is aborted, not just the scalar
-   * pointer. Best-effort and non-throwing throughout: the container-state flip
-   * is authoritative, this is what makes the cancel real.
-   *
-   * Returns the number of sessions successfully aborted (for logging/tests).
-   */
-  private async abortAgentSessions(
-    projectId: string,
-    generationId: string,
-    containerId: string,
-  ): Promise<number> {
-    return await abortAgentSessions(this, projectId, generationId, containerId);
+  /** @see {@link abortAgentSessions} — the implementation moved out of this class in T100. */
+  private async abortAgentSessions(...args: Tail<Parameters<typeof abortAgentSessions>>): ReturnType<typeof abortAgentSessions> {
+    return await abortAgentSessions(this, ...args);
   }
 
-  /**
-   * Fire-and-forget the grace-then-escalate backstop.
-   *
-   * Extracted because it used to be reachable ONLY after a successful POST to
-   * the retired engine service — which always failed, so the whole backstop had
-   * quietly become dead code. That is what let a stopped run keep spending: the
-   * cancel route returned early and nothing ever killed the run.
-   *
-   * The thing worth escalating to is the kill, which needs a containerId and
-   * nothing else.
-   */
-  private scheduleCancelEscalation(
-    containerId: string | null,
-    projectId: string,
-    generationId: string,
-  ): void {
-    return scheduleCancelEscalation(this, containerId, projectId, generationId);
+  /** @see {@link scheduleCancelEscalation} — the implementation moved out of this class in T100. */
+  private scheduleCancelEscalation(...args: Tail<Parameters<typeof scheduleCancelEscalation>>): ReturnType<typeof scheduleCancelEscalation> {
+    return scheduleCancelEscalation(this, ...args);
   }
 
-  /**
-   * Grace-then-escalate backstop for cancelEnginePipeline, for a task wedged
-   * in an uncancellable native call so even the container's direct
-   * `task.cancel()` (CancelledError injection) doesn't land. Waits out a short
-   * grace window, then escalates.
-   *
-   * If the task is STILL live after the grace window, re-issue the agent abort.
-   *
-   * It used to dehydrate FIRST, so the partial /app reached the project volume
-   * before the kill and a stopped run's files stayed inspectable. Since ADR-0002
-   * that copy buys nothing — /app IS the volume, so the partial work is already
-   * durable — and it does harm: it is a self-copy whose staging swap transiently
-   * removes every top-level entry of the volume, `.next` included, from under a
-   * dev server that is very likely still serving the last good preview (T106b).
-   * Removed, exactly as the `cancelled` branch in runGenerationInWarmContainer
-   * was. Best-effort and fully non-throwing throughout.
-   */
-  private async escalateCancelIfStillRunning(
-    containerId: string,
-    projectId: string,
-    generationId: string,
-  ): Promise<void> {
-    return await escalateCancelIfStillRunning(this, containerId, projectId, generationId);
+  /** @see {@link escalateCancelIfStillRunning} — the implementation moved out of this class in T100. */
+  private async escalateCancelIfStillRunning(...args: Tail<Parameters<typeof escalateCancelIfStillRunning>>): ReturnType<typeof escalateCancelIfStillRunning> {
+    return await escalateCancelIfStillRunning(this, ...args);
   }
 
 
-  /** Resolve projectId for a given generationId (stored during provisioning). */
-  async getProjectIdForGeneration(generationId: string): Promise<string | null> {
-    return await getProjectIdForGeneration(this, generationId);
+  /** @see {@link getProjectIdForGeneration} — the implementation moved out of this class in T100. */
+  async getProjectIdForGeneration(...args: Tail<Parameters<typeof getProjectIdForGeneration>>): ReturnType<typeof getProjectIdForGeneration> {
+    return await getProjectIdForGeneration(this, ...args);
   }
 
 
 
-  /**
-   * Inspect /app inside the container to feed the file-heuristic dev-server
-   * picker. Only used when the code.generated event has no techStack — e.g.
-   * older runs or refinement paths that pre-date that field.
-   *
-   * Returns the data shape `chooseDevServer` expects. Failures collapse to
-   * empty inputs so the picker falls through to label='none' rather than
-   * exploding here.
-   */
-  /**
-   * Read the workspace once and ask `stack-detector.ts` what it is (T101).
-   *
-   * The extra manifests on top of `inspectAppDir`'s file list and package.json
-   * are the ones that identify a project with no npm surface at all — a Python
-   * service, a Go module, an Expo app whose package.json we could not parse.
-   * Each is a `cat` that costs nothing when the file is absent, and skipping
-   * them would make every non-Node workspace `unknown`, which is the answer
-   * that turns the whole detector off.
-   *
-   * Best-effort and non-throwing: `null` means "we could not look", which the
-   * caller must treat as "keep doing what you did before" and never as "this
-   * project has no checks".
-   */
-  async detectWorkspaceStack(
-    exec: (cmd: string) => Promise<string>,
-    workDir: string,
-  ): Promise<StackDetection | null> {
-    return await detectWorkspaceStack(this, exec, workDir);
+  /** @see {@link detectWorkspaceStack} — the implementation moved out of this class in T100. */
+  async detectWorkspaceStack(...args: Tail<Parameters<typeof detectWorkspaceStack>>): ReturnType<typeof detectWorkspaceStack> {
+    return await detectWorkspaceStack(this, ...args);
   }
 
-  async inspectAppDir(
-    exec: (cmd: string) => Promise<string>,
-    workDir = '/app',
-  ): Promise<{ files: Set<string>; packageJson: { scripts?: Record<string, string> } | null }> {
-    return await inspectAppDir(this, exec, workDir);
+  /** @see {@link inspectAppDir} — the implementation moved out of this class in T100. */
+  async inspectAppDir(...args: Tail<Parameters<typeof inspectAppDir>>): ReturnType<typeof inspectAppDir> {
+    return await inspectAppDir(this, ...args);
   }
 
-  async waitForDevServer(
-    host: string,
-    port: number,
-    options: { maxWaitMs?: number; checkProcess?: () => Promise<string> } = {},
-  ): Promise<void> {
-    return await waitForDevServer(this, host, port, options);
+  /** @see {@link waitForDevServer} — the implementation moved out of this class in T100. */
+  async waitForDevServer(...args: Tail<Parameters<typeof waitForDevServer>>): ReturnType<typeof waitForDevServer> {
+    return await waitForDevServer(this, ...args);
   }
 
 
 
-  /**
-   * Download a single file from a container via docker archive (tar).
-   * The tar from getArchive contains exactly one entry when given a file path.
-   * Tar format: 512-byte header (size at offset 124, 12 bytes octal) + file content.
-   */
-  private async downloadFileFromContainer(
-    containerId: string,
-    docker: import('dockerode'),
-    remotePath: string,
-  ): Promise<Buffer> {
-    return await downloadFileFromContainer(containerId, docker, remotePath);
+  /** @see {@link downloadFileFromContainer} — the implementation moved out of this class in T100. */
+  private async downloadFileFromContainer(...args: Parameters<typeof downloadFileFromContainer>): ReturnType<typeof downloadFileFromContainer> {
+    return await downloadFileFromContainer(...args);
   }
 }

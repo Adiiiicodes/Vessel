@@ -7,7 +7,7 @@
 // meant standing up the whole run. They take an explicit input and a declared
 // dependency surface now, so a fake is a plain object.
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -635,8 +635,14 @@ describe('every phase module is a phase module', () => {
     }
   });
 
-  it('keeps every module under the thousand-line ceiling this task set', () => {
-    for (const file of [...PHASE_FILES, 'policy.ts', 'run-context.ts', 'pipeline.ts']) {
+  it('keeps EVERY module under the thousand-line ceiling this task set', () => {
+    // The directory, not a list: a ceiling you have to remember to add a file to
+    // is a ceiling that stops holding the first time someone forgets. This is
+    // the property the whole task is about - `pipeline.service.ts` was 15,213
+    // lines, and no single reason it got there was ever a bad one.
+    const files = readdirSync(RUN_DIR).filter((f) => f.endsWith('.ts'));
+    expect(files.length).toBeGreaterThan(15);
+    for (const file of files) {
       const lines = readFileSync(join(RUN_DIR, file), 'utf8').split('\n').length;
       expect(lines, `${file} is ${lines} lines`).toBeLessThanOrEqual(1000);
     }
