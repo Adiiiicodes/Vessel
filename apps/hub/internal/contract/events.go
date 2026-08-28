@@ -56,6 +56,7 @@ const (
 	ClientFileCreate = "file:create"
 	ClientFileRename = "file:rename"
 	ClientFileDelete = "file:delete"
+	ClientFileSearch = "file:search"
 
 	ClientTerminalCreate = "terminal:create"
 	ClientTerminalInput  = "terminal:input"
@@ -113,6 +114,8 @@ const (
 	ServerFileDeleted = "file:deleted"
 	ServerFileChanged = "file:changed"
 	ServerFileError   = "file:error"
+
+	ServerFileSearchResults = "file:search:results"
 
 	ServerTerminalCreated = "terminal:created"
 	ServerTerminalOutput  = "terminal:output"
@@ -195,6 +198,7 @@ var ClientEvents = []string{
 	ClientFileCreate,
 	ClientFileRename,
 	ClientFileDelete,
+	ClientFileSearch,
 	ClientTerminalCreate,
 	ClientTerminalInput,
 	ClientTerminalResize,
@@ -238,6 +242,7 @@ var ServerEvents = []string{
 	ServerFileDeleted,
 	ServerFileChanged,
 	ServerFileError,
+	ServerFileSearchResults,
 	ServerTerminalCreated,
 	ServerTerminalOutput,
 	ServerTerminalExit,

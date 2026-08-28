@@ -169,6 +169,13 @@ type Config struct {
 	// be measured against each other.
 	FSTreeSource string `env:"HUB_FS_TREE_SOURCE" default:"auto"`
 	FSReadSource string `env:"HUB_FS_READ_SOURCE" default:"auto"`
+	// Project-wide search (T091). `auto` routes per request: the agent's
+	// `GET /find` serves the one shape it can express — a plain regex,
+	// case-insensitive, no globs, at most ten hits, because its handler passes
+	// `limit: 10` as a constant — and everything else goes to `docker exec rg`.
+	// Forcing `agent` makes the endpoint drop the flags it cannot carry, which
+	// is only ever what you want while measuring it.
+	SearchSource string `env:"HUB_SEARCH_SOURCE" default:"auto"`
 	// How long a resolved container address is reused. Short on purpose: a
 	// stopped-and-resumed container takes a new address on the sandbox bridge,
 	// and a stale entry sends every read to whatever took the old one.

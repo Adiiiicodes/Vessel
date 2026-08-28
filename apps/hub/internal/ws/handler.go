@@ -129,6 +129,12 @@ type Handler struct {
 	// did through M3.
 	Docs DocStore
 
+	// Search answers `file:search` — project-wide text search over the
+	// workspace container, through the agent's ripgrep or through
+	// `docker exec rg` (T091). See search.go. Nil answers `file:search` with
+	// `not_implemented`, which is what every hub did before this milestone.
+	Search Searcher
+
 	// Collab coalesces cursor and selection updates, owns the typing indicator,
 	// and refreshes the sender's file lock on activity (T071). See collab.go.
 	//
@@ -443,6 +449,8 @@ func (h *Handler) route(ctx context.Context, c *hub.Client, env contract.Envelop
 		h.handleFileWrite(ctx, c, env, log)
 	case contract.ClientFileChange:
 		h.handleFileChange(ctx, c, env, log)
+	case contract.ClientFileSearch:
+		h.handleSearch(ctx, c, env, log)
 	case contract.ClientNotepadUpdate:
 		h.handleNotepad(ctx, c, env, log)
 	case contract.ClientTerminalCreate, contract.ClientTerminalInput,

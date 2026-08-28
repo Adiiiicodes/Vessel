@@ -42,6 +42,7 @@ import (
 	"vessel/apps/hub/internal/hub"
 	"vessel/apps/hub/internal/locks"
 	"vessel/apps/hub/internal/pty"
+	"vessel/apps/hub/internal/search"
 	"vessel/apps/hub/internal/store/pg"
 	"vessel/apps/hub/internal/voice"
 	"vessel/apps/hub/internal/ws"
@@ -274,6 +275,19 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		TreeSource:   cfg.FSTreeSource,
 		ReadSource:   cfg.FSReadSource,
 	})
+	// Project-wide search (T091). It shares the filesystem service's container
+	// resolver, agent client and exec path rather than building its own, so
+	// there is one cache, one fallback rule and one place the docker CLI is
+	// named.
+	searcher := search.New(search.Options{
+		Backend: files,
+		Log:     log,
+		Source:  cfg.SearchSource,
+	})
+	log.Info("workspace search ready",
+		"source", cfg.SearchSource, "result_cap", search.ResultCap,
+		"agent_find_limit", search.AgentFindLimit)
+
 	log.Info("workspace filesystem ready",
 		"tree_source", cfg.FSTreeSource, "read_source", cfg.FSReadSource,
 		"agent_port", cfg.AgentPort, "docker", cfg.DockerBin, "exec_user", cfg.SandboxUser,
@@ -403,6 +417,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		Dir:            store,
 		Locks:          lockManager,
 		Files:          files,
+		Search:         searcher,
 		Docs:           docs,
 		Collab:         relay,
 		Notes:          notes,

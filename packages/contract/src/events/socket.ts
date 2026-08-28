@@ -145,6 +145,7 @@ export interface FileLock {
 export type FileOperation =
   | 'tree'
   | 'read'
+  | 'search'
   | 'write'
   | 'create'
   | 'rename'
@@ -240,6 +241,7 @@ export const ClientEvents = {
   FileCreate: 'file:create',
   FileRename: 'file:rename',
   FileDelete: 'file:delete',
+  FileSearch: 'file:search',
 
   // Terminal
   TerminalCreate: 'terminal:create',
@@ -307,6 +309,7 @@ export const ServerEvents = {
   FileDeleted: 'file:deleted',
   FileChanged: 'file:changed',
   FileError: 'file:error',
+  FileSearchResults: 'file:search:results',
 
   // Terminal
   TerminalCreated: 'terminal:created',
@@ -737,6 +740,48 @@ export interface FileTreePayload {
   truncated?: boolean;
 }
 
+/**
+ * A project-wide text search (T091). Served by ripgrep inside the workspace
+ * container — through the agent's `GET /find` when the request is one that
+ * endpoint can express, and through `docker exec rg` otherwise.
+ */
+export interface FileSearchPayload {
+  /** What to look for. Empty is refused rather than answered with everything. */
+  query: string;
+  /** Restrict to files matching this glob, e.g. `*.ts` or `src/**`. */
+  includeGlob?: string;
+  /** Skip files matching this glob. The workspace's own exclusions (node_modules,
+   *  .git, dist, …) are applied by the server regardless and cannot be turned off. */
+  excludeGlob?: string;
+  /** Default false: a search box is case-insensitive until you say otherwise. */
+  caseSensitive?: boolean;
+  /** Treat `query` as a regular expression. Default false — a user typing
+   *  `foo.bar()` means those characters, which is what every editor's find
+   *  widget assumes. */
+  regex?: boolean;
+  /** Cap the reply. Clamped to the server's own cap of 500. */
+  maxResults?: number;
+}
+
+/** One match. `line` and `column` are 1-based, and `column` counts CHARACTERS. */
+export interface FileSearchMatch {
+  /** Workspace-relative, never absolute — it is what `file:read` accepts. */
+  path: string;
+  line: number;
+  column: number;
+  /** The whole matched line, truncated from the end at 400 characters. */
+  preview: string;
+}
+
+export interface FileSearchResultsPayload {
+  /** Echoed back, so a client that debounces can drop a stale reply. */
+  query: string;
+  results: FileSearchMatch[];
+  /** The answer hit the cap and there were more. */
+  truncated: boolean;
+  durationMs: number;
+}
+
 export interface FileContentPayload {
   path: string;
   content: string;
@@ -1010,6 +1055,7 @@ export type ClientPayloads = {
   'file:create': FileCreatePayload;
   'file:rename': FileRenamePayload;
   'file:delete': FileDeletePayload;
+  'file:search': FileSearchPayload;
   'terminal:create': TerminalCreatePayload;
   'terminal:input': TerminalInputPayload;
   'terminal:resize': TerminalResizePayload;
@@ -1052,6 +1098,7 @@ export type ServerPayloads = {
   'file:deleted': FileDeletedPayload;
   'file:changed': FileChangedPayload;
   'file:error': FileErrorPayload;
+  'file:search:results': FileSearchResultsPayload;
   'terminal:created': TerminalCreatedPayload;
   'terminal:output': TerminalOutputPayload;
   'terminal:exit': TerminalExitPayload;

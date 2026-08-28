@@ -23,7 +23,7 @@
 
 import { useCallback, useEffect, useRef } from 'react';
 
-import { GitBranch, Search } from 'lucide-react';
+import { GitBranch } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import { useRenderCount } from '@/hooks/use-render-count';
@@ -36,6 +36,8 @@ import {
 import { AgentPanel } from './agent-panel';
 import { ExplorerPanel } from './explorer-panel';
 import { NotepadPanel } from './notepad-panel';
+import { SearchView } from '@/components/search/search-view';
+
 import { PlaceholderView } from './views/placeholder-view';
 import { VoiceView } from './views/voice-view';
 
@@ -52,13 +54,7 @@ function ActiveView({ workspaceId }: { workspaceId: string }) {
     case 'notes':
       return <NotepadPanel workspaceId={workspaceId} />;
     case 'search':
-      return (
-        <PlaceholderView title="Search" Icon={Search}>
-          Workspace search needs a server-side grep over the container’s
-          filesystem, and the socket contract has no event for one yet. The file
-          tree’s own filter is the nearest thing that exists today.
-        </PlaceholderView>
-      );
+      return <SearchView />;
     case 'scm':
       return (
         <PlaceholderView title="Source Control" Icon={GitBranch}>
