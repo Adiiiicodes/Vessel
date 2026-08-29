@@ -18,7 +18,20 @@ import { ApkStorage } from '../apk-storage.js';
 import { ApkBuildRepository } from '../apk-build.repository.js';
 import { loadApkBuildConfig } from '../apk-build.types.js';
 
-export async function apkBuildRoutes(fastify: FastifyInstance): Promise<void> {
+export interface ApkBuildRoutesOptions {
+  /**
+   * Run the startup reconcile that fails builds a restart stranded in
+   * 'building'. FALSE on the deprecated `/projects` alias: the plugin is
+   * registered twice for the same handlers, and this is the one thing in it that
+   * happens because of the registration rather than because of a request.
+   */
+  readonly reconcile?: boolean;
+}
+
+export async function apkBuildRoutes(
+  fastify: FastifyInstance,
+  opts: ApkBuildRoutesOptions = {},
+): Promise<void> {
   // The FE's apiRequest sends `Content-Type: application/json` even on the
   // body-less POST below; the default parser rejects an empty body with that
   // header (400). Tolerate empty bodies in this plugin scope, exactly like
@@ -60,9 +73,11 @@ export async function apkBuildRoutes(fastify: FastifyInstance): Promise<void> {
 
   // Best-effort startup reconcile: fail builds stranded 'building' by a restart
   // so the FE stops polling them forever. Runs once when routes register.
-  void service.reconcileStuckBuilds().catch((err: unknown) => {
-    fastify.log.warn({ err }, 'apk_reconcile_stuck_failed');
-  });
+  if (opts.reconcile !== false) {
+    void service.reconcileStuckBuilds().catch((err: unknown) => {
+      fastify.log.warn({ err }, 'apk_reconcile_stuck_failed');
+    });
+  }
 
   // ─── POST /projects/:id/apk ────────────────────────────────────────────────
   fastify.post<{ Params: { id: string } }>(

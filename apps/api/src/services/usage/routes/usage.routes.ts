@@ -3,10 +3,13 @@
 //                                            by-stage/by-model breakdown, and a
 //                                            best-effort credits-charged
 //                                            correlation (auth, user-scoped).
-//   GET /usage/projects/:projectId         — JSON: project totals, exact
+//   GET /usage/workspaces/:workspaceId     — JSON: workspace totals, exact
 //                                            credits-charged total, by-stage/
 //                                            by-model breakdown, and a
 //                                            per-generation roll-up (auth).
+//   GET /usage/projects/:projectId         — the same handler under its old
+//                                            name, answering with the RFC 8594
+//                                            Deprecation + Link headers (T096).
 //   GET /usage/view                        — HTML shell (no auth) that fetches the
 //                                            JSON client-side with a Bearer token.
 //
@@ -24,7 +27,7 @@
 //     every per-generation `billing` object carries `matched`/`ambiguous` so
 //     callers never mistake a guess for a certainty.
 
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { LlmUsageService, type BilledCredits } from '../llm-usage.service.js';
 import type { GenerationUsageSummary } from '../llm-usage.repository.js';
 
@@ -111,13 +114,21 @@ export async function usageRoutes(fastify: FastifyInstance): Promise<void> {
     },
   );
 
-  fastify.get<{ Params: { projectId: string }; Querystring: { limit?: string } }>(
-    '/projects/:projectId',
-    { preHandler: [fastify.authenticate] },
-    async (request, reply) => {
+  // ONE HANDLER, TWO URLS. `/usage/workspaces/:workspaceId` is the name;
+  // `/usage/projects/:projectId` is kept for a milestone and answers with the
+  // RFC 8594 deprecation headers. The param is read out of whichever key the
+  // matched route declared, so the two patterns can be spelled correctly without
+  // a second copy of the body.
+  const workspaceUsageHandler = async (
+    request: FastifyRequest<{
+      Params: { projectId?: string; workspaceId?: string };
+      Querystring: { limit?: string };
+    }>,
+    reply: FastifyReply,
+  ): Promise<FastifyReply> => {
       const raw = parseInt(request.query.limit ?? '50', 10);
       const limit = Math.min(Math.max(Number.isFinite(raw) ? raw : 50, 1), 200);
-      const { projectId } = request.params;
+      const projectId = request.params.workspaceId ?? request.params.projectId!;
       const userId = request.userId;
 
       const [generations, totals, byModel, byStage, creditsTotal] = await Promise.all([
@@ -179,6 +190,26 @@ export async function usageRoutes(fastify: FastifyInstance): Promise<void> {
         byModel,
         generations: generationsOut,
       });
+  };
+
+  fastify.get<{ Params: { workspaceId: string }; Querystring: { limit?: string } }>(
+    '/workspaces/:workspaceId',
+    { preHandler: [fastify.authenticate] },
+    workspaceUsageHandler,
+  );
+
+  fastify.get<{ Params: { projectId: string }; Querystring: { limit?: string } }>(
+    '/projects/:projectId',
+    { preHandler: [fastify.authenticate] },
+    async (request, reply) => {
+      if (!reply.raw.headersSent) {
+        reply.header('Deprecation', 'true');
+        reply.header(
+          'Link',
+          `<${request.url.replace('/usage/projects/', '/usage/workspaces/')}>; rel="successor-version"`,
+        );
+      }
+      return workspaceUsageHandler(request, reply);
     },
   );
 

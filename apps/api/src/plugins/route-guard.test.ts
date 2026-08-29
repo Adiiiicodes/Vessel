@@ -29,7 +29,14 @@ async function buildApp(): Promise<{ app: FastifyInstance; authenticate: Mock }>
   );
   await app.register(routeGuardPlugin);
 
-  // Ordinary, guarded surfaces.
+  // Ordinary, guarded surfaces. T096 moved these to `/workspaces/*` and left
+  // `/projects/*` as a deprecated alias, so BOTH prefixes are registered here:
+  // the guard matches the registered pattern, and a prefix that moved without a
+  // matching entry crosses the Bearer gate in silence.
+  app.get('/workspaces/:id', async () => ({ guarded: true }));
+  app.get('/workspaces/:id/database/tables', async () => ({ guarded: true }));
+  app.get('/workspaces/:id/apk', async () => ({ guarded: true }));
+  app.get('/usage/workspaces/:workspaceId', async () => ({ guarded: true }));
   app.get('/projects/:id', async () => ({ guarded: true }));
   app.get('/projects/:id/database/tables', async () => ({ guarded: true }));
   app.post('/generate/plan/stream', async () => ({ guarded: true }));
@@ -56,6 +63,10 @@ describe('route guard — the default is DENY', () => {
   it('runs the platform authenticator on every route that is not allow-listed', async () => {
     const { app, authenticate } = await buildApp();
     for (const url of [
+      '/workspaces/p1',
+      '/workspaces/p1/database/tables',
+      '/workspaces/p1/apk',
+      '/usage/workspaces/p1',
       '/projects/p1',
       '/projects/p1/database/tables',
       '/users/me',
@@ -63,7 +74,7 @@ describe('route guard — the default is DENY', () => {
       await app.inject({ method: 'GET', url });
     }
     await app.inject({ method: 'POST', url: '/generate/plan/stream' });
-    expect(authenticate).toHaveBeenCalledTimes(4);
+    expect(authenticate).toHaveBeenCalledTimes(8);
     await app.close();
   });
 

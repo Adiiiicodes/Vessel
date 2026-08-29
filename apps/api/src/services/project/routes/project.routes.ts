@@ -39,7 +39,25 @@ import { pickRunCostFrame } from '../../sandbox/run-cost.js';
 import { usdToCents } from '../../billing/utils/cost-pricing.util.js';
 import { runPreBuildQuestionGate } from '../../generation/questions/pre-build-gate.js';
 
-export async function projectRoutes(fastify: FastifyInstance): Promise<void> {
+export interface ProjectRoutesOptions {
+    /**
+     * Register `GET /` — the paginated, filtered, container-joined list.
+     *
+     * FALSE under `/workspaces`, and not because the list is unwanted there.
+     * `GET /workspaces` ALREADY EXISTS with different semantics: a bare array of
+     * everything the caller can reach, capped at 200, with no pagination and no
+     * container state, and its own header says it is not a replacement for this
+     * one. Two incompatible list shapes cannot share a URL, and reconciling them
+     * is a pagination task rather than a rename — so the other nine routes move
+     * to `/workspaces/:id/*` and this one stays where it is.
+     */
+    readonly includeList?: boolean;
+}
+
+export async function projectRoutes(
+    fastify: FastifyInstance,
+    opts: ProjectRoutesOptions = {},
+): Promise<void> {
     // The frontend's apiRequest always sets Content-Type: application/json,
     // even on POST routes that send no body (e.g. /resume, /stop). Fastify's
     // built-in JSON parser rejects an empty body with that content type → 400.
@@ -116,20 +134,23 @@ export async function projectRoutes(fastify: FastifyInstance): Promise<void> {
     });
 
     // ─── GET /projects ───────────────────────────────────────────────────────
-    fastify.get<{ Querystring: ListQuery }>(
-        '/',
-        {
-            preHandler: [fastify.authenticate],
-            schema: {
-                querystring: ListQuerySchema,
-                response: { 200: ListResponseSchema },
+    // Registered only under the deprecated prefix — see ProjectRoutesOptions.
+    if (opts.includeList !== false) {
+        fastify.get<{ Querystring: ListQuery }>(
+            '/',
+            {
+                preHandler: [fastify.authenticate],
+                schema: {
+                    querystring: ListQuerySchema,
+                    response: { 200: ListResponseSchema },
+                },
             },
-        },
-        async (request, reply) => {
-            const result = await svc.listForUser(request.userId!, request.query);
-            return reply.send(result);
-        },
-    );
+            async (request, reply) => {
+                const result = await svc.listForUser(request.userId!, request.query);
+                return reply.send(result);
+            },
+        );
+    }
 
     // ─── GET /projects/:id ───────────────────────────────────────────────────
     fastify.get<{ Params: { id: string } }>(
