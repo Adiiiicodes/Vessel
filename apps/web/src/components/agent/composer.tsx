@@ -19,6 +19,7 @@ import { useEffect, useRef } from 'react';
 
 import { Loader2, Send, Square } from 'lucide-react';
 
+import { AgentAttachments } from '@/components/agent/attachments';
 import { TURN_INTENTS, type TurnIntent } from '@/lib/agent-api';
 import { cn } from '@/lib/utils';
 import {
@@ -74,6 +75,12 @@ export function Composer() {
       className="shrink-0 border-t border-white/[0.06] bg-vessel-surface p-2"
       data-testid="agent-composer"
     >
+      {/* The images attached to the message being typed. It reads and writes
+          them itself — an upload is bound to the thread server-side and the
+          turn route adopts the thread's pending uploads — so nothing about
+          sending changes here. */}
+      <AgentAttachments />
+
       <div className="mb-1.5 flex gap-1" role="group" aria-label="Turn intent">
         {TURN_INTENTS.map((value) => (
           <button

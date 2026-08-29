@@ -39,8 +39,10 @@
 // readable without a token and nothing else in the suite would notice.
 
 import { Type } from '@sinclair/typebox';
+import multipart from '@fastify/multipart';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { randomUUID } from 'node:crypto';
+import { AppError } from '@vessel/shared';
 import { hasWorkspaceAccess } from '../../team/membership.js';
 import { ThreadsRepository } from '../thread.repository.js';
 import { RunsRepository } from '../run.repository.js';
@@ -66,16 +68,39 @@ import { RunChargeService } from '../../billing/run-charge.service.js';
 import { isTurnIntent, type TurnIntent } from '../../run/thread-policy.js';
 import { cancelMarkerKey } from '../../sandbox/cancel-registry.js';
 import { OpencodeClient } from '../../controller/opencode-client.js';
+import {
+  MAX_ATTACHMENTS_PER_GENERATION,
+  MAX_ATTACHMENT_BYTES,
+  type AttachmentUploadResult,
+  type UploadedAttachmentFile,
+} from '../../generation/attachment.service.js';
+import type { AttachmentRecord } from '../../generation/attachment.repository.js';
+import {
+  attachmentStorageErrorResponse,
+  isAttachmentStorageFailure,
+} from '../../generation/attachment-storage-error.util.js';
+import { takeDesignBrief } from '../../figma/design-brief.store.js';
+import { visionPrepassConfigured } from '../../run/thread-attachments.js';
 
 /** Longest prompt a turn accepts. Matches the safety gate's own ceiling. */
 const MAX_PROMPT_CHARS = 100_000;
+
+/** A uuid, and nothing that could reach the database as a bad cast. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const TurnBody = Type.Object({
   prompt: Type.String({ minLength: 1, maxLength: MAX_PROMPT_CHARS }),
   intent: Type.Optional(
     Type.Union([Type.Literal('build'), Type.Literal('chat'), Type.Literal('refine')]),
   ),
-  attachments: Type.Optional(Type.Array(Type.Unknown(), { maxItems: 20 })),
+  // T097 accepted this as `unknown[]` and stored it on the message unread; T107
+  // reads it. Narrowed to STRINGS because that is what it always meant — the
+  // ids `POST /threads/:id/attachments` handed back — and a schema that still
+  // said `unknown` would let a client send an object and get a 404 from the
+  // resolver instead of a 400 from the door. The 20-item ceiling stays as the
+  // DoS bound; the product limit (5) is the attachment service's and answers
+  // with its own code.
+  attachments: Type.Optional(Type.Array(Type.String({ maxLength: 64 }), { maxItems: 20 })),
 });
 
 const CreateThreadBody = Type.Object({
@@ -235,6 +260,245 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
     },
   );
 
+  // ─── Attachments ──────────────────────────────────────────────────────────
+  //
+  // WHY HERE AND NOT ON `/generate/attachments`. That route exists and works —
+  // it is the generation composer's, it is owner-scoped, and it has no idea
+  // what a thread is. Three things a conversation needs are outside what it can
+  // express:
+  //
+  //   * A THREAD to belong to. `run_id IS NULL` alone is "every pending upload
+  //     this user has anywhere", so two threads open in two tabs would each
+  //     claim the other's images.
+  //   * MEMBERSHIP, not ownership, on the way back out. A teammate reading a
+  //     shared thread has to be able to see the screenshot the turn was given,
+  //     and `user_id` cannot say that.
+  //   * A LIFECYCLE tied to the message being composed: uploaded now, consumed
+  //     by the next turn, removable before it is sent.
+  //
+  // The SERVICE underneath is the same one — same caps, same types, same MinIO
+  // key layout, same orphan janitor — because "how big may an image be" is one
+  // product answer and two copies of it would drift.
+  //
+  // Multipart is registered in THIS plugin's encapsulation context only, the
+  // way `generation.routes.ts` registers its own. Every other route here keeps
+  // parsing JSON. `files: 20` is a DoS backstop well above the product limit;
+  // the precise "at most 5 images" 4xx comes from the service.
+  await fastify.register(multipart, {
+    limits: { fileSize: MAX_ATTACHMENT_BYTES, files: 20 },
+  });
+
+  /** The shape every attachment error answers in. */
+  const attachmentError = (
+    reply: FastifyReply,
+    status: number,
+    code: string,
+    message: string,
+  ): FastifyReply => reply.status(status).send({ error: { code, message } });
+
+  /** 404 for an attachment, spelled once — it is the answer to four questions. */
+  const attachmentNotFound = (reply: FastifyReply): FastifyReply =>
+    attachmentError(reply, 404, 'NOT_FOUND', 'Attachment not found');
+
+  /** A row's public shape. Never the storage key. */
+  const viewAttachment = (
+    record: AttachmentRecord,
+  ): { id: string; contentType: string; bytes: number; url: string; createdAt: string } => ({
+    id: record.id,
+    contentType: record.contentType,
+    bytes: record.bytes,
+    // The SERVING url, not the object-store one. `AttachmentService.upload`
+    // returns a storage URL that on the MinIO backend points at MINIO_ENDPOINT
+    // — an address a real browser cannot reach — which is why the bytes are
+    // streamed through an authenticated route instead.
+    url: `/attachments/${record.id}`,
+    createdAt: new Date(record.createdAt).toISOString(),
+  });
+
+  /**
+   * Resolve a thread and prove the caller is in its workspace.
+   * Null ⇒ answer 404, exactly as an unknown id would.
+   */
+  const threadForCaller = async (
+    threadId: string,
+    userId: string,
+  ): Promise<{ id: string; workspace_id: string } | null> => {
+    const thread = await threads.findById(threadId);
+    if (!thread) return null;
+    if (!(await hasWorkspaceAccess(fastify.db, thread.workspace_id, userId))) return null;
+    return thread;
+  };
+
+  // ─── POST /threads/:id/attachments ────────────────────────────────────────
+  fastify.post<{ Params: { id: string } }>(
+    '/threads/:id/attachments',
+    { preHandler: [fastify.authenticate] },
+    async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+      const thread = await threadForCaller(request.params.id, request.userId!);
+      if (!thread) return reply.code(404).send({ error: 'not_found' });
+
+      const files: UploadedAttachmentFile[] = [];
+      for await (const part of request.files()) {
+        const buffer = await part.toBuffer();
+        // `part.file.truncated` is multipart's own ceiling being hit. It has to
+        // be checked HERE rather than left to the service's byte check: the
+        // stream was cut at the limit, so what reached the buffer is a valid,
+        // under-limit, CORRUPT image, and the service would happily store it.
+        if (part.file.truncated) {
+          return attachmentError(
+            reply,
+            413,
+            'ATTACHMENT_TOO_LARGE',
+            `Image exceeds the ${MAX_ATTACHMENT_BYTES}-byte limit`,
+          );
+        }
+        files.push({ contentType: part.mimetype, buffer });
+      }
+
+      let uploaded: AttachmentUploadResult[];
+      try {
+        uploaded = await fastify.attachmentService.upload(request.userId!, files, {
+          threadId: thread.id,
+          workspaceId: thread.workspace_id,
+        });
+      } catch (err) {
+        // The service's own 4xx (count, type, size, quota) carry the code the
+        // client should branch on; anything else is the object store or its row
+        // write, and reads as a 500 unless it is named.
+        if (err instanceof AppError) {
+          return attachmentError(reply, err.statusCode, err.code, err.message);
+        }
+        if (isAttachmentStorageFailure(err)) {
+          request.log.error({ err, threadId: thread.id }, 'thread_attachment_upload_storage_failed');
+          const { status, body } = attachmentStorageErrorResponse();
+          return reply.status(status).send(body);
+        }
+        throw err;
+      }
+
+      request.log.info(
+        {
+          threadId: thread.id,
+          workspaceId: thread.workspace_id,
+          userId: request.userId,
+          count: uploaded.length,
+          bytes: uploaded.reduce((sum, a) => sum + a.bytes, 0),
+        },
+        'thread_attachment_uploaded',
+      );
+
+      return reply.code(201).send({
+        attachments: uploaded.map((a) => ({
+          id: a.id,
+          contentType: a.content_type,
+          bytes: a.bytes,
+          url: `/attachments/${a.id}`,
+        })),
+        // Said at UPLOAD time, not only after the turn: a composer that shows a
+        // thumbnail can also say whether the agent will get a description of it,
+        // and on a deployment with no vision key that is the difference between
+        // "attached" and "attached, and the agent will have to open it itself".
+        visionPrepass: visionPrepassConfigured(fastify.config.openrouter)
+          ? 'available'
+          : 'unavailable',
+      });
+    },
+  );
+
+  // ─── GET /threads/:id/attachments ─────────────────────────────────────────
+  //
+  // The PENDING set — what is attached to the message being composed. A
+  // consumed attachment is part of a turn's record and is reached through that
+  // turn's message, not through this list.
+  fastify.get<{ Params: { id: string } }>(
+    '/threads/:id/attachments',
+    { preHandler: [fastify.authenticate] },
+    async (request, reply) => {
+      const thread = await threadForCaller(request.params.id, request.userId!);
+      if (!thread) return reply.code(404).send({ error: 'not_found' });
+      const pending = await fastify.attachmentService
+        .getRepository()
+        .listPendingForThread(thread.id);
+      return reply.send({ items: pending.map(viewAttachment) });
+    },
+  );
+
+  // ─── GET /attachments/:id ─────────────────────────────────────────────────
+  //
+  // THE ACCESS RULE IS OWNER **OR** MEMBER, and it is two checks rather than
+  // one on purpose. `user_id` covers the generation composer's uploads, which
+  // have no workspace on them at all; `workspace_id` + `hasWorkspaceAccess`
+  // covers a thread upload a teammate needs to see. A non-member gets 404 —
+  // never 403 — so an id cannot be probed for existence.
+  //
+  // The bytes are STREAMED through this authenticated route rather than handed
+  // out as a presigned URL, for the reason `getPresignedDownloadUrl` documents:
+  // on the MinIO backend that URL points at MINIO_ENDPOINT, which a browser
+  // cannot reach. Streaming works on both backends and keeps the object store
+  // off the public path.
+  fastify.get<{ Params: { id: string } }>(
+    '/attachments/:id',
+    { preHandler: [fastify.authenticate] },
+    async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+      const { id } = request.params;
+      // A malformed id must 404, not reach the database as a bad uuid cast and
+      // come back as a 500.
+      if (!id || !UUID_RE.test(id)) return attachmentNotFound(reply);
+
+      const record = await fastify.attachmentService.getRepository().findById(id);
+      if (!record) return attachmentNotFound(reply);
+
+      const owner = record.userId === request.userId;
+      const member =
+        !owner &&
+        record.projectId !== null &&
+        (await hasWorkspaceAccess(fastify.db, record.projectId, request.userId!));
+      if (!owner && !member) return attachmentNotFound(reply);
+
+      let buffer: Buffer;
+      try {
+        buffer = await fastify.storageService.downloadAssetBuffer(record.storageKey);
+      } catch (err) {
+        // The row outlived its object (a swept bucket, a backend swap). Gone,
+        // not a server fault — the panel renders a placeholder.
+        request.log.warn({ err, attachmentId: id }, 'thread_attachment_fetch_failed');
+        return attachmentNotFound(reply);
+      }
+
+      void reply.header('content-type', record.contentType);
+      void reply.header('content-length', String(buffer.length));
+      // Immutable: an attachment's bytes never change and the id is already
+      // unguessable. `private` keeps it out of any shared cache.
+      void reply.header('cache-control', 'private, max-age=31536000, immutable');
+      return reply.send(buffer);
+    },
+  );
+
+  // ─── DELETE /attachments/:id ──────────────────────────────────────────────
+  //
+  // Un-attach something picked by mistake, before it is sent. OWNER-only and
+  // PENDING-only: an attachment a turn has already been given is part of that
+  // turn's record, and deleting it would leave a run whose prompt names a file
+  // nothing can serve. A consumed id therefore answers 404, the same as one
+  // that never existed — the caller cannot act on the difference.
+  fastify.delete<{ Params: { id: string } }>(
+    '/attachments/:id',
+    { preHandler: [fastify.authenticate] },
+    async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+      const { id } = request.params;
+      if (!id || !UUID_RE.test(id)) return attachmentNotFound(reply);
+      const removed = await fastify.attachmentService
+        .getRepository()
+        .deletePendingOwned(id, request.userId!);
+      if (!removed) return attachmentNotFound(reply);
+      // The object is left to the janitor rather than deleted inline: a failed
+      // storage delete must not fail a request whose row is already gone, and
+      // the sweep is what owns "bytes with no row" everywhere else.
+      request.log.info({ attachmentId: id, userId: request.userId }, 'thread_attachment_removed');
+      return reply.code(204).send();
+    },
+  );
+
   // ─── POST /threads/:id/turns ──────────────────────────────────────────────
   //
   // 202 AND A RUN ID, before any work has happened. That is the contract: the
@@ -243,7 +507,7 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
   // work happens to be written to.
   fastify.post<{
     Params: { id: string };
-    Body: { prompt: string; intent?: TurnIntent; attachments?: unknown[] };
+    Body: { prompt: string; intent?: TurnIntent; attachments?: string[] };
   }>(
     '/threads/:id/turns',
     { preHandler: [fastify.authenticate], schema: { body: TurnBody } },
@@ -258,6 +522,47 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
       const prompt = request.body.prompt.trim();
       if (!prompt) return reply.code(400).send({ error: 'empty_prompt' });
       const intent: TurnIntent = isTurnIntent(request.body.intent) ? request.body.intent : 'build';
+
+      // ── WHICH IMAGES THIS TURN CARRIES ─────────────────────────────────────
+      //
+      // TWO WAYS IN, and the explicit one always wins.
+      //
+      // `attachments: [ids]` is the contract (stream-contract.md §5.2) and it is
+      // what a client that knows about attachments sends. When the field is
+      // ABSENT the turn adopts the thread's pending uploads instead — the ones
+      // `POST /threads/:id/attachments` has taken and no turn has consumed.
+      //
+      // That second path is not convenience. The composer's send button belongs
+      // to the agent panel and the attach button belongs here; the pickup is
+      // what makes "the images the user can see above the box" and "the images
+      // the turn gets" the same set without the two halves having to be wired
+      // through one another. It is safe because it is VISIBLE: the pending list
+      // is exactly what `GET /threads/:id/attachments` returns and exactly what
+      // `DELETE /attachments/:id` removes, so what you see is what gets sent.
+      //
+      // An EMPTY array is a statement, not an absence: `attachments: []` means
+      // "send nothing", and the pending set is left alone for the next turn.
+      let attachmentRecords: AttachmentRecord[] = [];
+      const explicitIds = request.body.attachments;
+      try {
+        if (explicitIds !== undefined) {
+          attachmentRecords = await fastify.attachmentService.resolveForThread(
+            thread.id,
+            explicitIds,
+          );
+        } else {
+          attachmentRecords = await fastify.attachmentService
+            .getRepository()
+            .listPendingForThread(thread.id, MAX_ATTACHMENTS_PER_GENERATION);
+        }
+      } catch (err) {
+        if (err instanceof AppError) {
+          return reply
+            .status(err.statusCode)
+            .send({ error: { code: err.code, message: err.message } });
+        }
+        throw err;
+      }
 
       const runId = randomUUID();
 
@@ -275,7 +580,13 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
         content: prompt,
         runId,
         intent: { kind: intent, source: 'thread_turn' },
-        ...(request.body.attachments ? { attachments: request.body.attachments } : {}),
+        // The RESOLVED ids, not the request's. What is on the message is what
+        // the turn was actually given: an id the resolver rejected never
+        // reaches here (the request 404s), and an adopted pending upload has no
+        // id in the request at all.
+        ...(attachmentRecords.length > 0
+          ? { attachments: attachmentRecords.map((a) => a.id) }
+          : {}),
       });
 
       const { writer } = await openRunStream({
@@ -304,6 +615,10 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
           waitForEngineServices: (host, ports) =>
             fastify.sandboxPipeline.waitForEngineServices(host, ports),
           cancelRegistry: fastify.sandboxPipeline.cancelRegistry,
+          // T107 — the images and the imported design. Both are OPTIONAL on the
+          // driver, so a turn with neither reaches exactly the code T097 wrote.
+          attachments: fastify.attachmentService,
+          designBrief: { take: (id: string) => takeDesignBrief(fastify.redis, id) },
         },
         {
           workspaceId,
@@ -314,6 +629,7 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
           intent,
           platform: 'web',
           writer,
+          ...(attachmentRecords.length > 0 ? { attachments: attachmentRecords } : {}),
         },
       )
         // BILL THE TURN (T110). `runThreadTurn` closes its own `runs` row and
@@ -334,7 +650,33 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
           fastify.log.error({ err, runId, threadId: thread.id }, 'thread_turn_unhandled');
         });
 
-      return reply.code(202).send({ runId, threadId: thread.id, workspaceId, intent });
+      return reply.code(202).send({
+        runId,
+        threadId: thread.id,
+        workspaceId,
+        intent,
+        // ONLY when the turn carries images, so an ordinary turn's 202 is
+        // byte-identical to what T097 specified.
+        //
+        // `visionPrepass` here is the DEPLOYMENT's answer — 'pending' means a
+        // key and a model exist and the pre-pass is about to run — not the
+        // outcome, which cannot be known before the 202 by construction. The
+        // outcome lands on `runs.summary.visionPrepass`. Saying `'skipped'` up
+        // front is the case that matters: a client can tell the user the agent
+        // will be opening the file itself, instead of leaving them to guess
+        // from an answer that does not mention the image.
+        ...(attachmentRecords.length > 0
+          ? {
+              attachments: {
+                count: attachmentRecords.length,
+                ids: attachmentRecords.map((a) => a.id),
+                visionPrepass: visionPrepassConfigured(fastify.config.openrouter)
+                  ? 'pending'
+                  : 'skipped',
+              },
+            }
+          : {}),
+      });
     },
   );
 

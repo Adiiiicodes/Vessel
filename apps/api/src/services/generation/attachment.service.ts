@@ -62,6 +62,20 @@ export interface AttachmentUploadResult {
   bytes: number;
 }
 
+/**
+ * The conversation an upload belongs to (T107).
+ *
+ * BOTH ids, not just the thread. `GET /attachments/:id` decides who may see the
+ * bytes with `hasWorkspaceAccess`, which takes a WORKSPACE — so the workspace is
+ * written onto the row at upload time rather than only when a turn consumes it.
+ * An image that only becomes serveable once it has been sent is an image the
+ * composer cannot show back to the person who just picked it.
+ */
+export interface AttachmentThreadScope {
+  threadId: string;
+  workspaceId: string;
+}
+
 export class AttachmentService {
   private readonly repo: AttachmentRepository;
 
@@ -85,7 +99,12 @@ export class AttachmentService {
    * AppError (4xx) on any violation — nothing is stored if the batch is
    * rejected.
    */
-  async upload(userId: string, files: UploadedAttachmentFile[]): Promise<AttachmentUploadResult[]> {
+  async upload(
+    userId: string,
+    files: UploadedAttachmentFile[],
+    /** Absent ⇒ the generation composer's unscoped upload, as before. */
+    scope?: AttachmentThreadScope,
+  ): Promise<AttachmentUploadResult[]> {
     if (files.length === 0) {
       throw new AppError('No files provided', { code: 'ATTACHMENT_EMPTY', statusCode: 400 });
     }
@@ -128,6 +147,7 @@ export class AttachmentService {
         storageKey: key,
         contentType: file.contentType,
         bytes: file.buffer.length,
+        ...(scope ? { threadId: scope.threadId, workspaceId: scope.workspaceId } : {}),
       });
       results.push({ id: record.id, url, content_type: record.contentType, bytes: record.bytes });
     }
@@ -156,6 +176,39 @@ export class AttachmentService {
       });
     }
     return found;
+  }
+
+  /**
+   * Resolve attachment ids named by a THREAD TURN.
+   *
+   * The thread is the scope, not the caller — a turn is taken in a shared
+   * conversation, so a teammate must be able to send an image somebody else on
+   * the team attached to the same thread. Membership has already been proved by
+   * the route before this is reached; what this adds is that an id from ANOTHER
+   * thread (or no thread at all) is not found, which is the same 404 a
+   * non-existent id gets.
+   *
+   * Order follows the ids the caller asked for, so the paths staged into the
+   * container and the descriptions injected into the prompt line up with what
+   * the user picked rather than with row order.
+   */
+  async resolveForThread(threadId: string, ids: string[]): Promise<AttachmentRecord[]> {
+    if (ids.length === 0) return [];
+    if (ids.length > MAX_ATTACHMENTS_PER_GENERATION) {
+      throw new AppError(`At most ${MAX_ATTACHMENTS_PER_GENERATION} attachments per turn`, {
+        code: 'ATTACHMENT_TOO_MANY',
+        statusCode: 400,
+      });
+    }
+    const found = await this.repo.findByIdsForThread(ids, threadId);
+    if (found.length !== ids.length) {
+      throw new AppError('One or more attachment ids were not found', {
+        code: 'ATTACHMENT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    const byId = new Map(found.map((record) => [record.id, record]));
+    return ids.map((id) => byId.get(id)!).filter((record): record is AttachmentRecord => !!record);
   }
 
   /**
@@ -300,6 +353,18 @@ export class AttachmentService {
        * displayed.
        */
       onUsage?: ((usage: RecordedUsage) => void) | undefined;
+      /**
+       * Override the vision model's framing (T107).
+       *
+       * The default asks for an image-to-app REBUILD SPEC — every visible
+       * string, every token, up to 1,800 tokens — which is what a generation
+       * wants and is far too much to paste beside one sentence in a chat turn.
+       * The thread-turn pre-pass passes a short one; every existing caller
+       * passes nothing and is unchanged.
+       */
+      systemPrompt?: string | undefined;
+      instruction?: string | undefined;
+      maxTokens?: number | undefined;
     },
   ): Promise<string | null> {
     if (attachments.length === 0) return null;
@@ -317,6 +382,9 @@ export class AttachmentService {
         appUrl: cfg.appUrl,
         log: this.log,
         onUsage: cfg.onUsage,
+        ...(cfg.systemPrompt ? { systemPrompt: cfg.systemPrompt } : {}),
+        ...(cfg.instruction ? { instruction: cfg.instruction } : {}),
+        ...(cfg.maxTokens ? { maxTokens: cfg.maxTokens } : {}),
       });
       this.log.info(
         { count: images.length, chars: result.text.length, cost_usd: result.costUsd ?? 0 },

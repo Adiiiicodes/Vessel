@@ -222,16 +222,34 @@ export const THREAD_CHAT_PREAMBLE = [
 /**
  * The prompt one turn sends.
  *
- * `warmSession` is the whole of the decision: a continued session already holds
- * the preamble and everything the thread has said since, so the turn is the
- * user's words and nothing else.
+ * `warmSession` is the whole of the decision for the PREAMBLE: a continued
+ * session already holds it and everything the thread has said since, so the
+ * turn is the user's words and nothing else.
+ *
+ * `context` is NOT subject to that rule, and the difference is the point (T107).
+ * The preamble describes the world the session lives in and is therefore said
+ * once; a context block describes THIS message — the images attached to it, a
+ * design just imported into the workspace — and a warm session has never seen
+ * it. Dropping it on a warm session would mean attachments worked on the first
+ * turn of a thread and silently stopped working on every turn after it, which
+ * is the worst of the three possible behaviours because it looks like it works.
+ *
+ * Blocks go BEFORE the user's words. A model reads the last thing in a prompt as
+ * the instruction, and the instruction is the sentence the user typed; the file
+ * paths are the context it is carried out against.
  */
 export function renderThreadPrompt(input: {
   intent: TurnIntent;
   prompt: string;
   warmSession: boolean;
+  /** Per-message context, injected on warm and cold sessions alike. */
+  context?: readonly (string | null | undefined)[];
 }): string {
-  if (input.warmSession) return input.prompt;
+  const blocks = (input.context ?? []).filter(
+    (block): block is string => typeof block === 'string' && block.trim().length > 0,
+  );
+  const body = blocks.length > 0 ? `${blocks.join('\n\n')}\n\n${input.prompt}` : input.prompt;
+  if (input.warmSession) return body;
   const preamble = input.intent === 'chat' ? THREAD_CHAT_PREAMBLE : THREAD_BUILD_PREAMBLE;
-  return `${preamble}\n\n${input.prompt}`;
+  return `${preamble}\n\n${body}`;
 }

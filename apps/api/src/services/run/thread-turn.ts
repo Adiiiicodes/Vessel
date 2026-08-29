@@ -51,6 +51,12 @@ import type {
 } from '../workspace/run.repository.js';
 import { MEDIA_PRICES_NONE } from './turn.js';
 import { budgetsForIntent, renderThreadPrompt, TURN_ARMS, type TurnIntent } from './thread-policy.js';
+import type { AttachmentRecord } from '../generation/attachment.repository.js';
+import {
+  prepareThreadAttachments,
+  type AttachmentPort,
+  type VisionPrepassStatus,
+} from './thread-attachments.js';
 
 /** The in-container workspace root every thread turn is scoped to. */
 export const THREAD_WORK_DIR = '/app';
@@ -71,7 +77,10 @@ export interface TurnFrameWriter {
  * test can supply four functions instead of a container service.
  */
 export interface ThreadTurnDeps {
-  config: Pick<AppConfig, 'agent'>;
+  // `openrouter` + `github` are the vision pre-pass's (T107): the key and model
+  // it calls with, and the `HTTP-Referer` OpenRouter attributes the call to. A
+  // turn with no attachments never reads either.
+  config: Pick<AppConfig, 'agent' | 'openrouter' | 'github'>;
   log: FastifyBaseLogger;
   threads: Pick<
     ThreadsRepository,
@@ -95,6 +104,26 @@ export interface ThreadTurnDeps {
     register(runId: string, workspaceId: string, controller: AbortController): void;
     release(runId: string): void;
   };
+  /**
+   * Staging + description for a turn's images (T107).
+   *
+   * Absent ⇒ a turn that names attachments logs that it could not stage them
+   * and runs WITHOUT telling the agent they exist. Optional rather than
+   * required because every pre-T107 construction of these deps — six test
+   * harnesses and the `POST /workspaces/:id/prompt` path — has no attachment
+   * service to give, and a turn with no images must not need one.
+   */
+  attachments?: AttachmentPort | undefined;
+  /**
+   * A design brief left by `POST /workspaces/:id/import/figma`, claimed by the
+   * NEXT turn of the workspace (T107).
+   *
+   * `take` rather than `get`: the brief is consumed exactly once. Re-injecting
+   * an import's brief into every later turn would spend its tokens forever and,
+   * worse, would keep telling a model that has already built the design to
+   * build it. Absent ⇒ imports simply do not reach the prompt.
+   */
+  designBrief?: { take(workspaceId: string): Promise<string | null> } | undefined;
   /** The driver. A seam so the tests can script an agent instead of running one. */
   drive?: typeof runAstraOverHttp;
   /**
@@ -131,6 +160,12 @@ export interface ThreadTurnInput {
    * defaulting it wrongly would cost every automated caller a ten-minute wait.
    */
   headless?: boolean | undefined;
+  /**
+   * The images this turn was given, already resolved and ownership-checked by
+   * the route (T107). RECORDS rather than ids, because resolving an id is an
+   * access decision and the driver is not where access decisions are made.
+   */
+  attachments?: AttachmentRecord[] | undefined;
 }
 
 export interface ThreadTurnOutcome {
@@ -140,6 +175,14 @@ export interface ThreadTurnOutcome {
   sessionId: string | null;
   /** Did this turn CONTINUE the thread's session rather than open a new one? */
   resumedSession: boolean;
+  /**
+   * How the image pre-pass went, or `'none'` when nothing was attached (T107).
+   *
+   * Reported rather than inferred. "The agent did not mention the image" and
+   * "there was no key to describe the image with" look identical from the
+   * outside, and only one of them is a deployment problem.
+   */
+  visionPrepass: VisionPrepassStatus;
 }
 
 /** Why a run stopped, in the stream contract's `RunCancelReason` vocabulary. */
@@ -409,12 +452,15 @@ export async function runThreadTurn(
   });
 
   let res: AstraRunResult | null = null;
+  let visionPrepass: VisionPrepassStatus = 'none';
+  let attachmentPaths: string[] = [];
   let outcome: ThreadTurnOutcome = {
     status: 'failed',
     terminationReason: 'failed_pipeline',
     costUsd: 0,
     sessionId: null,
     resumedSession: false,
+    visionPrepass: 'none',
   };
 
   try {
@@ -453,6 +499,76 @@ export async function runThreadTurn(
       'thread_turn_session',
     );
 
+    // ── THE IMAGES, AND THE DESIGN ────────────────────────────────────────
+    //
+    // AFTER the session decision and BEFORE the prompt, which is the only place
+    // it can be: the files go into the container the session is running in, and
+    // the paths they land at have to be in the prompt that names them. It never
+    // throws — see `thread-attachments.ts` — so nothing here needs a catch.
+    const contextBlocks: Array<string | null> = [];
+    if (input.attachments && input.attachments.length > 0) {
+      if (deps.attachments) {
+        writer.write('status', {
+          phase: 'working',
+          text:
+            input.attachments.length === 1
+              ? 'Reading the attached image'
+              : `Reading ${input.attachments.length} attached images`,
+        });
+        const prepared = await prepareThreadAttachments(
+          {
+            log: deps.log,
+            config: deps.config,
+            attachments: deps.attachments,
+            ...(deps.llmUsage ? { llmUsage: deps.llmUsage } : {}),
+          },
+          {
+            containerId: target.containerId,
+            workspaceId: input.workspaceId,
+            runId: input.runId,
+            userId: input.userId,
+            records: input.attachments,
+          },
+        );
+        visionPrepass = prepared.visionPrepass;
+        attachmentPaths = prepared.staged.map((item) => item.path);
+        contextBlocks.push(prepared.promptBlock);
+        if (prepared.stageFailed) {
+          // LOUD ON THE STREAM, not only in the log. The user attached an image
+          // and the answer will be written as though they had not; a turn that
+          // silently ignores an attachment is indistinguishable from a model
+          // that looked and had nothing to say.
+          writer.write('status', {
+            phase: 'working',
+            text: 'The attached images could not be put in the workspace — continuing without them',
+          });
+        }
+      } else {
+        deps.log.warn(
+          { runId: input.runId, count: input.attachments.length },
+          'thread_turn_attachments_unwired',
+        );
+      }
+    }
+
+    // The import's brief, claimed once. `take` deletes it, so the turn AFTER
+    // this one is back to an ordinary turn.
+    if (deps.designBrief) {
+      const brief = await deps.designBrief
+        .take(input.workspaceId)
+        .catch((err: unknown) => {
+          deps.log.warn({ err, workspaceId: input.workspaceId }, 'thread_turn_design_brief_failed');
+          return null;
+        });
+      if (brief) {
+        deps.log.info(
+          { runId: input.runId, workspaceId: input.workspaceId, chars: brief.length },
+          'thread_turn_design_brief_injected',
+        );
+        contextBlocks.push(brief);
+      }
+    }
+
     writer.write('status', { phase: 'working', text: 'The agent is working' });
 
     res = await drive({
@@ -462,7 +578,12 @@ export async function runThreadTurn(
       projectId: input.workspaceId,
       generationId: input.runId,
       userId: input.userId,
-      prompt: renderThreadPrompt({ intent: input.intent, prompt: input.prompt, warmSession }),
+      prompt: renderThreadPrompt({
+        intent: input.intent,
+        prompt: input.prompt,
+        warmSession,
+        context: contextBlocks,
+      }),
       directory: THREAD_WORK_DIR,
       ...(reuse.resumeSessionId ? { resumeSessionId: reuse.resumeSessionId } : {}),
       ...(arms.agent ? { agent: arms.agent } : {}),
@@ -528,6 +649,7 @@ export async function runThreadTurn(
         .llmUsd,
       sessionId: res.sessionId,
       resumedSession: res.resumedSession,
+      visionPrepass,
     };
   } catch (err) {
     deps.log.error(
@@ -540,6 +662,7 @@ export async function runThreadTurn(
       costUsd: 0,
       sessionId: null,
       resumedSession: false,
+      visionPrepass,
     };
     writer.write('run_error', {
       runId: input.runId,
@@ -633,9 +756,20 @@ export async function runThreadTurn(
       // `POST /runs/:id/undo` turns into `POST /session/:id/revert`. Written
       // even on a failed turn, because a turn that edited three files and then
       // timed out is exactly the one a user wants to undo.
-      ...(res?.promptMessageId && res.sessionId
-        ? { summary: { agentSessionId: res.sessionId, agentMessageId: res.promptMessageId } }
-        : {}),
+      // `summary` carries what UNDO needs (T098) and, since T107, what a client
+      // asking "was my image actually looked at" needs. Both are facts ABOUT the
+      // run that have no column of their own, and merging them here keeps the
+      // jsonb a record of the turn rather than of one feature.
+      ...(() => {
+        const summary: Record<string, unknown> = {};
+        if (res?.promptMessageId && res.sessionId) {
+          summary['agentSessionId'] = res.sessionId;
+          summary['agentMessageId'] = res.promptMessageId;
+        }
+        if (visionPrepass !== 'none') summary['visionPrepass'] = visionPrepass;
+        if (attachmentPaths.length > 0) summary['attachmentPaths'] = attachmentPaths;
+        return Object.keys(summary).length > 0 ? { summary } : {};
+      })(),
     })
     .catch((err: unknown) => {
       deps.log.error({ err, runId: input.runId }, 'thread_run_finish_failed');
@@ -654,6 +788,8 @@ export async function runThreadTurn(
       costUsd: outcome.costUsd,
       sessionId: outcome.sessionId,
       resumedSession: outcome.resumedSession,
+      visionPrepass: outcome.visionPrepass,
+      attachments: attachmentPaths.length,
       calls: res?.calls.length ?? 0,
       durationMs: Date.now() - startedAt,
     },

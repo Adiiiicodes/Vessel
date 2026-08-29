@@ -291,6 +291,21 @@ export interface DescribeImagesRequest {
   images: Array<{ base64: string; contentType: string }>;
   /** Optional extra instruction appended to the default text part. */
   instruction?: string | undefined;
+  /**
+   * Override the system prompt (T107).
+   *
+   * The default is the IMAGE-TO-APP framing: transcribe a design into an
+   * implementation-ready rebuild spec, every visible string verbatim, up to
+   * {@link DESCRIBE_MAX_TOKENS}. That is right for a generation, which is about
+   * to build the thing in the picture, and wrong for a chat turn where the user
+   * has pasted a screenshot of a bug and the description has to fit in a prompt
+   * beside their sentence. One optional field rather than a second function:
+   * the transport, the error mapping, the cost accounting and the usage hook
+   * are the parts worth having exactly once.
+   */
+  systemPrompt?: string | undefined;
+  /** Override {@link DESCRIBE_MAX_TOKENS}. A short description needs far less. */
+  maxTokens?: number | undefined;
   apiKey: string;
   model: string;
   timeoutMs: number;
@@ -615,13 +630,13 @@ export async function describeImages(req: DescribeImagesRequest): Promise<ChatCo
   }));
   return postChat(
     [
-      { role: 'system', content: DESCRIBE_SYSTEM_PROMPT },
+      { role: 'system', content: req.systemPrompt ?? DESCRIBE_SYSTEM_PROMPT },
       { role: 'user', content: [textPart, ...imageParts] },
     ],
     {
       apiKey: req.apiKey,
       model: req.model,
-      maxTokens: DESCRIBE_MAX_TOKENS,
+      maxTokens: req.maxTokens ?? DESCRIBE_MAX_TOKENS,
       temperature: DESCRIBE_TEMPERATURE,
       timeoutMs: req.timeoutMs,
       appUrl: req.appUrl,

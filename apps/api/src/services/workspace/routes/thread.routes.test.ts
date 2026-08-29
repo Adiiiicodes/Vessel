@@ -186,7 +186,13 @@ async function buildApp(redis: Redis, userId = USER_ID): Promise<FastifyInstance
   const app = Fastify({ logger: false });
   app.decorate('db', { query: async () => ({ rows: [], rowCount: 0 }) } as never);
   app.decorate('redis', redis);
-  app.decorate('config', { docker: { containerTtlMinutes: 30 } } as never);
+  app.decorate('config', {
+    docker: { containerTtlMinutes: 30 },
+    // T107 — the turn's 202 reports whether a vision pre-pass is possible, and
+    // that is read off config rather than probed.
+    openrouter: { apiKey: 'sk-test', visionModel: 'google/gemini-2.5-flash', visionTimeoutMs: 1_000 },
+    github: { frontendUrl: 'https://app.test' },
+  } as never);
   app.decorate('authenticate', async (request: FastifyRequest) => {
     request.userId = createUserId(userId);
   });
@@ -200,6 +206,17 @@ async function buildApp(redis: Redis, userId = USER_ID): Promise<FastifyInstance
     waitForEngineServices: async () => {},
     cancelRegistry: { abortLocal: () => true, register: () => {}, release: () => {} },
   } as never);
+  // T107. EVERY turn asks the thread for its pending uploads — an absent
+  // `attachments` field means "adopt whatever the composer has attached" — so
+  // this is not optional decoration, it is on the path of the plainest turn
+  // there is. The attachment surface itself is covered next door in
+  // `thread-attachments.routes.test.ts`, against the real service.
+  app.decorate('attachmentService', {
+    getRepository: () => ({ listPendingForThread: async () => [], findById: async () => null }),
+    resolveForThread: async () => [],
+    upload: async () => [],
+  } as never);
+  app.decorate('storageService', { downloadAssetBuffer: async () => Buffer.alloc(0) } as never);
   await app.register(threadRoutes);
   await app.ready();
   return app;

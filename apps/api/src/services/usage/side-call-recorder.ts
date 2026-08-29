@@ -79,7 +79,21 @@ export type SpendStage =
   /** assist/routes — explain the selection (or the cursor window). */
   | 'assist_explain'
   /** assist/routes — the error detective: diagnose an error against the file. */
-  | 'assist_diagnose';
+  | 'assist_diagnose'
+  // ── T107: the thread turn's own image pre-pass ────────────────────────────
+  /**
+   * `run/thread-attachments.ts` — describing the image(s) a user attached to a
+   * TURN, before the agent is prompted.
+   *
+   * A separate tag from `vision`, which is the generation pipeline's pre-pass on
+   * the same kind of input. They are the same model doing the same job in two
+   * lanes with different economics: `vision` fires once per generation, behind a
+   * wizard, on a run that costs dollars; this one fires per MESSAGE in a chat
+   * thread, where a user can attach a screenshot to every turn and the pre-pass
+   * can plausibly outnumber the engine calls. Rolling them up would make "what
+   * does attaching an image cost" unanswerable for either.
+   */
+  | 'vision_prepass';
 
 /** What one non-engine model call actually used. */
 export interface SideCallUsage {
