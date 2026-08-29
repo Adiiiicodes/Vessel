@@ -22,6 +22,22 @@
  * sibling `hooks/use-preview.ts` — a cross-origin frame's status code is not
  * readable, and `onload` fires for the proxy's 503 interstitial exactly as it
  * fires for the app.
+ *
+ * WHICH IS WHY THE FRAME NEEDS TWO YESES (T112). The container being ready and
+ * the preview LANE being registered with the proxy are different events, and the
+ * second can be seconds behind the first. Mounting on readiness alone framed the
+ * proxy's `{"error":"Preview not available","reason":"not_registered"}` — an
+ * unreadable body, so the pane had nothing to react to and sat on it: T111
+ * measured eight minutes of that over a healthy dev server. `serving` is the
+ * conjunction of the two.
+ *
+ * A frame that loaded the error page can never reload itself, and it does not
+ * have to: while the lane is down the iframe is UNMOUNTED — the interstitial is
+ * in its place — so the lane coming back mounts a new document rather than
+ * leaving a dead one on the screen. What recovers the case is therefore the
+ * gate plus the hook's own tick, which stays at the fast 2.5-second interval
+ * until the lane answers instead of dropping to 15 the moment the container is
+ * ready.
  */
 
 'use client';
@@ -106,6 +122,15 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
       setPort(declared, false);
     }
   }, [declared, setPort]);
+
+  /**
+   * BOTH ANSWERS, and `null` is not a no.
+   *
+   * `registered` is null when the API did not report it, which is what an older
+   * build answers; in that case this degrades to exactly the pre-T112
+   * behaviour rather than refusing to ever show a preview.
+   */
+  const serving = status.ready && status.registered !== false;
 
   const src = useMemo(
     () => previewUrl(workspaceId, port, path, status.token),
@@ -281,7 +306,7 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
       </header>
 
       <div className="relative min-h-0 flex-1 bg-white">
-        {status.ready ? (
+        {serving ? (
           <iframe
             key={`${reloadKey}:${src}`}
             ref={frameRef}
@@ -304,7 +329,8 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
       <footer className="flex shrink-0 items-center gap-x-2 border-t border-white/[0.06] px-2 py-1 font-mono text-[10px] text-vessel-muted">
         <span
           data-testid="preview-state"
-          className={cn('size-1.5 rounded-full', status.ready ? 'bg-emerald-400' : 'bg-amber-400')}
+          data-serving={String(serving)}
+          className={cn('size-1.5 rounded-full', serving ? 'bg-emerald-400' : 'bg-amber-400')}
         />
         <span className="truncate" title={displayUrl}>
           {displayUrl}
@@ -329,6 +355,11 @@ function Interstitial({
     status.reason === 'failed' ||
     status.reason === 'destroyed';
 
+  // The container answered and the proxy will not serve it yet. This is its own
+  // sentence rather than a readiness reason, because the readiness route never
+  // said anything was wrong — it is the OTHER question that is still answering no.
+  const laneWaiting = status.ready && status.registered === false;
+
   return (
     <div
       data-testid="preview-interstitial"
@@ -348,7 +379,11 @@ function Interstitial({
           rather than replaced by a friendlier lie. */}
       <p data-testid="preview-reason" className="max-w-sm text-[12px] text-vessel-muted">
         {status.error ??
-          (status.reason ? (REASONS[status.reason] ?? status.reason) : 'Waiting for a reply…')}
+          (laneWaiting
+            ? 'The container is running; its preview lane has not registered with the proxy yet.'
+            : status.reason
+              ? (REASONS[status.reason] ?? status.reason)
+              : 'Waiting for a reply…')}
       </p>
 
       <dl
@@ -367,6 +402,10 @@ function Interstitial({
         )}
         <dt>reason</dt>
         <dd>{status.reason ?? '—'}</dd>
+        <dt>lane</dt>
+        <dd data-testid="preview-lane">
+          {status.registered === null ? '—' : status.registered ? 'registered' : 'not registered'}
+        </dd>
         <dt>url</dt>
         <dd className="max-w-[22rem] truncate">{displayUrl}</dd>
       </dl>

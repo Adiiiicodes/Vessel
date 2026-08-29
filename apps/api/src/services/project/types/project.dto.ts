@@ -233,6 +233,21 @@ export const ProjectStatusResponseSchema = Type.Object({
             Type.Null(),
         ]),
     }),
+    // Whether the preview PROXY would resolve a lane for this workspace right
+    // now — a different question from `container.status` and from the readiness
+    // probe, both of which answer yes seconds before the proxy will serve. MUST
+    // be declared here for the same reason `mobilePreviewUrl` is: anything the
+    // schema does not name is silently stripped from the response, and the
+    // symptom would be a client that waits for a field that never arrives.
+    preview: Type.Object({
+        registered: Type.Boolean(),
+        source: Type.Union([
+            Type.Literal('registry'),
+            Type.Literal('container'),
+            Type.Null(),
+        ]),
+        lanes: Type.Array(Type.String()),
+    }),
     lastActivityAt: Type.Union([Type.String({ format: 'date-time' }), Type.Null()]),
 });
 

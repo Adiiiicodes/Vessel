@@ -42,6 +42,12 @@ function makeContainerSvc(): ContainerService {
         // there is no project_containers column to read it from). Default: no dual
         // lane registered.
         getState: vi.fn().mockResolvedValue(null),
+        // T112 — getStatus reports whether the preview PROXY would resolve a
+        // lane, so a client can wait for the lane rather than framing a 503 it
+        // cannot read. Default: nothing registered.
+        previewLanes: vi
+            .fn()
+            .mockResolvedValue({ registered: false, source: null, lanes: [] }),
         // ProjectsService.deleteProject removes the project's workspace volume
         // through containerSvc.volumes.removeProjectVolume (best-effort).
         volumes: { removeProjectVolume: vi.fn().mockResolvedValue(undefined) },
@@ -1018,5 +1024,64 @@ describe('ProjectsService.stop', () => {
         await svc.stop('p1', 'u1');
 
         expect(containerSvc.stopProjectContainer).toHaveBeenCalledWith('p1');
+    });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// getStatus — the 2.5s poll behind the preview pane's interstitial (T112)
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('ProjectsService.getStatus', () => {
+    type LaneAnswer = { registered: boolean; source: 'registry' | 'container' | null; lanes: string[] };
+
+    function build(previewLanes: (projectId: string) => Promise<LaneAnswer>): ProjectsService {
+        const repo = {
+            findByIdForMember: vi.fn().mockResolvedValue(makeProjectRow({ id: 'p1' })),
+            findContainerByProject: vi
+                .fn()
+                .mockResolvedValue(makeContainerRow({ status: 'running', preview_port: 3000 })),
+        };
+        const containerSvc = makeContainerSvc();
+        (containerSvc as unknown as { previewLanes: unknown }).previewLanes = previewLanes;
+        return new ProjectsService(
+            repo as unknown as ProjectsRepository,
+            containerSvc,
+            makeStorage(),
+            makeLogger(),
+            makeResumeSvc(),
+        );
+    }
+
+    it('reports the lane the preview proxy would resolve', async () => {
+        const svc = build(
+            vi.fn().mockResolvedValue({ registered: true, source: 'container', lanes: ['web'] }),
+        );
+
+        await expect(svc.getStatus('p1', 'u1')).resolves.toMatchObject({
+            preview: { registered: true, source: 'container', lanes: ['web'] },
+        });
+    });
+
+    it('reports NOT registered while the container is up and the lane is not', async () => {
+        // The window this exists for: `container.status` is `running` and the
+        // readiness probe answers yes, and the proxy would still 503.
+        const svc = build(
+            vi.fn().mockResolvedValue({ registered: false, source: null, lanes: [] }),
+        );
+
+        const status = await svc.getStatus('p1', 'u1');
+        expect(status.container.status).toBe('running');
+        expect(status.preview).toEqual({ registered: false, source: null, lanes: [] });
+    });
+
+    it('does NOT 500 the poll when the lane lookup fails', async () => {
+        // This is the status route the boot interstitial reads its own reason
+        // from. Losing the whole answer because Redis blinked would replace a
+        // sentence saying what is happening with a request that failed.
+        const svc = build(vi.fn().mockRejectedValue(new Error('redis down')));
+
+        await expect(svc.getStatus('p1', 'u1')).resolves.toMatchObject({
+            preview: { registered: false, source: null, lanes: [] },
+        });
     });
 });

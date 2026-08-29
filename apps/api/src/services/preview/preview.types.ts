@@ -80,6 +80,50 @@ export interface PreviewTarget {
   webUrl?: string;
 }
 
+/**
+ * The container-state fields the lanes are derived from.
+ *
+ * Structural rather than an import of `ContainerState`: the proxy already
+ * declares its own minimal view of it (`WebPreviewLookup`) precisely so this
+ * module does not have to know about the sandbox, and the status route reads the
+ * same three numbers off the same cache.
+ */
+export interface ContainerLaneState {
+  status: string;
+  port?: number | null;
+  backendPort?: number | null;
+  mobilePort?: number | null;
+}
+
+/**
+ * THE LANES A LIVE CONTAINER ADVERTISES, and the ONE definition of them.
+ *
+ * The preview proxy resolves a host to an upstream from two sources: a
+ * registered `preview:target:{id}`, and — on a miss — the container-state cache,
+ * from which it synthesizes a target so a preview works before anything has
+ * registered. This is the second source's rule, extracted rather than copied,
+ * because anything else that wants to answer "would the proxy serve this
+ * workspace right now" has to agree with the proxy exactly. A second copy would
+ * disagree the first time a lane is added, and the symptom would be a pane that
+ * mounts an iframe over a 503.
+ *
+ * `running` and nothing else: a container being built is not one that serves, and
+ * `provisioning`/`resuming` states have ports written on them before anything is
+ * listening on them.
+ */
+export function portsFromContainerState(
+  state: ContainerLaneState | null | undefined,
+): PreviewPort[] {
+  if (!state || state.status !== 'running') return [];
+  const ports: PreviewPort[] = [];
+  // The companion backend is the one OPEN lane: a built APK on a real phone
+  // must reach it and carries no preview cookie.
+  if (state.backendPort) ports.push({ name: PORT_API, port: state.backendPort, visibility: 'public' });
+  if (state.port) ports.push({ name: PORT_WEB, port: state.port, visibility: 'private' });
+  if (state.mobilePort) ports.push({ name: PORT_MOBILE, port: state.mobilePort, visibility: 'private' });
+  return ports;
+}
+
 /** Look a port up by lane name. */
 export function portNamed(target: PreviewTarget, name: string): PreviewPort | undefined {
   return target.ports.find((p) => p.name === name);

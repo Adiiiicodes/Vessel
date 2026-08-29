@@ -22,15 +22,35 @@
  *                                     `bridge_ip_unresolved`, `agent_not_serving`,
  *                                     or the probe's own error message.
  *
- * WHAT NEITHER OF THEM ANSWERS, honestly: whether the dev server inside the
+ * A THIRD QUESTION, ADDED IN T112: WOULD THE PROXY SERVE THIS AT ALL?
+ *
+ *   `GET /workspaces/:id/status` → `preview.registered` — whether the preview
+ *                                   PROXY can resolve a lane for this workspace
+ *                                   right now, asked of the two sources it
+ *                                   consults (`preview:target:{id}`, then the
+ *                                   container-state cache).
+ *
+ * The lane registers SEPARATELY from the container coming up and can be several
+ * seconds behind it. Both answers above say yes in that window, so a pane that
+ * mounted on them framed `{"error":"Preview not available","reason":
+ * "not_registered"}` — and because a cross-origin body is not readable from
+ * here, it had no way to tell that from the user's application and simply sat
+ * there. T111 watched that JSON for eight minutes with a healthy dev server
+ * behind it. `registered` is the missing half, and it is why the gate is the
+ * API's answer rather than anything about the frame.
+ *
+ * `registered` is `null` when the API did not say — an older build, or a status
+ * read that failed. Unknown is NOT "no": a client that cannot ask keeps doing
+ * what it did before, which is mount on readiness alone.
+ *
+ * WHAT STILL NOBODY ANSWERS, honestly: whether the dev server inside the
  * container has finished compiling. `checkReady` probes the AGENT (`GET /config`
  * on the container), and its own header says so — "the agent is up" is not the
  * same question as "my preview is serving". The proxy knows, and says so in the
  * 503 body it returns to the IFRAME (`preview_dev_server_booting`), which this
- * origin cannot read. So the pane shows the frame once the container is ready
- * and the proxy's own interstitial covers the last few seconds of compiling.
- * Closing that gap needs the readiness key (`sandbox:ready:{id}`) exposed on an
- * endpoint the app can call; it is written down in the log rather than faked.
+ * origin cannot read. So the proxy's own self-refreshing interstitial covers the
+ * last few seconds of compiling, which is a page that says what it is doing
+ * rather than a JSON error that says nothing.
  */
 
 'use client';
@@ -54,6 +74,12 @@ interface ProjectStatusResponse {
     previewUrl: string | null;
     port: number | null;
   };
+  /** T112. Optional on the wire: an API that predates it says nothing. */
+  preview?: {
+    registered: boolean;
+    source: 'registry' | 'container' | null;
+    lanes: string[];
+  };
 }
 
 interface ReadinessResponse {
@@ -71,6 +97,14 @@ interface PreviewTokenResponse {
 export interface PreviewStatus {
   /** True when the container is running and its agent answers. */
   ready: boolean;
+  /**
+   * True when the preview PROXY can resolve a lane for this workspace.
+   *
+   * `null` means the API did not say, and callers must read that as "carry on"
+   * rather than as "no" — see the header. `false` is a real answer: the frame
+   * would load the proxy's error JSON.
+   */
+  registered: boolean | null;
   /** The API's own machine reason for not being ready. Never invented here. */
   reason: string | null;
   /** `running`, `stopped`, `failed`, … straight from `project_containers`. */
@@ -92,6 +126,7 @@ export interface PreviewStatus {
 
 export function usePreview(workspaceId: string, enabled: boolean): PreviewStatus {
   const [ready, setReady] = useState(false);
+  const [registered, setRegistered] = useState<boolean | null>(null);
   const [reason, setReason] = useState<string | null>(null);
   const [containerStatus, setContainerStatus] = useState<string | null>(null);
   const [projectStatus, setProjectStatus] = useState<string | null>(null);
@@ -141,6 +176,11 @@ export function usePreview(workspaceId: string, enabled: boolean): PreviewStatus
 
     const poll = async () => {
       let nextReady = false;
+      // The LANE, for this tick only. `null` — an API that does not report it,
+      // or a status read that failed — leaves the last known answer on the
+      // state and is treated here as "carry on", so a blip cannot unmount a
+      // frame that is working.
+      let lane: boolean | null = null;
 
       try {
         const status = await api.get<ProjectStatusResponse>(
@@ -151,6 +191,10 @@ export function usePreview(workspaceId: string, enabled: boolean): PreviewStatus
         setTerminationReason(status.terminationReason);
         setContainerStatus(status.container.status);
         setDeclaredPort(status.container.port);
+        if (status.preview) {
+          lane = status.preview.registered;
+          setRegistered(lane);
+        }
         setError(null);
       } catch (err) {
         if (cancelled) return;
@@ -174,14 +218,18 @@ export function usePreview(workspaceId: string, enabled: boolean): PreviewStatus
         setReason(isApiError(err) && err.status === 404 ? 'no_container' : 'probe_failed');
       }
 
+      // The token is minted on READINESS, not on the lane: the frame needs it
+      // the instant the lane comes up, and minting it is the slow half.
       if (nextReady) await ensureToken();
 
       if (cancelled) return;
       setLoading(false);
-      timer = setTimeout(
-        () => void poll(),
-        nextReady ? POLL_READY_MS : POLL_BOOTING_MS,
-      );
+      // ASK OFTEN WHILE THE LANE IS STILL DOWN. Dropping to the 15-second tick
+      // the moment readiness says yes is the eight-minute stall in slow motion:
+      // the container is up, the lane is not, and nothing is going to look
+      // again for a quarter of a minute at a time.
+      const serving = nextReady && lane !== false;
+      timer = setTimeout(() => void poll(), serving ? POLL_READY_MS : POLL_BOOTING_MS);
     };
 
     void poll();
@@ -194,6 +242,7 @@ export function usePreview(workspaceId: string, enabled: boolean): PreviewStatus
 
   return {
     ready,
+    registered,
     reason,
     containerStatus,
     projectStatus,

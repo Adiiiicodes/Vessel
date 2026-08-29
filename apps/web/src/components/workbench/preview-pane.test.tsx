@@ -36,6 +36,9 @@ function status(over: Partial<PreviewStatus> = {}): PreviewStatus {
   holder.refresh = vi.fn();
   return {
     ready: false,
+    // Unknown by default, which is what an API that does not report the lane
+    // answers — and which every test written before T112 assumed implicitly.
+    registered: null,
     reason: null,
     containerStatus: null,
     projectStatus: null,
@@ -266,5 +269,74 @@ describe('the port', () => {
 
     fireEvent.click(screen.getByTestId('preview-declared-port'));
     expect(useWorkbenchUi.getState().previewPort).toBe(3000);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// T112 — the frame needs TWO yeses
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('the preview lane gate', () => {
+  it('does NOT frame a lane the proxy has not registered', () => {
+    holder.status = status({
+      ready: true,
+      registered: false,
+      token: 'tok.en',
+      containerStatus: 'running',
+      projectStatus: 'ready',
+    });
+    open();
+    render(<PreviewPane workspaceId={WS} />);
+
+    // The frame would load `{"error":"Preview not available",
+    // "reason":"not_registered"}`, and a cross-origin body is not readable from
+    // here — so the pane would have no way to tell that from the application.
+    expect(screen.queryByTestId('preview-frame')).toBeNull();
+    expect(screen.getByTestId('preview-reason').textContent).toBe(
+      'The container is running; its preview lane has not registered with the proxy yet.',
+    );
+    expect(screen.getByTestId('preview-lane').textContent).toBe('not registered');
+    expect(screen.getByTestId('preview-state').getAttribute('data-serving')).toBe('false');
+  });
+
+  it('frames it once both answers agree', () => {
+    holder.status = status({ ready: true, registered: true, token: 'tok.en' });
+    open();
+    render(<PreviewPane workspaceId={WS} />);
+
+    expect(screen.queryByTestId('preview-interstitial')).toBeNull();
+    expect(screen.getByTestId('preview-frame')).toBeTruthy();
+    expect(screen.getByTestId('preview-state').getAttribute('data-serving')).toBe('true');
+  });
+
+  it('mounts a NEW document when the lane comes back', () => {
+    holder.status = status({ ready: true, registered: true, token: 't' });
+    open();
+    const view = render(<PreviewPane workspaceId={WS} />);
+    const before = screen.getByTestId('preview-frame');
+
+    // The lane lapses — its Redis key has a TTL, and a resume rewrites it.
+    holder.status = status({ ready: true, registered: false, token: 't' });
+    view.rerender(<PreviewPane workspaceId={WS} />);
+    expect(screen.queryByTestId('preview-frame')).toBeNull();
+
+    holder.status = status({ ready: true, registered: true, token: 't' });
+    view.rerender(<PreviewPane workspaceId={WS} />);
+    // A frame that loaded the proxy's error page can never reload itself. It
+    // does not have to: it was unmounted while the lane was down, so what comes
+    // back is a new document rather than a dead one nobody can refresh.
+    expect(screen.getByTestId('preview-frame')).not.toBe(before);
+  });
+
+  it('an API that does not report the lane behaves exactly as it did before', () => {
+    holder.status = status({ ready: true, registered: null, token: 't' });
+    open();
+    render(<PreviewPane workspaceId={WS} />);
+
+    // Unknown is not "no". Refusing to show a preview because a field is missing
+    // would break every deployment whose API is older than its web container —
+    // which is the standing hazard `packages/contract` already has (M4 defect 10).
+    expect(screen.getByTestId('preview-frame')).toBeTruthy();
+    expect(screen.getByTestId('preview-state').getAttribute('data-serving')).toBe('true');
   });
 });

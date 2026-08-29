@@ -23,6 +23,7 @@ import { DiagnosticBuffer } from './diagnostic-buffer.js';
 import { VolumeService } from './volume.service.js';
 import { clearPreviewReadiness } from './preview-readiness.js';
 import { BACKEND_INTERNAL_PORT } from './backend-health.js';
+import { portsFromContainerState } from '../preview/preview.types.js';
 import { WORKSPACE_USER } from './pipeline.service.js';
 
 // ── ContainerService ─────────────────────────────────────────────────────────
@@ -1959,6 +1960,57 @@ export class ContainerService {
         this.log?.error({ err, projectId: row.project_id }, 'stale_provisioning_reap_failed');
       }
     }
+  }
+
+  /**
+   * WOULD THE PREVIEW PROXY SERVE THIS WORKSPACE RIGHT NOW?
+   *
+   * Asked of the two sources `PreviewProxyServer.resolveTarget` consults, in its
+   * order: a registered `preview:target:{projectId}` wins, and on a miss the
+   * container-state cache is synthesized into lanes by the SAME function the
+   * proxy uses. Nothing here re-derives the rule.
+   *
+   * This exists because the two things a client can already ask — the
+   * `project_containers` row and the readiness probe — both answer a different
+   * question, and both answer YES a few seconds before the proxy will serve. The
+   * pane then mounts a cross-origin iframe over `{"error":"Preview not
+   * available","reason":"not_registered"}`, whose body it cannot read, and sits
+   * there: T111 watched that JSON for eight minutes with a healthy dev server
+   * behind it.
+   *
+   * Any read failure answers "not registered". A Redis hiccup must not report a
+   * lane as live — the caller's whole use for this is deciding whether to frame
+   * it, and the safe direction is to keep waiting.
+   */
+  async previewLanes(
+    projectId: string,
+  ): Promise<{ registered: boolean; source: 'registry' | 'container' | null; lanes: string[] }> {
+    const none = (): { registered: false; source: null; lanes: string[] } => ({
+      registered: false,
+      source: null,
+      lanes: [],
+    });
+    try {
+      const raw = await this.redis.get(`preview:target:${projectId}`);
+      if (raw) {
+        const target = JSON.parse(raw) as { ports?: { name?: unknown }[] };
+        const lanes = (target.ports ?? [])
+          .map((p) => p.name)
+          .filter((n): n is string => typeof n === 'string' && n.length > 0);
+        if (lanes.length > 0) return { registered: true, source: 'registry', lanes };
+      }
+    } catch (err) {
+      this.log?.warn({ err, projectId }, 'preview_lane_registry_read_failed');
+      return none();
+    }
+
+    try {
+      const lanes = portsFromContainerState(await this.getState(projectId)).map((p) => p.name);
+      if (lanes.length > 0) return { registered: true, source: 'container', lanes };
+    } catch (err) {
+      this.log?.warn({ err, projectId }, 'preview_lane_state_read_failed');
+    }
+    return none();
   }
 
   /**

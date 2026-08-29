@@ -19,7 +19,11 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { Redis } from 'ioredis';
 import type { AppConfig } from '../../config/index.js';
 import type { PreviewRegistry } from './preview.registry.js';
-import { PORT_WEB, PORT_API, PORT_MOBILE, type PreviewPort, type PreviewTarget } from './preview.types.js';
+import {
+  portsFromContainerState,
+  type PreviewPort,
+  type PreviewTarget,
+} from './preview.types.js';
 import { verifyPreviewToken, previewCookieName } from '../../utils/preview-token.util.js';
 import {
   extractProjectIdFromHost,
@@ -226,19 +230,11 @@ export class PreviewProxyServer {
     //    always describe the container that exists right now.
     if (this.webLookup) {
       const state = await this.webLookup.getState(projectId);
-      if (state && state.status === 'running') {
-        const ports: PreviewPort[] = [];
-        // The companion backend is the one OPEN lane: a built APK on a real
-        // phone must reach it and carries no preview cookie.
-        if (state.backendPort) {
-          ports.push({ name: PORT_API, port: state.backendPort, visibility: 'public' });
-        }
-        if (state.port) {
-          ports.push({ name: PORT_WEB, port: state.port, visibility: 'private' });
-        }
-        if (state.mobilePort) {
-          ports.push({ name: PORT_MOBILE, port: state.mobilePort, visibility: 'private' });
-        }
+      if (state) {
+        // `portsFromContainerState` is the whole of this rule, and it is shared
+        // with the status route so a client can be told whether this branch
+        // would answer BEFORE it frames the lane. See its own header.
+        const ports = portsFromContainerState(state);
         if (ports.length > 0) {
           const target: PreviewTarget = {
             projectId,

@@ -105,6 +105,27 @@ export interface ProjectDetailDto extends ProjectCardDto {
     messages: ProjectMessageDto[];
 }
 
+/**
+ * Whether the preview PROXY can resolve a lane for this workspace right now.
+ *
+ * A THIRD ANSWER, because the two that were here answer a different question.
+ * `container.status` is the `project_containers` row and `GET /sandbox/:id/
+ * readiness` probes the in-container agent; both say yes before the proxy will
+ * serve, because the lane is registered separately and can be seconds behind. A
+ * client that framed the preview on either of those gets the proxy's 503 JSON
+ * inside a cross-origin iframe whose body it cannot read, and no way to tell
+ * that from the user's application.
+ *
+ * `lanes` are the names the host grammar uses (`web`, `api`, `mobile`), so a
+ * client can ask about the one it means to frame rather than about "a preview".
+ */
+export interface PreviewLaneDto {
+    registered: boolean;
+    /** Which of the proxy's two sources answered, or null when neither did. */
+    source: 'registry' | 'container' | null;
+    lanes: string[];
+}
+
 // Slim counterpart to ProjectDetailDto for the 5s workspace poll — same
 // project-row + container-row fields, no messages. See getStatus().
 export interface ProjectStatusDto {
@@ -112,6 +133,7 @@ export interface ProjectStatusDto {
     status: ProjectStatus;
     terminationReason: string | null;
     container: ProjectContainerDto;
+    preview: PreviewLaneDto;
     lastActivityAt: string | null;
 }
 
@@ -197,13 +219,24 @@ export class ProjectsService {
             });
         }
 
-        const container = await this.repo.findContainerByProject(projectId);
+        const [container, preview] = await Promise.all([
+            this.repo.findContainerByProject(projectId),
+            // Best effort, and it says so by answering `registered: false`
+            // rather than throwing: a status poll that 500s because Redis
+            // blinked takes the boot interstitial's own reason with it.
+            this.containerSvc.previewLanes(projectId).catch(() => ({
+                registered: false,
+                source: null as 'registry' | 'container' | null,
+                lanes: [] as string[],
+            })),
+        ]);
 
         return {
             id: project.id,
             status: project.status,
             terminationReason: project.termination_reason,
             container: await this.toContainerDto(projectId, container),
+            preview,
             lastActivityAt: toIsoOrNull(project.last_activity_at) ?? toIsoOrNull(project.created_at),
         };
     }
