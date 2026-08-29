@@ -356,6 +356,29 @@ function buildHandlers(): Registration[] {
         const s = store();
         s.ensureTerminal(data.terminalId);
         s.setTerminalCwd(data.terminalId, data.cwd);
+
+        // THE PTY EXISTS ONLY NOW, and the first `terminal:resize` was almost
+        // certainly sent before it did. The panel asks for a terminal at 80x24
+        // because nothing has been laid out yet; xterm mounts, fits to the real
+        // box and sends the true size within a few milliseconds; the hub is
+        // still inside an agent call or a `docker exec` and answers that resize
+        // `not_found`. Nothing retried, so the emulator drew 163 columns for
+        // the rest of the session while the process inside the container
+        // believed it had 80 — measured, in a browser, by `terminal.spec.ts`.
+        //
+        // This frame is the hub telling us both that the pty is there and what
+        // size it made it, which is the only moment the two can be compared.
+        // Emitted directly rather than through `resizeTerminal`, which
+        // short-circuits on a size the store already holds — the exact state
+        // being repaired here.
+        const local = s.terminals[data.terminalId];
+        if (local && (local.cols !== data.cols || local.rows !== data.rows)) {
+          s.socket?.emit(ClientEvents.TerminalResize, {
+            terminalId: data.terminalId,
+            cols: local.cols,
+            rows: local.rows,
+          });
+        }
       },
     ],
     [

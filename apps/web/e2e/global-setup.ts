@@ -2,11 +2,13 @@
  * Two users, one team, one REAL workspace — built over public HTTP before a
  * browser opens.
  *
- * WHY THIS IS NOT IN THE SPEC. Provisioning a workspace boots a container and
- * waits for `next dev` to compile: 130–200 seconds (T045, T046, T088). Doing it
- * inside a test would put that on every assertion's clock and make a slow first
- * compile look like a broken lock. It also has to happen exactly once for two
- * browser contexts that must land in the SAME room.
+ * WHY THIS IS NOT IN A SPEC. Provisioning a workspace boots a container and
+ * waits for `next dev` to compile: 135–235 seconds (T045, T046, T081, T088,
+ * T093). Doing it inside a test would put that on every assertion's clock and
+ * make a slow first compile look like a broken lock. It also has to happen
+ * exactly once for a suite of eight spec files that must all land in the SAME
+ * workspace — `POST /dev/workspaces` is rate limited at about four an hour, so
+ * a workspace per spec is not merely slow, it is refused.
  *
  * ─────────────────────────────────────────────────────────────────────────────
  * WHO OWNS THE WORKSPACE, AND WHY IT IS THE OBSERVER
@@ -25,10 +27,10 @@
  * `GET /projects/:id/status`, which the same pane polls, went membership-scoped
  * in T077. So a team member's preview pane can read the container's status and
  * cannot mint the token that would let it show anything. That is a real defect
- * and it is written up in the log; `apps/api/src/services/sandbox/**` is another
- * agent's tree this week, so it is reported rather than edited.
+ * and it is written up in the log; `apps/api/src/services/sandbox/**` was
+ * another agent's tree, so it is reported rather than edited.
  *
- * The test therefore makes the OBSERVER the owner: every assertion stays at
+ * The suite therefore makes the OBSERVER the owner: every assertion stays at
  * full strength, and the gate is proved rather than assumed — `sandboxGate`
  * below records the actual status codes both users get from all three routes, so
  * the finding has evidence from the same run that the assertions do.
@@ -38,7 +40,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { API_BASE, STATE_PATH, type CollabState, type E2eUser } from './state';
+import { API_BASE, STATE_PATH, type E2eState, type E2eUser } from './state';
 
 /**
  * The edge serves a certificate from Caddy's own local CA. Playwright's browser
@@ -65,7 +67,11 @@ async function call<T>(
   const res = await fetch(`${API_BASE}${route}`, {
     method,
     headers: {
-      'content-type': 'application/json',
+      // ONLY when there is one. Fastify's JSON parser answers
+      // `400 FST_ERR_CTP_EMPTY_JSON_BODY` to a request that declares this type
+      // and then sends nothing, and the dev lifecycle routes — stop, resume,
+      // delete — all take no body at all.
+      ...(opts.body === undefined ? {} : { 'content-type': 'application/json' }),
       ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
     },
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
@@ -101,7 +107,7 @@ function must<T>(
 }
 
 async function register(tag: string, stamp: number, name: string): Promise<E2eUser> {
-  const email = `t081-${tag}-${stamp}@vessel.test`;
+  const email = `t094-${tag}-${stamp}@vessel.test`;
   // `name` is required and `handle` is NOT accepted — authd derives the handle
   // from the email plus six characters of the new user id, and ignores one that
   // is sent. So the handle is read back off the response rather than chosen.
@@ -171,7 +177,7 @@ async function waitUntilAwake(workspaceId: string, token: string): Promise<numbe
     // `agent_not_serving` mean it is already on its way up, and resuming over
     // a resume takes a Redis lock and answers RESUME_IN_PROGRESS.
     if (status === 200 && body.reason === 'stopped') {
-      console.log(`[t081] the workspace is asleep — resuming it`);
+      console.log(`[e2e] the workspace is asleep — resuming it`);
       await call('POST', `/dev/workspaces/${workspaceId}/resume`, {
         timeoutMs: PROVISION_TIMEOUT_MS,
       });
@@ -184,26 +190,26 @@ async function waitUntilAwake(workspaceId: string, token: string): Promise<numbe
  * Reuse an earlier run's workspace when asked.
  *
  * Not a convenience: a run that has to boot a container costs three minutes
- * before the first assertion, and an edit-run loop over six assertions is the
- * difference between iterating on the spec and waiting on it. Off by default —
- * a fresh workspace is what the committed test does — and it re-logs-in rather
+ * before the first assertion, and an edit-run loop over eight spec files is the
+ * difference between iterating on the suite and waiting on it. Off by default —
+ * a fresh workspace is what the committed suite does — and it re-logs-in rather
  * than trusting a stored access token, which lives an hour.
  */
-async function reuse(): Promise<CollabState | null> {
+async function reuse(): Promise<E2eState | null> {
   if (!process.env.VESSEL_E2E_REUSE || !existsSync(STATE_PATH)) return null;
-  const state = JSON.parse(readFileSync(STATE_PATH, 'utf8')) as CollabState;
+  const state = JSON.parse(readFileSync(STATE_PATH, 'utf8')) as E2eState;
   const owner = await login(state.owner);
   const { status } = await call('GET', `/projects/${state.workspaceId}`, {
     token: owner.accessToken,
   });
   if (status !== 200) {
-    console.log(`[t081] stored workspace is gone (HTTP ${status}) — provisioning`);
+    console.log(`[e2e] stored workspace is gone (HTTP ${status}) — provisioning`);
     return null;
   }
-  const next: CollabState = { ...state, owner, member: await login(state.member) };
+  const next: E2eState = { ...state, owner, member: await login(state.member) };
   const wokeInMs = await waitUntilAwake(state.workspaceId, owner.accessToken);
   writeFileSync(STATE_PATH, JSON.stringify(next, null, 2));
-  console.log(`[t081] reusing workspace ${state.workspaceId} (awake in ${wokeInMs} ms)`);
+  console.log(`[e2e] reusing workspace ${state.workspaceId} (awake in ${wokeInMs} ms)`);
   return next;
 }
 
@@ -218,12 +224,17 @@ export default async function globalSetup(): Promise<void> {
   // 1 ── two accounts, through the public registration route.
   const owner = await register('owner', stamp, 'Olive Owner');
   const member = await register('member', stamp, 'Mira Member');
-  console.log(`[t081] owner ${owner.handle} · member ${member.handle}`);
+  console.log(`[e2e] owner ${owner.handle} · member ${member.handle}`);
 
   // 2 ── a real workspace, owned by a user that can log in. This is what T081's
   //      `ownerUserId` is for: before it, every dev workspace belonged to a
   //      fixed uuid with no password, so no browser could ever open one.
-  console.log('[t081] provisioning a workspace (this boots a container)…');
+  //
+  //      The TITLE is stored: `workspace.spec.ts` finds this workspace on the
+  //      dashboard by the name the dashboard renders, which is the only way to
+  //      assert "the card that opens it is the card for it".
+  const title = `Vessel e2e ${stamp}`;
+  console.log('[e2e] provisioning a workspace (this boots a container)…');
   const created = must<{
     workspaceId: string;
     ownerUserId: string;
@@ -232,11 +243,7 @@ export default async function globalSetup(): Promise<void> {
   }>(
     'POST /dev/workspaces',
     await call('POST', '/dev/workspaces', {
-      body: {
-        template: 'web-blank',
-        title: `T081 collaboration ${stamp}`,
-        ownerUserId: owner.userId,
-      },
+      body: { template: 'web-blank', title, ownerUserId: owner.userId },
       timeoutMs: PROVISION_TIMEOUT_MS,
     }),
     200,
@@ -249,10 +256,10 @@ export default async function globalSetup(): Promise<void> {
   const provisionMs = Date.now() - started;
   // Belt and braces: `POST /dev/workspaces` returns once the dev server is
   // serving, so this is one request and a `ready: true`. It is here so that
-  // BOTH paths into the spec have made the same promise.
+  // BOTH paths into the specs have made the same promise.
   await waitUntilAwake(created.workspaceId, owner.accessToken);
   console.log(
-    `[t081] workspace ${created.workspaceId} in ${(created.timings.totalMs / 1000).toFixed(1)}s`,
+    `[e2e] workspace ${created.workspaceId} in ${(created.timings.totalMs / 1000).toFixed(1)}s`,
   );
 
   // 3 ── a team, an invitation, and the workspace attached to it. All three are
@@ -261,7 +268,7 @@ export default async function globalSetup(): Promise<void> {
   const team = must<{ team: { id: string } }>(
     'POST /teams',
     await call('POST', '/teams', {
-      body: { name: `T081 ${stamp}` },
+      body: { name: `T094 ${stamp}` },
       token: owner.accessToken,
     }),
     201,
@@ -310,10 +317,11 @@ export default async function globalSetup(): Promise<void> {
     memberReadiness: await statusOf(`/sandbox/${ws}/readiness`, member.accessToken),
     memberProjectStatus: await statusOf(`/projects/${ws}/status`, member.accessToken),
   };
-  console.log(`[t081] sandbox gate ${JSON.stringify(sandboxGate)}`);
+  console.log(`[e2e] sandbox gate ${JSON.stringify(sandboxGate)}`);
 
-  const state: CollabState = {
+  const state: E2eState = {
     workspaceId: ws,
+    title,
     teamId: team.id,
     owner,
     member,

@@ -31,13 +31,21 @@ for v in $(docker volume ls -q -f dangling=true | grep '^vsl-ws-' || true); do
   docker volume rm "$v" >/dev/null 2>&1 || true
 done
 
-# WIPE_WEB_CACHE=1: after an ENOSPC, the web container's Turbopack cache is
-# usually corrupt ("Failed to restore task data (corrupted database)") and
-# `next dev` then HANGS on every request rather than failing. Wipe it and
-# restart the container.
+# WIPE_WEB_CACHE=1: after an ENOSPC — or on its own, twice during T093 and once
+# during T094 — the web container's Turbopack cache corrupts. It announces
+# itself in the container's log as a pile of Rust panics out of
+# `turbo-tasks-backend` ("inner_of_uppers_lost_follower is not able to remove
+# follower TaskId ..."), and the symptom at the edge is that EVERY page answers
+# 502 after a minute or two of hanging, rather than failing. Wipe it and restart.
+#
+# TWO THINGS ABOUT THE PATH, both learned the hard way. T103 moved the cache out
+# of the bind mount to /app/.next-web, so the old /app/apps/web/.next this line
+# used to name has held nothing since; the wipe reported success and changed
+# nothing. And /app/.next-web is itself the volume's mount point, so removing
+# the DIRECTORY answers "Resource busy" — it is the contents that have to go.
 if [ "${WIPE_WEB_CACHE:-0}" = "1" ]; then
   (cd "$(dirname "$0")/../infra/compose" \
-    && docker compose exec -T web sh -c 'rm -rf /app/apps/web/.next' >/dev/null 2>&1 \
+    && docker compose exec -T web sh -c 'find /app/.next-web -mindepth 1 -delete' >/dev/null 2>&1 \
     && docker compose restart web >/dev/null 2>&1 \
     && echo "docker-clean: web Turbopack cache wiped, web restarted") || true
 fi

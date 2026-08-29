@@ -2,7 +2,7 @@
  * Give the container back.
  *
  * A workspace is a running container, a Docker volume and a warm-pool slot on a
- * build host that sits at 96% of its disk. `DELETE /dev/workspaces/:id` is the
+ * build host that sits at 94% of its disk. `DELETE /dev/workspaces/:id` is the
  * only thing that removes one — stop leaves it `exited` and the reaper leaves it
  * alone — so a suite that provisions one and does not delete it leaks a
  * container per run.
@@ -19,28 +19,28 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 
-import { API_BASE, STATE_PATH, type CollabState } from './state';
+import { API_BASE, STATE_PATH, type E2eState } from './state';
 
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 
 export default async function globalTeardown(): Promise<void> {
   if (process.env.VESSEL_E2E_KEEP) {
-    console.log('[t081] VESSEL_E2E_KEEP set — leaving the workspace running');
+    console.log('[e2e] VESSEL_E2E_KEEP set — leaving the workspace running');
     return;
   }
   if (!existsSync(STATE_PATH)) return;
 
-  const { workspaceId } = JSON.parse(readFileSync(STATE_PATH, 'utf8')) as CollabState;
+  const { workspaceId } = JSON.parse(readFileSync(STATE_PATH, 'utf8')) as E2eState;
   try {
     const res = await fetch(`${API_BASE}/dev/workspaces/${workspaceId}`, {
       method: 'DELETE',
       signal: AbortSignal.timeout(120_000),
     });
-    console.log(`[t081] DELETE /dev/workspaces/${workspaceId} → ${res.status}`);
+    console.log(`[e2e] DELETE /dev/workspaces/${workspaceId} → ${res.status}`);
   } catch (err) {
     // A failed delete must not turn a green run red — the assertions are what
     // this suite is for — but it must be loud, because the cost is a container
     // nobody is watching.
-    console.error(`[t081] COULD NOT DELETE WORKSPACE ${workspaceId}:`, err);
+    console.error(`[e2e] COULD NOT DELETE WORKSPACE ${workspaceId}:`, err);
   }
 }

@@ -1,10 +1,10 @@
 /**
  * TWO REAL BROWSERS IN ONE WORKSPACE, against the live stack.
  *
- * Everything T065–T089 proved was proved against a stand-in: the hub's
+ * Everything T065–T092 proved was proved against a stand-in: the hub's
  * behaviour with a Go client, the frontend's behaviour with a fake hub in the
  * page. Both halves are correct on their own and neither of those runs is
- * evidence that they meet. This file is the first thing in the project where a
+ * evidence that they meet. This file is the place in the project where a
  * keystroke starts in one Chromium, crosses Caddy, the Go hub, Postgres and a
  * workspace container, and arrives on a screen in another Chromium.
  *
@@ -28,38 +28,29 @@
  * passed — without pretending they are independent.
  */
 
-import { readFileSync } from 'node:fs';
+import { expect, test } from '@playwright/test';
 
-import { expect, test, type BrowserContext, type Page } from '@playwright/test';
-
-import { STATE_PATH, type CollabState, type E2eUser } from './state';
+import {
+  closeParty,
+  ensureAwake,
+  openParty,
+  openWorkspace,
+  readState,
+  terminalScreens,
+  treeRows,
+  waitForTree,
+  type Party,
+} from './support';
+import type { E2eState } from './state';
 
 test.describe.configure({ mode: 'serial' });
 
-/**
- * Read in `beforeAll`, not at module scope. Playwright loads every spec file to
- * collect its tests BEFORE `globalSetup` runs, so a top-level `readFileSync` of
- * a file globalSetup is about to write turns the first run of a clean checkout
- * into a collection error instead of a test run.
- */
-let state: CollabState;
+let state: E2eState;
 
 /** One token per run, so a stale screen cannot pass an assertion. */
 const RUN = Math.random().toString(36).slice(2, 8);
 const EDIT_MARKER = `collab-edit-${RUN}`;
 const ECHO_MARKER = `collab-${RUN}`;
-
-/** Wide enough for the workbench, which refuses to lay out under 821px. */
-const VIEWPORT = { width: 1600, height: 1000 };
-
-interface Party {
-  name: string;
-  user: E2eUser;
-  context: BrowserContext;
-  page: Page;
-  /** Console errors, collected for the log entry rather than asserted on. */
-  consoleErrors: string[];
-}
 
 let owner: Party;
 let member: Party;
@@ -67,95 +58,27 @@ let member: Party;
 let filePath: string;
 
 /**
- * Sign in the way a person does.
- *
- * Not `addInitScript` with a token in localStorage: the session is TWO facts —
- * the localStorage key and the `vessel-token` cookie the Next middleware gates
- * on — and seeding one of them is how T079's redirect loop was possible in the
- * first place. Driving the form proves both are written, by the code that is
- * supposed to write them.
- */
-async function signIn(page: Page, user: E2eUser): Promise<void> {
-  await page.goto('/login');
-
-  // FILL UNTIL IT STICKS. The form is server-rendered and then hydrated, and a
-  // `fill()` that lands before React attaches sets the DOM value and not the
-  // component's state — so the next render puts the field back to '' and the
-  // submit posts an empty body. authd answers 400 VALIDATION_ERROR, the page
-  // stays on /login, and the failure surfaces a minute later as "waitForURL
-  // timed out", which points at the wrong thing entirely. Re-filling and
-  // checking the value has survived a frame is the cheap way to say "wait until
-  // React owns this field".
-  await expect(async () => {
-    await page.locator('#email').fill(user.email);
-    await page.locator('#password').fill(user.password);
-    await page.waitForTimeout(200);
-    expect(await page.locator('#email').inputValue()).toBe(user.email);
-    expect(await page.locator('#password').inputValue()).toBe(user.password);
-  }).toPass({ timeout: 30_000, intervals: [500] });
-
-  await page.getByRole('button', { name: /sign in/i }).click();
-  await page.waitForURL(/\/dashboard/, { timeout: 60_000 });
-}
-
-async function openWorkspace(page: Page): Promise<void> {
-  await page.goto(`/project/${state.workspaceId}`);
-  // The gate opens on the first `workspace:joined` and never closes again, so
-  // the editor area appearing IS the join.
-  await expect(page.getByTestId('editor-area')).toBeVisible({ timeout: 90_000 });
-}
-
-async function party(
-  browserContext: BrowserContext,
-  name: string,
-  user: E2eUser,
-): Promise<Party> {
-  const page = await browserContext.newPage();
-  const consoleErrors: string[] = [];
-  page.on('console', (message) => {
-    if (message.type() === 'error') consoleErrors.push(message.text());
-  });
-  page.on('pageerror', (err) => consoleErrors.push(`pageerror: ${err.message}`));
-  await signIn(page, user);
-  await openWorkspace(page);
-  return { name, user, context: browserContext, page, consoleErrors };
-}
-
-/**
  * A file in the workspace, taken off the tree the hub actually sent.
  *
- * Hard-coding `app/page.tsx` would make this suite a test of the web-blank
+ * Hard-coding `app/page.tsx` would make this spec a test of the web-blank
  * template. Preferring source files over `.json` is not arbitrary either: the
  * one file whose contents the dev server re-reads on every change is
  * `package.json`, and (vi) needs that dev server alive at the end.
  */
-async function pickFile(page: Page): Promise<string> {
-  const readRows = () =>
-    page.evaluate(() => {
-      const rows = Array.from(document.querySelectorAll('[role="treeitem"]'));
-      return rows.map((row) => ({
-        path: row.id.replace(/^tree-row-/, ''),
-        isFolder: row.getAttribute('aria-expanded') !== null,
-      }));
-    });
-
+async function pickFile(): Promise<string> {
   const preferred = /\.(tsx?|jsx?|css|md|txt)$/;
 
-  await expect
-    .poll(async () => (await readRows()).length, { timeout: 60_000 })
-    .toBeGreaterThan(0);
-
-  let rows = await readRows();
+  let rows = await waitForTree(member.page);
   let file = rows.find((r) => !r.isFolder && preferred.test(r.path));
   if (!file) {
     // Nothing at the root — open the first directory and look inside it.
     const folder = rows.find((r) => r.isFolder);
     if (folder) {
-      await page.getByTestId(`tree-row-${folder.path}`).click();
+      await member.page.getByTestId(`tree-row-${folder.path}`).click();
       await expect
-        .poll(async () => (await readRows()).length, { timeout: 15_000 })
+        .poll(async () => (await treeRows(member.page)).length, { timeout: 15_000 })
         .toBeGreaterThan(rows.length);
-      rows = await readRows();
+      rows = await treeRows(member.page);
       file = rows.find((r) => !r.isFolder && preferred.test(r.path));
     }
   }
@@ -164,89 +87,31 @@ async function pickFile(page: Page): Promise<string> {
   return file.path;
 }
 
-/** Every xterm screen on the page, by terminal id, as the emulator drew it. */
-async function terminalScreens(page: Page): Promise<Record<string, string>> {
-  return page.evaluate(() => {
-    const registry = (
-      window as unknown as {
-        __vesselTerminals?: Record<
-          string,
-          {
-            buffer: {
-              active: {
-                length: number;
-                getLine(y: number): { translateToString(trim: boolean): string } | undefined;
-              };
-            };
-          }
-        >;
-      }
-    ).__vesselTerminals;
-    const out: Record<string, string> = {};
-    for (const [id, term] of Object.entries(registry ?? {})) {
-      const buffer = term.buffer.active;
-      const rows: string[] = [];
-      for (let y = 0; y < buffer.length; y += 1) {
-        rows.push(buffer.getLine(y)?.translateToString(true) ?? '');
-      }
-      out[id] = rows.join('\n');
-    }
-    return out;
-  });
-}
-
 test.beforeAll(async ({ browser }) => {
-  state = JSON.parse(readFileSync(STATE_PATH, 'utf8')) as CollabState;
-  console.log(`[t081] workspace ${state.workspaceId} · sandbox gate ${JSON.stringify(state.sandboxGate)}`);
+  state = readState();
+  await ensureAwake(state);
+  console.log(
+    `[e2e] workspace ${state.workspaceId} · sandbox gate ${JSON.stringify(state.sandboxGate)}`,
+  );
 
   // Two CONTEXTS, not two pages: a context is a browser profile, so this is two
   // separate cookie jars, two localStorages and two WebSockets. Two pages in one
   // context would share the session and be one user with two tabs — which the
   // hub models correctly (presence is per connection) and which is not what
   // "two people collaborating" means.
-  const [ownerContext, memberContext] = await Promise.all([
-    browser.newContext({ viewport: VIEWPORT, ignoreHTTPSErrors: true, colorScheme: 'dark' }),
-    browser.newContext({ viewport: VIEWPORT, ignoreHTTPSErrors: true, colorScheme: 'dark' }),
-  ]);
+  owner = await openParty(browser, state.owner);
+  await openWorkspace(owner.page, state.workspaceId);
+  member = await openParty(browser, state.member);
+  await openWorkspace(member.page, state.workspaceId);
 
-  // HIDE NEXT'S DEV OVERLAY. `next dev` renders a `<nextjs-portal>` custom
-  // element into the document, and it takes pointer events across a region that
-  // covers the login form's submit button and the bottom of the activity bar —
-  // where the Preview toggle lives. Playwright reports it honestly
-  // ("<nextjs-portal> … intercepts pointer events") and then retries until it
-  // times out. It is an artefact of running the app from a dev server, not of
-  // the app, so it is hidden rather than clicked through with `force: true`,
-  // which would also hide a real overlay if one ever appeared over a control.
-  for (const context of [ownerContext, memberContext]) {
-    await context.addInitScript(() => {
-      const inject = () => {
-        if (!document.head) {
-          requestAnimationFrame(inject);
-          return;
-        }
-        const style = document.createElement('style');
-        style.textContent = 'nextjs-portal{display:none !important}';
-        document.head.appendChild(style);
-      };
-      inject();
-    });
-  }
-
-  owner = await party(ownerContext, 'owner', state.owner);
-  member = await party(memberContext, 'member', state.member);
-
-  filePath = await pickFile(member.page);
-  console.log(`[t081] file under test: ${filePath}`);
-  console.log(`[t081] markers: edit=${EDIT_MARKER} echo=${ECHO_MARKER}`);
+  filePath = await pickFile();
+  console.log(`[e2e] file under test: ${filePath}`);
+  console.log(`[e2e] markers: edit=${EDIT_MARKER} echo=${ECHO_MARKER}`);
 });
 
 test.afterAll(async () => {
-  for (const p of [owner, member]) {
-    if (p?.consoleErrors.length) {
-      console.log(`[t081] ${p.name} console errors: ${JSON.stringify(p.consoleErrors)}`);
-    }
-    await p?.context.close();
-  }
+  await closeParty(owner, 'owner');
+  await closeParty(member, 'member');
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -259,7 +124,7 @@ test('(i) both people appear in each other’s participant list, by name', async
     for (const who of [state.owner, state.member]) {
       await expect(
         viewer.page.locator(`[role="img"][aria-label="${who.handle}"]`),
-        `${viewer.name} should see ${who.handle} in the participant list`,
+        `should see ${who.handle} in the participant list`,
       ).toBeVisible({ timeout: 30_000 });
     }
   }
@@ -297,39 +162,63 @@ test('(ii) the member opens a file and the owner sees it locked, by name', async
 });
 
 /**
- * EXPECTED TO FAIL, AND THE ASSERTION IS NOT WEAKENED.
+ * THE ASSERTION THAT WAS AN EXPECTED FAILURE UNTIL THIS RUN.
  *
- * The hub does not serve `file:change`. It is not a bug in the payload or the
- * ordering — the event has no case in `internal/ws/handler.go`'s dispatch, so it
- * falls to the default arm and comes back, once per keystroke:
+ * When T081 first ran this, the hub had no case for `file:change` in
+ * `internal/ws/handler.go`'s dispatch: every keystroke fell to the default arm
+ * and came back as `{"code":"not_implemented"}`. Presence, locks, cursors,
+ * terminals and saves all worked; the one thing that did not travel was the
+ * TEXT. It was written as `test.fail()` rather than deleted or softened —
+ * "still says exactly what must be true, and the day somebody implements the
+ * event it turns red with 'expected to fail but passed'".
  *
- *   {"v":1,"event":"error","payload":{"code":"not_implemented",
- *    "message":"this event is not served yet","event":"file:change",
- *    "retryable":false}}
+ * Two commits implemented it. T081b gave the hub a revision authority
+ * (`internal/doc`): one authoritative buffer per open file, a revision that
+ * goes up by one per applied change, per-connection `seen` revisions so an
+ * author who is excluded from their own broadcast is not told their own edit is
+ * a conflict, and a debounced write-back into the container. T081c fixed the
+ * client: `setFileRevision` returned a NEW `openFiles[path]` object whose
+ * `content` was the text from before the remote edit, which re-ran the editor's
+ * content-sync effect, which resolved the disagreement in favour of the stale
+ * copy — the model had the edit and the store deleted it on the next frame.
+ * `applyRemoteEdits` now moves `content` and `revision` in one `set`.
  *
- * Everything around it works. `cursor:update` and `selection:update` relay in
- * both directions in single-digit milliseconds; the lock is granted, named and
- * enforced; `file:write` reaches the container and `file:written` reaches the
- * room. The one thing that does not travel is the TEXT.
- *
- * `test.fail()` rather than a deleted assertion or a softened one: the test
- * still says exactly what must be true, the suite is green while it is not, and
- * the day somebody implements `file:change` this line turns red with "expected
- * to fail but passed" — which is the notification you want. Deleting it would
- * leave M3's headline claim untested; keeping it green by asserting something
- * smaller would leave it untrue.
- *
- * The save-granularity path is the next test, and it passes.
+ * Neither of those was ever seen by a browser. This is where that happens.
  */
 test('(iii) the member types and the text arrives in the owner’s editor', async () => {
-  test.fail(
-    true,
-    'the hub answers file:change with not_implemented — there is no live text relay',
-  );
-
   const memberEditor = member.page.locator('.monaco-editor').first();
   await expect(memberEditor).toBeVisible({ timeout: 30_000 });
   await memberEditor.locator('.view-lines').first().click();
+
+  // ONE KEYSTROKE, TIMED. ADR-0005 records this number as "does not exist",
+  // because the hub answered `file:change` with `not_implemented`; T081b's 2 ms
+  // is one Node client's `send` to another's `message` and was explicitly not a
+  // paint. So the marker is typed in two parts: everything but the last
+  // character, then a wait until the observer has that much, and only THEN the
+  // final character with the clock running. What is left inside the number is
+  // one keydown, Monaco's model change, the frame across Caddy and the hub,
+  // `applyRemoteEdits`, React, and the observing browser's paint.
+  //
+  // Both timestamps are `Date.now()` taken INSIDE a page, and both pages are on
+  // this one machine, so it is one clock and no round trip is being measured.
+  const head = `// ${EDIT_MARKER}`.slice(0, -1);
+  const last = `// ${EDIT_MARKER}`.slice(-1);
+
+  await owner.page.evaluate((marker: string) => {
+    const target = window as unknown as { __t094PaintedAt?: number };
+    target.__t094PaintedAt = 0;
+    const painted = () =>
+      Array.from(document.querySelectorAll('.monaco-editor .view-lines')).some((lines) =>
+        (lines.textContent ?? '').includes(marker),
+      );
+    const observer = new MutationObserver(() => {
+      if (!target.__t094PaintedAt && painted()) {
+        target.__t094PaintedAt = Date.now();
+        observer.disconnect();
+      }
+    });
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+  }, EDIT_MARKER);
 
   // AT THE TOP OF THE FILE, and that is not arbitrary. Monaco virtualises: it
   // renders the rows in view and no others, so text appended to the end of a
@@ -339,27 +228,43 @@ test('(iii) the member types and the text arrives in the owner’s editor', asyn
   // "arrives in the owner's editor" a claim about the screen rather than about
   // a data structure.
   await member.page.keyboard.press('Control+Home');
-  await member.page.keyboard.type(`// ${EDIT_MARKER}`);
-  await member.page.keyboard.press('Enter');
+  await member.page.keyboard.type(head);
+  await expect(owner.page.locator('.monaco-editor .view-lines').first()).toContainText(
+    head.slice(3),
+    { timeout: 30_000 },
+  );
 
-  // The edit is never SAVED — `file:change` carries edits between clients and
-  // `file:write` is what touches the container. So this asserts the live relay
-  // and leaves the workspace's files exactly as they were, which is also why
-  // the dev server in (vi) is still the one that was booted at provisioning.
+  const typedAt = await member.page.evaluate(() => Date.now());
+  await member.page.keyboard.type(last);
+
+  // The edit is never SAVED by this test — `file:change` carries edits between
+  // clients and `file:write` is what a person's Ctrl+S touches. (Since T081b
+  // the hub's document store does flush the buffer into the container on a
+  // 750 ms debounce, which is why the next test's save is asserted on the
+  // WRITE frame rather than on the file's contents.)
   await expect(owner.page.locator('.monaco-editor .view-lines').first()).toContainText(
     EDIT_MARKER,
     { timeout: 30_000 },
   );
+
+  const paintedAt = await owner.page.evaluate(
+    () => (window as unknown as { __t094PaintedAt?: number }).__t094PaintedAt ?? 0,
+  );
+  console.log(
+    `[e2e] keystroke → remote TEXT painted: ${paintedAt ? paintedAt - typedAt : 'not observed'} ms`,
+  );
+
+  await member.page.keyboard.press('Enter');
 });
 
 test('(iii-b) a SAVE does reach the owner’s editor', async () => {
-  // What the deployment can actually do today, asserted rather than assumed.
-  // `file:write` carries the whole buffer, the hub writes it into the container
-  // and broadcasts `file:written` — a size and a revision, and no content. Until
-  // T081 an observer recorded the revision and went on showing the old text
-  // forever; there was not even a gesture that would fetch it, because
-  // reopening a tab that is already open is a no-op. The client now asks for the
-  // bytes it has just been told are stale.
+  // What the deployment could already do before the live relay existed,
+  // asserted rather than assumed. `file:write` carries the whole buffer, the hub
+  // writes it into the container and broadcasts `file:written` — a size and a
+  // revision, and no content. Until T081 an observer recorded the revision and
+  // went on showing the old text forever; there was not even a gesture that
+  // would fetch it, because reopening a tab that is already open is a no-op. The
+  // client now asks for the bytes it has just been told are stale.
   await member.page.locator('.monaco-editor .view-lines').first().click();
   await member.page.keyboard.press('Control+s');
 
@@ -449,9 +354,7 @@ test('(vi) the workspace’s dev server renders in the owner’s preview pane', 
   // The pane asks the API whether there is anything to look at and only then
   // mounts the frame, so the frame existing is already the readiness answer.
   await expect(owner.page.getByTestId('preview-frame')).toBeVisible({ timeout: 120_000 });
-  await expect(owner.page.getByTestId('preview-port')).toHaveValue(
-    String(state.previewPort),
-  );
+  await expect(owner.page.getByTestId('preview-port')).toHaveValue(String(state.previewPort));
 
   // Read INSIDE the frame. It is a different origin — `<port>-<id>.live.…` — and
   // the point of the assertion is that the workspace's own application is what

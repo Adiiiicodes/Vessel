@@ -11,8 +11,8 @@
  * origin (so a different CORS answer), no edge (so no WebSocket upgrade through
  * a proxy), and no preview lane at all.
  *
- * THREE THINGS THE BROWSER NEEDS TELLING, and each is a fact about this
- * deployment rather than a workaround:
+ * FIVE THINGS THE BROWSER NEEDS TELLING, and each is a fact about this
+ * deployment or about headless Chromium rather than a workaround:
  *
  *   ignoreHTTPSErrors      Caddy signs `*.vessel.localhost` with its own local
  *                          CA, which this machine's browser does not trust.
@@ -27,10 +27,17 @@
  *                          network stack sees; a cross-origin iframe's own
  *                          subresources are the browser's, and the flag is what
  *                          covers those.
+ *   the three --disable-*  Chromium pauses `requestAnimationFrame` and throttles
+ *   backgrounding flags    timers in a window that is not visible, and any spec
+ *                          with two contexts always has one backgrounded. Two of
+ *                          T082's latency runs timed out at 30 s over a relay
+ *                          that was working perfectly. xterm draws on a rAF, so
+ *                          without these an observer's terminal is simply blank.
  *
- * `workers: 1` and `fullyParallel: false` because the spec provisions ONE real
- * container and two browsers share it. Retries are 0 on purpose: a
- * collaboration test that passes on the second attempt has told you it is
+ * `workers: 1` and `fullyParallel: false` because the suite provisions ONE real
+ * container and every spec shares it — and because two specs writing to one
+ * workspace at once would be testing the harness, not the product. Retries are 0
+ * on purpose: a test that passes on the second attempt has told you it is
  * flaky, and this suite's whole value is that it is not.
  */
 
@@ -42,16 +49,20 @@ export default defineConfig({
   globalTeardown: './e2e/global-teardown.ts',
 
   // Provisioning happens in globalSetup; what is left inside a test is a
-  // workspace join, a file open, a pty and an iframe. 3 minutes is generous for
-  // that and short enough that a hung hub fails rather than hangs the run.
-  timeout: 180_000,
+  // workspace join, a file open, a pty, an iframe — and, in `preview.spec.ts`,
+  // a container stop and a resume, which is the reason this is four minutes
+  // rather than the three T081 got away with.
+  timeout: 240_000,
   expect: { timeout: 30_000 },
 
   fullyParallel: false,
   workers: 1,
   retries: 0,
   forbidOnly: !!process.env.CI,
-  reporter: [['list']],
+  // `list` for a human watching the run; the HTML report is what the CI job
+  // uploads when something fails, and `open: 'never'` stops it launching a
+  // browser on a runner that has no display.
+  reporter: [['list'], ['html', { open: 'never' }]],
 
   use: {
     baseURL: process.env.VESSEL_E2E_BASE_URL ?? 'https://app.vessel.localhost',
@@ -61,6 +72,9 @@ export default defineConfig({
       args: [
         '--host-resolver-rules=MAP *.vessel.localhost 127.0.0.1',
         '--ignore-certificate-errors',
+        '--disable-background-timer-throttling',
+        '--disable-backgrounding-occluded-windows',
+        '--disable-renderer-backgrounding',
       ],
     },
   },

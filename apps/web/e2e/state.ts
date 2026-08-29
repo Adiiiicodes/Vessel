@@ -1,5 +1,5 @@
 /**
- * What `global-setup` hands to the spec, and the HTTP it takes to build it.
+ * What `global-setup` hands to the suite, and the HTTP it takes to build it.
  *
  * EVERYTHING HERE GOES THROUGH A PUBLIC ROUTE. No service credential, no
  * signing key, no psql. Two users register through `POST /auth/register`, one
@@ -8,6 +8,14 @@
  * affordance used is `POST /dev/workspaces`, which is unauthenticated by design
  * and gated out of production in `app.ts`; T081 added `ownerUserId` to it so the
  * workspace it creates belongs to a user that can actually log in.
+ *
+ * ONE WORKSPACE FOR THE WHOLE SUITE. Provisioning boots a container and waits
+ * for `next dev` to compile — 135–235 seconds, measured across T045, T046,
+ * T081, T088 and T093 — and `POST /dev/workspaces` is rate limited at roughly
+ * four an hour. Eight spec files each provisioning their own would take half an
+ * hour and then be refused. So the fixture is built once, in `globalSetup`,
+ * every spec opens the SAME workspace, and `globalTeardown` gives the container
+ * back.
  */
 
 import os from 'node:os';
@@ -28,8 +36,10 @@ export interface E2eUser {
   accessToken: string;
 }
 
-export interface CollabState {
+export interface E2eState {
   workspaceId: string;
+  /** The title the dashboard renders on the workspace's card. */
+  title: string;
   teamId: string;
   /** The workspace's OWNER — see the note in global-setup. Observes. */
   owner: E2eUser;
@@ -62,9 +72,19 @@ export interface CollabState {
  * directory at the start of a run, before `globalSetup` is called, so a state
  * file written there is gone by the time the next run looks for it — which is
  * not a lost cache, it is a second container provisioned on a host that is
- * already at 98% of its disk.
+ * already at 94% of its disk.
  */
-export const STATE_PATH = path.join(os.tmpdir(), 'vessel-t081-collab-state.json');
+export const STATE_PATH = path.join(os.tmpdir(), 'vessel-e2e-state.json');
 
 export const API_BASE =
   process.env.VESSEL_E2E_API_URL ?? 'https://api.vessel.localhost';
+
+/** The in-container workspace root. `apps/hub/internal/fs/paths.go` owns it. */
+export const WORKSPACE_ROOT = '/app';
+
+/**
+ * The in-container identity that owns `/app` — `apps/api/.../workspace-user.ts`
+ * owns it. A `docker exec` that omits it runs as root and can write files the
+ * workspace's own tooling then cannot.
+ */
+export const WORKSPACE_USER = 'vessel';

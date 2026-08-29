@@ -1,8 +1,9 @@
 # Vessel CI.
 #
-# Five jobs, deliberately separate so a failure names its own cause rather than
+# Six jobs, deliberately separate so a failure names its own cause rather than
 # "the build broke": TypeScript static analysis, Go static analysis and tests,
-# the database contract, the runtime environment reference, and the images.
+# the database contract, the runtime environment reference, the images, and the
+# whole deployment driven by a browser.
 
 name: ci
 
@@ -249,3 +250,157 @@ jobs:
         run: docker compose -f infra/compose/docker-compose.yml config --quiet
         env:
           DOCKER_GID: "999"
+
+  # ── the application, in a browser, against the whole deployment ────────────
+  #
+  # Every other job here checks a part in isolation: tsc, eslint, vitest, go
+  # test, a migration, a compose file. This one brings the deployment up and
+  # drives it — Caddy terminating TLS for two hostnames, the Next container
+  # behind it, the TypeScript API, the Go auth service, the Go realtime hub,
+  # and a workspace container with `next dev` running inside it — with a real
+  # Chromium. Nothing in `apps/web/e2e` stubs a route or a socket, so a failure
+  # here is a failure of the product rather than of a fixture.
+  #
+  # NOT ON EVERY BRANCH PUSH. The suite provisions a real workspace: claiming a
+  # container from the warm pool and waiting for its dev server to compile is
+  # 135–235 seconds before the first assertion, and the images have to be built
+  # first. That is an hour of runner on a good day, which is a reasonable price
+  # for a pull request and an unreasonable one for every commit on a topic
+  # branch. `pull_request` and pushes to the default branch get it.
+  web-e2e:
+    name: web · playwright against the live stack
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    # The floor is nowhere near zero and a hang looks a great deal like
+    # slowness, so the limit is generous and finite: four service images, the
+    # sandbox base image, a workspace provision, and then eight spec files that
+    # share one container. Roughly three times the observed local run, and short
+    # enough that a deadlocked hub fails rather than holding a runner for the
+    # default six hours.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # The suite drives `app.vessel.localhost` and `api.vessel.localhost`
+      # because that is what this deployment IS: Caddy routes on those names,
+      # and a run against `localhost:3000` would be a different origin (so a
+      # different CORS answer), no edge (so no WebSocket upgrade through a
+      # proxy) and no preview lane at all. A runner's hosts file names neither.
+      #
+      # The browser gets `--host-resolver-rules` from `playwright.config.ts` and
+      # would not need this; `global-setup.ts` is Node, and Node resolves
+      # through the system.
+      - name: name the edge
+        run: echo "127.0.0.1 app.vessel.localhost api.vessel.localhost" | sudo tee -a /etc/hosts
+
+      # `compose config` RESOLVES env_file, and api, auth and hub all load
+      # generated, gitignored files that a fresh checkout does not have. Same
+      # step, same reason, as the `build` job above.
+      - name: generate the dev secrets compose resolves
+        run: bash scripts/gen-dev-secrets.sh
+
+      # A workspace container IS this image: `POST /dev/workspaces` claims one
+      # from the warm pool, so without it provisioning fails in `globalSetup`
+      # and every spec fails with it before a browser opens. It is the heaviest
+      # step in the job — a Node toolchain plus the in-container agent — and it
+      # is most of the reason for the timeout above.
+      - name: build the sandbox base image
+        run: docker build -t vessel/sandbox-base:dev -f sandbox/base/Dockerfile sandbox/base
+
+      # The `web` profile is opt-in in the compose file, because a developer
+      # working on the API does not want a Next dev server as well. Here it is
+      # the thing under test.
+      - name: bring the stack up
+        run: |
+          DOCKER_GID="$(getent group docker | cut -d: -f3)"
+          export DOCKER_GID
+          docker compose -f infra/compose/docker-compose.yml --profile web up -d --build
+
+      # Three separate waits, so a failure names which half is not up. The API's
+      # own liveness, the hub's readiness (the edge rewrites /health/hub onto
+      # the hub's /health/ready), and then the web container — which serves
+      # nothing at all until Turbopack has compiled the route being asked for,
+      # so its first request is minutes rather than milliseconds.
+      #
+      # -k throughout: Caddy signs *.vessel.localhost with its own local CA,
+      # which the runner does not trust and which the browser is told to ignore.
+      - name: wait for the API and the hub
+        run: |
+          for probe in /health/live /health/hub; do
+            ok=""
+            for i in $(seq 1 120); do
+              code="$(curl -sk -o /dev/null -w '%{http_code}' "https://api.vessel.localhost$probe" || true)"
+              if [ "$code" = "200" ]; then ok="yes"; echo "$probe answered 200 after ${i}s"; break; fi
+              sleep 1
+            done
+            if [ -z "$ok" ]; then
+              echo "::error::$probe never answered 200"
+              docker compose -f infra/compose/docker-compose.yml --profile web logs --tail 200
+              exit 1
+            fi
+          done
+
+      - name: wait for the web container to serve a page
+        run: |
+          ok=""
+          for i in $(seq 1 60); do
+            code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 120 https://app.vessel.localhost/login || true)"
+            if [ "$code" = "200" ]; then ok="yes"; echo "the sign-in page compiled and answered 200"; break; fi
+            sleep 5
+          done
+          if [ -z "$ok" ]; then
+            echo "::error::https://app.vessel.localhost/login never answered 200"
+            docker compose -f infra/compose/docker-compose.yml --profile web logs web --tail 200
+            exit 1
+          fi
+
+      # The web IMAGE deliberately skips this download (`Dockerfile.dev` sets
+      # PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1) because the browser belongs to the
+      # runner, not to the container under test.
+      - name: install the browser Playwright drives
+        run: pnpm --filter @vessel/web exec playwright install --with-deps chromium
+
+      # VESSEL_E2E_REUSE and VESSEL_E2E_KEEP are local iteration affordances and
+      # must stay unset here: a CI run provisions its own workspace and gives it
+      # back, and a run that reused a stale one would be asserting against
+      # somebody else's container.
+      - name: the suite
+        run: pnpm --filter @vessel/web test:e2e
+
+      # Only on failure, and it is worth having: the HTML report carries the
+      # trace Playwright retains for a failed test, which is the difference
+      # between "timed out waiting for tree-row-package.json" and a video of
+      # the workbench sitting on an empty explorer.
+      - name: the report, when something failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            apps/web/playwright-report
+            apps/web/test-results
+          retention-days: 7
+          if-no-files-found: ignore
+
+      # `down -v` takes the named volumes with it — including the Turbopack
+      # cache, whose corruption is the one failure mode that makes this stack
+      # answer 502 for every page. The second line is for a workspace container:
+      # those are started by the API through the Docker socket, so compose has
+      # never heard of them and `down` leaves them running.
+      - name: tear the stack down
+        if: always()
+        run: |
+          docker compose -f infra/compose/docker-compose.yml --profile web down -v --remove-orphans || true
+          leftover="$(docker ps -aq --filter label=vessel.runner=true)"
+          if [ -n "$leftover" ]; then docker rm -f $leftover || true; fi
