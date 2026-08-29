@@ -42,6 +42,20 @@ export type TransactionType =
   | 'app_store_submission_charge'
   | 'play_store_submission_charge'
   | 'payg_overflow_charge'
+  /**
+   * Workspace compute time (T110) — a running container's rent, charged per
+   * COMPUTE_METER_INTERVAL_MINUTES whether or not anything prompted it.
+   *
+   * A DEDICATED TERM, where `scroll_video_clip` deliberately reused
+   * 'generation_charge'. The argument that settled that one — a new value in a
+   * column every analytics query groups by, for a charge already identifiable
+   * by `action_type` — points the other way here: a compute charge is not work
+   * a run did, it has no run, no tokens and no provider call, and folding it
+   * into 'generation_charge' would silently inflate every "what did generations
+   * cost" answer with rent. The two numbers must never be conflated, which is
+   * the same rule the usage summary is built on.
+   */
+  | 'compute_charge'
   | 'payment_refunded'
   | 'payment_disputed'
   | 'manual_admin_adjustment';
@@ -69,7 +83,31 @@ export type ActionType =
    * are VARCHAR(50)/JSONB with no enum or CHECK constraint (migration 002), so
    * this needs no migration.
    */
-  | 'scroll_video_clip';
+  | 'scroll_video_clip'
+  /**
+   * ONE agent turn of a chat thread (T097's `runs`), billed at run finish from
+   * the run's own measured provider cost.
+   *
+   * Its own action rather than `small_edit` because that is what
+   * `parseActionType` falls back to for anything it does not know, and a turn
+   * recorded under the fallback is indistinguishable from a turn nobody
+   * classified. The action table never prices it — a thread turn always bills
+   * through `cost_inputs`, so `BASE_ACTION_CREDITS` only supplies the number
+   * that would be used if the measured cost were ever unavailable.
+   */
+  | 'thread_turn'
+  /**
+   * ONE metering interval of ONE running workspace container (T110).
+   *
+   * Not LLM work at all: no tokens, no provider call, no run. It is the rent on
+   * a container that is up. Priced flat from COMPUTE_CREDITS_PER_INTERVAL and
+   * charged under an idempotency key rather than a run id, because there is no
+   * run to key it on.
+   *
+   * Column-safe, the same way `scroll_video_clip` is:
+   * `usage_events.action_type` is VARCHAR(50) with no enum and no CHECK.
+   */
+  | 'compute_minutes';
 
 /** DB record types */
 export interface PlanRecord {
@@ -206,6 +244,17 @@ export interface UsageEventRecord {
   estimate_cents: number | null;
   /** Which estimator was used: 'classifier' | 'historical' | 'blended' | 'fallback'. */
   estimate_source: string | null;
+  /**
+   * The caller-supplied key this charge is unique on (migration 0009), or NULL
+   * for every charge keyed by run id instead.
+   *
+   * A UNIQUE index enforces it, which is what makes the compute meter's
+   * `compute:{workspaceId}:{intervalStart}` a guarantee rather than a
+   * convention: the wallet's FOR UPDATE lock serialises one user's deductions
+   * and the probe reads under it, but the index is what refuses a duplicate
+   * even if it did not.
+   */
+  idempotency_key: string | null;
   created_at: Date;
 }
 

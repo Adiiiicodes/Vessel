@@ -72,9 +72,12 @@ export class WalletService {
    * withholds when absent is the PAYG overflow at step 4, which is a postpaid
    * arrangement and needs a plan and a cap. See the branches below.
    *
-   * The charge is idempotent per (`generationId`, `actionType`): a retry finds
-   * the settled `usage_events` row under the same wallet lock and replays its
-   * answer rather than debiting twice.
+   * The charge is idempotent per (`generationId`, `actionType`), or per
+   * `idempotencyKey` when one is given: a retry finds the settled
+   * `usage_events` row under the same wallet lock and replays its answer rather
+   * than debiting twice. The key is the stronger of the two — it has a UNIQUE
+   * index behind it (migration 0009), so it refuses a duplicate even where the
+   * lock would not — and it wins when both are present.
    */
   async deductCredits(params: {
     userId: string;
@@ -115,6 +118,34 @@ export class WalletService {
     estimateCents?: number | null;
     /** Source of the estimate: 'classifier' | 'historical' | 'blended' | 'fallback'. */
     estimateSource?: string | null;
+    /**
+     * What this charge is unique on when there is no run to key it to (T110).
+     *
+     * Supplied only by internal meters — the compute meter's
+     * `compute:{workspaceId}:{intervalStart}` is the whole reason it exists —
+     * and NEVER forwarded from an HTTP body. A client that could choose the key
+     * could choose one already settled and have its own charge replayed for
+     * free, which is why `BillingService.deductCreditsForAction` takes it as a
+     * separate internal argument rather than a field of `DeductCreditsBody`.
+     *
+     * When present it REPLACES the run-id probe: it is the stronger key, being
+     * the one with a UNIQUE index behind it.
+     */
+    idempotencyKey?: string;
+    /**
+     * What the ledger row points at, when it is not a run or an app.
+     *
+     * `reference_id` is a uuid column, so `type` is free text and `id` must be
+     * one. The compute meter writes `{ type: 'workspace', id: workspaceId }` —
+     * a container's rent is owed by a workspace, and there is no run to blame
+     * it on. Wins over `generationId`/`appId` when given.
+     */
+    reference?: { type: string; id: string };
+    /**
+     * Extra context for the ledger row's `metadata`. Merged UNDER the fields
+     * this method owns, so a caller can add but never rewrite.
+     */
+    metadata?: Record<string, unknown>;
   }): Promise<DeductionResultWithRollover> {
     const client = await this.repo.beginTransaction();
 
@@ -145,38 +176,41 @@ export class WalletService {
       // route's Redis reservation expired, unset, or skipped because Redis was
       // down, or a caller reaching this service directly — replays the original
       // answer instead of charging the user a second time for one generation.
-      if (params.generationId) {
-        const settled = await this.repo.findUsageEventForGenerationLocked(
-          params.userId,
-          params.generationId,
-          params.actionType,
-          client,
+      const settled = params.idempotencyKey
+        ? await this.repo.findUsageEventByIdempotencyKeyLocked(params.idempotencyKey, client)
+        : params.generationId
+          ? await this.repo.findUsageEventForGenerationLocked(
+              params.userId,
+              params.generationId,
+              params.actionType,
+              client,
+            )
+          : null;
+      if (settled) {
+        await this.repo.rollbackTransaction(client);
+        this.log.info(
+          {
+            user_id: params.userId,
+            generation_id: params.generationId ?? null,
+            idempotency_key: params.idempotencyKey ?? null,
+            action: params.actionType,
+            charged: settled.credits_charged,
+          },
+          'credits_deduction_replayed',
         );
-        if (settled) {
-          await this.repo.rollbackTransaction(client);
-          this.log.info(
-            {
-              user_id: params.userId,
-              generation_id: params.generationId,
-              action: params.actionType,
-              charged: settled.credits_charged,
-            },
-            'credits_deduction_replayed',
-          );
-          return {
-            success: true,
-            already_deducted: true,
-            credits_deducted: settled.credits_charged,
-            billed_via: settled.billed_via,
-            // Zero, and deliberately so: THIS call drew nothing from any
-            // bucket. The original charge's split is on the row we just read.
-            monthly_used: 0,
-            rollover_used: 0,
-            topup_used: 0,
-            payg_used: 0,
-            payg_multiplier: Number(settled.payg_multiplier_applied),
-          };
-        }
+        return {
+          success: true,
+          already_deducted: true,
+          credits_deducted: settled.credits_charged,
+          billed_via: settled.billed_via,
+          // Zero, and deliberately so: THIS call drew nothing from any
+          // bucket. The original charge's split is on the row we just read.
+          monthly_used: 0,
+          rollover_used: 0,
+          topup_used: 0,
+          payg_used: 0,
+          payg_multiplier: Number(settled.payg_multiplier_applied),
+        };
       }
 
       // I4: re-read the subscription with FOR UPDATE so the PAYG cap check sees
@@ -323,12 +357,18 @@ export class WalletService {
         // app is recoverable from it. Before either was passed down, generation
         // charges wrote NULL into both columns — the ledger recorded that money
         // moved and nothing about why.
-        ...(params.generationId !== undefined
-          ? { referenceType: 'run' as const, referenceId: params.generationId }
-          : params.appId !== undefined
-            ? { referenceType: 'app' as const, referenceId: params.appId }
-            : {}),
+        ...(params.reference !== undefined
+          ? { referenceType: params.reference.type, referenceId: params.reference.id }
+          : params.generationId !== undefined
+            ? { referenceType: 'run' as const, referenceId: params.generationId }
+            : params.appId !== undefined
+              ? { referenceType: 'app' as const, referenceId: params.appId }
+              : {}),
         metadata: {
+          // Caller context FIRST, so it can add fields (T110: the compute
+          // meter's workspace id and interval start) and never overwrite the
+          // ones this method is authoritative for.
+          ...(params.metadata ?? {}),
           action_type: params.actionType,
           revision_number: revisionNumber,
           // Kept in metadata as well as the reference columns so an app-scoped
@@ -362,6 +402,7 @@ export class WalletService {
         tokensOut: params.tokensOut ?? null,
         estimateCents: params.estimateCents ?? null,
         estimateSource: params.estimateSource ?? null,
+        idempotencyKey: params.idempotencyKey ?? null,
         client,
       });
 

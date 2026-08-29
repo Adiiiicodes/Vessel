@@ -1615,7 +1615,28 @@ export class BillingService {
   async deductCreditsForAction(
     userId: string,
     body: DeductCreditsBody,
+    /**
+     * Trusted, in-process extras. NOT part of `DeductCreditsBody` and therefore
+     * NOT reachable from `POST /billing/deduct`, deliberately: a client that
+     * could choose the idempotency key could name one already settled and have
+     * its own charge replayed for free. Only the meters that own a key pass it.
+     */
+    internal?: {
+      /** Uniqueness for a charge with no run — `compute:{workspaceId}:{intervalStart}`. */
+      idempotencyKey?: string;
+      /** What the ledger row points at when it is neither a run nor an app. */
+      reference?: { type: string; id: string };
+      /** Extra ledger metadata, merged under the fields the wallet owns. */
+      metadata?: Record<string, unknown>;
+    },
   ): Promise<DeductionResult> {
+    const internalOpts = {
+      ...(internal?.idempotencyKey !== undefined
+        ? { idempotencyKey: internal.idempotencyKey }
+        : {}),
+      ...(internal?.reference !== undefined ? { reference: internal.reference } : {}),
+      ...(internal?.metadata !== undefined ? { metadata: internal.metadata } : {}),
+    };
     const subRecord = await this.repo.findActiveSubscriptionByUserId(userId);
 
     let plan: Plan | null = null;
@@ -1666,6 +1687,7 @@ export class BillingService {
         tokensOut: body.tokens_out ?? null,
         estimateCents: body.estimate_cents ?? null,
         estimateSource: body.estimate_source ?? null,
+        ...internalOpts,
       });
     }
 
@@ -1685,6 +1707,7 @@ export class BillingService {
       ...(body.generation_id !== undefined ? { generationId: body.generation_id } : {}),
       ...(body.revision_number !== undefined ? { revisionNumber: body.revision_number } : {}),
       isRevision: false,
+      ...internalOpts,
     });
   }
 

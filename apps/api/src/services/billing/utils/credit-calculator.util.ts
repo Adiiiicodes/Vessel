@@ -41,6 +41,16 @@ const BASE_ACTION_CREDITS: Record<ActionType, number> = {
   // Env-overridable; overridden by loadScrollVideoClipCredits() the same way
   // `revision` is overridden by getRevisionCost().
   scroll_video_clip:       SCROLL_VIDEO_CLIP_CREDITS_DEFAULT,
+  // A thread turn ALWAYS bills through cost_inputs (its measured provider cost
+  // runs through computeCreditsFromCost), so this number prices nothing today.
+  // It is 1 rather than absent because the table is exhaustive over ActionType
+  // by type, and 1 is the only honest guess for a turn whose cost is unknown —
+  // the floor, not an invented middle.
+  thread_turn:             1,
+  // Overridden by COMPUTE_CREDITS_PER_INTERVAL, the same way `scroll_video_clip`
+  // is overridden by SCROLL_VIDEO_CREDIT_COST. The compute meter passes its own
+  // figure, so this is the fallback and not the price.
+  compute_minutes:         1,
 };
 
 /**
@@ -59,6 +69,26 @@ const BASE_ACTION_CREDITS: Record<ActionType, number> = {
 export function loadScrollVideoClipCredits(): number {
   const parsed = parseInt(process.env.SCROLL_VIDEO_CREDIT_COST ?? '', 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : SCROLL_VIDEO_CLIP_CREDITS_DEFAULT;
+}
+
+/**
+ * Credits for ONE compute interval of ONE running workspace, from
+ * COMPUTE_CREDITS_PER_INTERVAL.
+ *
+ * The same shape and the same reasoning as `loadScrollVideoClipCredits()`
+ * above: `process.env` rather than `config.billing`, so the billing unit tests
+ * do not pull `app.config.ts` and its module-scope `parseEnv()` into their
+ * import graph; and NaN-proof, because a variable that is present but empty
+ * satisfies the TypeBox string schema and `parseInt('')` is NaN — which would
+ * become a NaN credit charge, i.e. free compute or a wallet written to NaN.
+ *
+ * A configured 0 switches the meter off, and the meter checks that itself
+ * before it ever prices an interval — so a 0 reaching here means a
+ * misconfiguration, and the default is the safer answer.
+ */
+export function loadComputeIntervalCredits(): number {
+  const parsed = parseInt(process.env.COMPUTE_CREDITS_PER_INTERVAL ?? '', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
 }
 
 /**
@@ -89,6 +119,11 @@ export function getBaseCreditCost(
   if (actionType === 'scroll_video_clip') {
     return loadScrollVideoClipCredits();
   }
+  // Env-priced for the same reason, and the meter always reaches this branch:
+  // a compute charge carries no `cost_inputs`, so the action table IS its price.
+  if (actionType === 'compute_minutes') {
+    return loadComputeIntervalCredits();
+  }
   return BASE_ACTION_CREDITS[actionType] ?? 1;
 }
 
@@ -101,7 +136,7 @@ export function parseActionType(raw: string): ActionType {
     'small_edit', 'bug_fix', 'new_component', 'new_page',
     'full_web_app', 'major_redesign', 'full_mobile_app',
     'app_store_submission', 'play_store_submission', 'revision',
-    'scroll_video_clip',
+    'scroll_video_clip', 'thread_turn', 'compute_minutes',
   ];
   return valid.includes(raw as ActionType) ? (raw as ActionType) : 'small_edit';
 }
@@ -109,14 +144,20 @@ export function parseActionType(raw: string): ActionType {
 /**
  * Infer TransactionType from ActionType.
  *
- * `scroll_video_clip` deliberately falls through to 'generation_charge': a
- * dedicated ledger term would be a new value in a column every existing
- * analytics query groups by, and the charge is already identifiable where it
- * matters — `usage_events.action_type` and the ledger row's
- * `metadata.action_type` both carry 'scroll_video_clip'.
+ * `scroll_video_clip` and `thread_turn` deliberately fall through to
+ * 'generation_charge': a dedicated ledger term would be a new value in a column
+ * every existing analytics query groups by, and both charges are already
+ * identifiable where it matters — `usage_events.action_type` and the ledger
+ * row's `metadata.action_type` carry the exact action.
+ *
+ * `compute_minutes` does NOT, and it is the one exception. Container rent is
+ * not work a run did; leaving it under 'generation_charge' would inflate every
+ * existing "what did generations cost" query with a number that has no
+ * generation in it. See the `compute_charge` docstring in billing.types.ts.
  */
 export function getTransactionType(actionType: ActionType): string {
   switch (actionType) {
+    case 'compute_minutes':       return 'compute_charge';
     case 'revision':              return 'revision_charge';
     case 'bug_fix':               return 'bugfix_charge';
     case 'full_mobile_app':       return 'mobile_generation_charge';

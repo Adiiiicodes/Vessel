@@ -3,6 +3,7 @@
 
 import { loadEnvFiles } from './load-env.js';
 import { parseEnv } from './env/index.js';
+import { resolvePriceBasis } from './env/billing.js';
 import {
   DEEPINFRA_SIDE_CALL_BASE_URL,
   llmRoute,
@@ -319,11 +320,12 @@ export interface AppConfig {
     /**
      * Does the MEASURED main-generation cost bill, or only get logged?
      *
-     * False (the default) keeps every charge on the existing constant-fallback
-     * path — byte-identical to the behaviour before the cost-buffer listener was
-     * repaired, when `mainCents` was structurally 0. True routes the real
-     * measured cost into the credit formula, which changes what users pay. See
-     * CREDITS_METERED in env.ts.
+     * True (the default since T110) routes the run's real measured cost into
+     * the credit formula. False keeps every charge on the constant-fallback
+     * path — byte-identical to the behaviour before the cost-buffer listener
+     * was repaired, when `mainCents` was structurally 0. See
+     * BILLING_PRICE_BASIS in config/env/billing.ts; the flag is a price basis,
+     * never a metering on/off switch.
      */
     creditsMetered: boolean;
   };
@@ -439,6 +441,10 @@ export interface AppConfig {
      * runaway reading loop. Applied to build/repair turns only; 0 disables.
      */
     noWriteProgressMs: number;
+    /** Ceiling on a HEADLESS turn blocked on an unanswered permission ask. */
+    permissionAskMs: number;
+    /** The same ceiling when a PERSON is being asked. Far longer; see env.ts. */
+    userPermissionAskMs: number;
     safetyClassifierModel: string;
     opencodeDb: string;
     /**
@@ -712,9 +718,13 @@ export const config = {
       antonFallbackCostCents: parseInt(env.BILLING_ANTON_FALLBACK_COST_CENTS, 10),
       meteredMode: env.BILLING_METERED_MODE as 'off' | 'shadow' | 'full',
     },
-    // Off by default — see CREDITS_METERED in env.ts. The measured cost is
-    // captured and logged either way; this decides whether it CHARGES.
-    creditsMetered: env.CREDITS_METERED === 'true',
+    // MEASURED by default since T110 — see BILLING_PRICE_BASIS in
+    // config/env/billing.ts, which is the explicit name for this choice and
+    // wins whenever it is set. The field keeps the name `creditsMetered`
+    // because five call sites and their tests spell it that way; what changed
+    // is which way it points and how it is decided.
+    creditsMetered:
+      resolvePriceBasis(env.BILLING_PRICE_BASIS, env.CREDITS_METERED) === 'measured',
   },
   github: {
     appId: env.GITHUB_APP_ID,
@@ -778,6 +788,8 @@ export const config = {
     noWriteProgressMs: Number.isFinite(Number(env.VESSEL_AGENT_NO_WRITE_PROGRESS_TIMEOUT_MS))
       ? Math.max(0, Number(env.VESSEL_AGENT_NO_WRITE_PROGRESS_TIMEOUT_MS))
       : 600_000,
+    permissionAskMs: Number(env.VESSEL_AGENT_PERMISSION_ASK_TIMEOUT_MS) || 60_000,
+    userPermissionAskMs: Number(env.VESSEL_AGENT_USER_PERMISSION_ASK_TIMEOUT_MS) || 600_000,
     safetyClassifierModel: env.VESSEL_AGENT_SAFETY_CLASSIFIER_MODEL,
     opencodeDb: env.VESSEL_AGENT_OPENCODE_DB,
     // Default-ON: shipping a preview we never checked is the behaviour this

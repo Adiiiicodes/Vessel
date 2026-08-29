@@ -1004,6 +1004,15 @@ export class BillingRepository {
     tokensOut?: number | null;
     estimateCents?: number | null;
     estimateSource?: string | null;
+    /**
+     * What this charge is unique on when it is not unique on a run (T110).
+     *
+     * The compute meter has no run to key an interval's rent to, so it supplies
+     * `compute:{workspaceId}:{intervalStart}`. A UNIQUE index over the non-null
+     * values (migration 0009) is what turns the probe below from a convention
+     * into a guarantee.
+     */
+    idempotencyKey?: string | null;
     client?: PoolClient;
   }): Promise<UsageEventRecord> {
     const exec = params.client ?? this.db;
@@ -1015,17 +1024,17 @@ export class BillingRepository {
          credits_charged, billed_via,
          llm_main_cost_cents, llm_summary_cost_cents, llm_classifier_cost_cents,
          tokens_in, tokens_out,
-         estimate_cents, estimate_source,
+         estimate_cents, estimate_source, idempotency_key,
          created_at
        )
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-               $11, $12, $13, $14, $15, $16, $17, $18, NOW())
+               $11, $12, $13, $14, $15, $16, $17, $18, $19, NOW())
        RETURNING id, user_id, app_id, workspace_id, run_id, action_type,
                  revision_number, base_credits, payg_multiplier_applied,
                  credits_charged, billed_via,
                  llm_main_cost_cents, llm_summary_cost_cents, llm_classifier_cost_cents,
                  tokens_in, tokens_out,
-                 estimate_cents, estimate_source,
+                 estimate_cents, estimate_source, idempotency_key,
                  created_at`,
       [
         id,
@@ -1046,9 +1055,44 @@ export class BillingRepository {
         params.tokensOut ?? null,
         params.estimateCents ?? null,
         params.estimateSource ?? null,
+        params.idempotencyKey ?? null,
       ],
     );
     return result.rows[0]!;
+  }
+
+  /**
+   * Idempotency probe for a charge that has no run to be keyed to (T110).
+   *
+   * The sibling of `findUsageEventForGenerationLocked`, with the same
+   * read-under-the-wallet-lock contract and one difference that matters: the
+   * key it reads is covered by a UNIQUE index, so a duplicate is refused by the
+   * database even in the case the lock does not cover. That is what lets the
+   * compute meter run on more than one worker without arithmetic about which
+   * one ticked first.
+   *
+   * NOT keyed on action type, unlike the generation probe: the key already
+   * names what it is (`compute:{workspaceId}:{intervalStart}`), and two
+   * different actions sharing one key would be a bug, not a legitimate pair.
+   */
+  async findUsageEventByIdempotencyKeyLocked(
+    idempotencyKey: string,
+    client: PoolClient,
+  ): Promise<UsageEventRecord | null> {
+    const result = await client.query<UsageEventRecord>(
+      `SELECT id, user_id, app_id, workspace_id, run_id, action_type,
+              revision_number, base_credits, payg_multiplier_applied,
+              credits_charged, billed_via,
+              llm_main_cost_cents, llm_summary_cost_cents, llm_classifier_cost_cents,
+              tokens_in, tokens_out,
+              estimate_cents, estimate_source, idempotency_key,
+              created_at
+       FROM usage_events
+       WHERE idempotency_key = $1
+       LIMIT 1`,
+      [idempotencyKey],
+    );
+    return result.rows[0] ?? null;
   }
 
   /**
@@ -1078,7 +1122,7 @@ export class BillingRepository {
               credits_charged, billed_via,
               llm_main_cost_cents, llm_summary_cost_cents, llm_classifier_cost_cents,
               tokens_in, tokens_out,
-              estimate_cents, estimate_source,
+              estimate_cents, estimate_source, idempotency_key,
               created_at
        FROM usage_events
        WHERE user_id = $1 AND run_id = $2 AND action_type = $3

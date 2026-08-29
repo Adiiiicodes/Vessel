@@ -18,6 +18,15 @@
 //    onStreamEnd. Container-state-aware: a row backed by a still-running
 //    generation or a live serving container is skipped/reconciled instead of
 //    force-failed — see janitor.job.ts.
+//
+// 4. Compute meter (T110) — charges every RUNNING workspace container's owner
+//    COMPUTE_CREDITS_PER_INTERVAL once per COMPUTE_METER_INTERVAL_MINUTES. It
+//    lives here for the same reason the container reaper does: this plugin is
+//    always loaded, and a meter that only runs in some deployments bills some
+//    users. The tick fires TWICE per interval on purpose — the charge is keyed
+//    `compute:{workspaceId}:{intervalStart}` and the second tick replays rather
+//    than debiting, so an extra tick costs a query and buys immunity to drift,
+//    where a missed one costs the interval.
 
 import fp from 'fastify-plugin';
 import { hostname } from 'node:os';
@@ -29,6 +38,8 @@ import { ProjectsJanitor } from '../services/project/jobs/janitor.job.js';
 import { ProjectsRepository } from '../services/project/project.repository.js';
 import { AttachmentJanitor } from '../services/generation/jobs/attachment-janitor.job.js';
 import { ATTACHMENT_ORPHAN_TTL_MS } from '../services/generation/attachment.service.js';
+import { runComputeMeter } from '../services/billing/jobs/compute-meter.job.js';
+import { loadComputeMeterConfigFromEnv } from '../config/env/billing.js';
 
 const MONTHLY_PAYG_INTERVAL_MS = 60 * 60 * 1000;
 // Subscription expiry + credit-rollover sweep. Hourly, same reasoning as the
@@ -59,6 +70,12 @@ const ATTACHMENT_JANITOR_INTERVAL_MS = 30 * 60 * 1000;
 // loaded in Kafka-less deployments — so without this the reaper never runs and
 // generation containers leak forever holding a preview. Idempotent.
 const CONTAINER_REAPER_INTERVAL_MS = 2 * 60 * 1000;
+// Compute meter tick. HALF the billing interval, floored at 30s: the charge is
+// idempotent per interval, so an early tick replays and a late one loses the
+// interval entirely. Ticking twice is the cheap side of that asymmetry.
+function computeMeterTickMs(intervalMinutes: number): number {
+  return Math.max(30_000, Math.floor((intervalMinutes * 60_000) / 2));
+}
 
 async function schedulerPlugin(fastify: FastifyInstance): Promise<void> {
   const workerId = `core-${hostname()}-${process.pid}`;
@@ -162,12 +179,28 @@ async function schedulerPlugin(fastify: FastifyInstance): Promise<void> {
   };
   const containerReaperInterval = setInterval(containerReaperTick, CONTAINER_REAPER_INTERVAL_MS);
 
+  // ── Workspace compute meter (T110) ────────────────────────────────────────
+  const computeMeterCfg = loadComputeMeterConfigFromEnv();
+  const computeMeterEnabled =
+    computeMeterCfg.intervalMinutes > 0 && computeMeterCfg.creditsPerInterval > 0;
+  const computeMeterTick = (): void => {
+    void runComputeMeter(fastify.db, fastify.log).catch((err: unknown) => {
+      fastify.log.error({ err }, 'compute_meter_unhandled_error');
+    });
+  };
+  const computeMeterInterval = computeMeterEnabled
+    ? setInterval(computeMeterTick, computeMeterTickMs(computeMeterCfg.intervalMinutes))
+    : null;
+
   fastify.log.info(
     {
       workerId,
       monthlyIntervalMs: MONTHLY_PAYG_INTERVAL_MS,
       projectsJanitorIntervalMs: PROJECTS_JANITOR_INTERVAL_MS,
       containerReaperIntervalMs: CONTAINER_REAPER_INTERVAL_MS,
+      computeMeterEnabled,
+      computeMeterIntervalMinutes: computeMeterCfg.intervalMinutes,
+      computeCreditsPerInterval: computeMeterCfg.creditsPerInterval,
     },
     'scheduler_plugin_initialized',
   );
@@ -179,6 +212,7 @@ async function schedulerPlugin(fastify: FastifyInstance): Promise<void> {
     clearInterval(janitorInterval);
     clearInterval(attachmentJanitorInterval);
     clearInterval(containerReaperInterval);
+    if (computeMeterInterval) clearInterval(computeMeterInterval);
   });
 }
 

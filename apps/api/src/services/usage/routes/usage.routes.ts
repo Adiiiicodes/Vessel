@@ -10,6 +10,13 @@
 //   GET /usage/projects/:projectId         — the same handler under its old
 //                                            name, answering with the RFC 8594
 //                                            Deprecation + Link headers (T096).
+//   GET /usage/summary?period=…            — JSON: provider cost and credits
+//                                            charged SIDE BY SIDE, per run, per
+//                                            workspace and per day (auth). The
+//                                            two numbers are different units
+//                                            from different tables and are never
+//                                            merged into one — see
+//                                            usage-summary.service.ts.
 //   GET /usage/view                        — HTML shell (no auth) that fetches the
 //                                            JSON client-side with a Bearer token.
 //
@@ -29,6 +36,7 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { LlmUsageService, type BilledCredits } from '../llm-usage.service.js';
+import { UsageSummaryService, parseUsagePeriod } from '../usage-summary.service.js';
 import type { GenerationUsageSummary } from '../llm-usage.repository.js';
 
 const UNMATCHED_BILLING: BilledCredits = {
@@ -57,6 +65,28 @@ function withCorrelationNote<T extends BilledCredits>(
 
 export async function usageRoutes(fastify: FastifyInstance): Promise<void> {
   const usageSvc = new LlmUsageService(fastify.db, fastify.log);
+  const summarySvc = new UsageSummaryService(fastify.db, fastify.log);
+
+  // ── GET /usage/summary ────────────────────────────────────────────────────
+  //
+  // The account-wide answer to "what did this cost, and what was I charged",
+  // which nothing could ask before: the per-generation and per-workspace routes
+  // above both need an id, so a user with no id in hand had no way in.
+  //
+  // `period` is a window, not a page. There is no cursor and no limit, because
+  // the groupings are aggregates — a busy month is a few hundred rows, not a
+  // few hundred thousand — and a paginated total is not a total.
+  fastify.get<{ Querystring: { period?: string } }>(
+    '/summary',
+    { preHandler: [fastify.authenticate] },
+    async (request, reply) => {
+      const period = parseUsagePeriod(request.query.period);
+      const summary = await summarySvc.getSummary(request.userId!, period);
+      // `period` is echoed back because an unrecognised value resolves to the
+      // default rather than 400ing, and a client must be able to see that it did.
+      return reply.send(summary);
+    },
+  );
 
   fastify.get<{ Params: { generationId: string } }>(
     '/generations/:generationId',

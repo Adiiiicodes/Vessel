@@ -54,6 +54,8 @@ import {
   writeSseHeaders,
 } from '../../generation/utils/sse-persist.util.js';
 import { runThreadTurn } from '../../run/thread-turn.js';
+import { BillingService } from '../../billing/billing.service.js';
+import { RunChargeService } from '../../billing/run-charge.service.js';
 import { isTurnIntent, type TurnIntent } from '../../run/thread-policy.js';
 import { cancelMarkerKey } from '../../sandbox/cancel-registry.js';
 import { OpencodeClient } from '../../controller/opencode-client.js';
@@ -93,6 +95,14 @@ interface RunView {
 export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
   const threads = new ThreadsRepository(fastify.db);
   const runs = new RunsRepository(fastify.db);
+  // T110 — what bills a finished turn. It re-reads the run row and the call
+  // ledger itself, so it needs nothing from the driver except the fact that the
+  // turn is over.
+  const runCharge = new RunChargeService({
+    db: fastify.db,
+    log: fastify.log,
+    billing: new BillingService(fastify.db, fastify.log, fastify.redis),
+  });
   const eventStore = new GenerationEventStore(fastify.db, fastify.log);
   const replayTtlSeconds = fastify.config.docker.containerTtlMinutes * 60;
 
@@ -279,9 +289,24 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
           platform: 'web',
           writer,
         },
-      ).catch((err: unknown) => {
-        fastify.log.error({ err, runId, threadId: thread.id }, 'thread_turn_unhandled');
-      });
+      )
+        // BILL THE TURN (T110). `runThreadTurn` closes its own `runs` row and
+        // never throws, so this `.then` is exactly "the run has reached a
+        // terminal state" — the seam the charge belongs on.
+        //
+        // HERE rather than inside the driver, deliberately. The driver's job is
+        // to run an agent and close a row; the money is a decision ABOUT a
+        // finished run, and `RunChargeService` re-reads the run and the call
+        // ledger rather than trusting anything handed to it. Keeping it out of
+        // `run/thread-turn.ts` also means no unit test of the driver has to
+        // construct a billing service to test an agent.
+        //
+        // FAILED and CANCELLED runs arrive here too, and are refused inside, so
+        // exactly one place in the codebase knows which endings bill.
+        .then(() => runCharge.chargeRun({ runId, actorUserId: request.userId! }))
+        .catch((err: unknown) => {
+          fastify.log.error({ err, runId, threadId: thread.id }, 'thread_turn_unhandled');
+        });
 
       return reply.code(202).send({ runId, threadId: thread.id, workspaceId, intent });
     },
