@@ -2,25 +2,59 @@
 // runEngineOverHttp (engine-http.client.ts). Drives ONE generation turn against
 // `opencode serve` over localhost HTTP and returns a structured result.
 //
-// Flow (V1, confirmed Phase 0):
+// Flow:
 //   1. ping /config → distinguish "unreachable" (connectFailed) from engine error.
-//   2. create a fresh session, OR resume `resumeSessionId` (refinement, D7).
-//   3. subscribe GET /event CONCURRENTLY → map each event to the browser SSE
-//      vocabulary (event-map) + feed step-finish tokens to the spend watchdog.
-//   4. send the BLOCKING POST /session/:id/message — it returns when the turn is
-//      done. That HTTP return is the primary terminal; `session.status: idle` is
-//      the secondary confirmation.
+//   2. create a fresh session, OR resume `resumeSessionId` (a refinement, or the
+//      next turn of a chat thread — T097).
+//   3. subscribe GET /event CONCURRENTLY → map each event into BOTH the browser
+//      SSE vocabulary (event-map) and the stream contract (stream-map), and feed
+//      step-finish tokens to the spend watchdog.
+//   4. send POST /session/:id/prompt_async — it answers 204 in milliseconds and
+//      runs the turn on the server's own scope. `session.idle` for this session
+//      on the event stream is the terminal.
 //   5. on spend/no-progress/wall-clock breach OR client abort → cooperatively
-//      abort the session and cancel the HTTP call (the pipeline SIGKILLs the
-//      container on a grace timer if the cooperative abort doesn't take).
+//      abort the session (the pipeline SIGKILLs the container on a grace timer
+//      if the cooperative abort doesn't take).
+//   6. read the turn's receipt back off GET /session/:id/message — the prose,
+//      and the fallback meter.
 //
-// A run whose stream ended with no terminal AND a non-200 is classified `failed`
-// (a missing terminal is failure, not success — dead runs must not bill as wins).
+// WHY ASYNC (T097). The blocking POST returned the finished assistant message,
+// which made it the primary terminal and made the whole turn one HTTP call. It
+// also meant the caller had to be the waiter: a route driving a turn could not
+// answer its own client until the agent had finished, so there was no way to
+// hand back `202 {runId}` and let the work continue, and no way for a second
+// turn on the same thread to queue behind the first. A chat thread is many
+// turns against one live session, and "many" needs the send and the wait to be
+// separable.
+//
+// WHAT MOVED, AND WHAT DID NOT. Every guardrail in this file is unchanged and
+// still armed: the spend cap, the wind-down ratio, the wall clock, the tool
+// ceiling, the no-progress and no-write arms, the permission net, the
+// truncation continuation loop, child-session adoption and the local price
+// table. They were already driven by the event stream rather than by the
+// blocking call — the watchdog has never once looked at the HTTP response — so
+// removing the block removed a waiter, not a guarantee. The two things the
+// response body carried, the assistant's prose and the message-level token
+// fallback, are fetched explicitly at step 6.
+//
+// A run whose stream ended with NO TERMINAL is classified `failed`, and that
+// matters more here than it did before: on the blocking path a 200 was itself
+// proof the turn ran, and on this one an accepted prompt proves only that
+// opencode took it. A failure after the 204 is published as `session.error` and
+// the status code has already said 204, so inferring success from the accept
+// would bill dead runs as wins.
 
 import type { AstraRunSpec, AstraRunResult, AstraEvent, AstraTokens, AstraOutcome, AstraCallEvent } from './types.js';
 import { emptyTokens } from './types.js';
 import { OpencodeClient } from './opencode-client.js';
-import { mapAstraEvent, flattenForLog } from './event-map.js';
+import {
+  mapAstraEvent,
+  flattenForLog,
+  extractErrorMessage,
+  isAbortMessage,
+  WRITE_TOOLS,
+} from './event-map.js';
+import { mapAgentEventToStream, STREAM_COST_UPDATE, STREAM_ENGINE } from './stream-map.js';
 import { SpendWatchdog, priceTokens, rateFor, DEFAULT_PERMISSION_ASK_MS } from './spend-watchdog.js';
 import {
   parsePermissionAsk,
@@ -28,6 +62,7 @@ import {
   decidePermissionAsk,
   rejectionFeedback,
 } from './permission-responder.js';
+import { parseQuestionAsk, parseQuestionResolved } from './question-responder.js';
 import { modelForAgent } from './opencode-config.js';
 import { routeEngineModelRef } from './llm-routing.js';
 
@@ -124,13 +159,12 @@ const DEFAULT_PERMISSION_ASK_TIMEOUT_MS = Number(
 /** opencode tool-part statuses that mean "the harness is executing this now". */
 const TOOL_IN_FLIGHT = new Set(['pending', 'running']);
 
-/**
- * opencode tools that CHANGE the workspace. The same set `event-map.ts` uses to
- * decide when to emit a browser-facing `file_write`, kept identical on purpose:
- * the write-progress watchdog and the user-visible timeline must not disagree
- * about whether a turn produced anything.
- */
-const WRITE_TOOLS = new Set(['write', 'edit', 'patch']);
+// WRITE_TOOLS — the set that decides whether the no-write arm counts this turn
+// as having produced anything — now lives in `event-map.ts` and is imported
+// above. It used to be spelled out here as well, under a comment saying the two
+// copies must stay identical, which is how a constant announces it is about to
+// drift. The arm, the browser's `file_write` and the contract's `file_write` are
+// one definition now, so they cannot disagree about what a write is.
 
 /**
  * Stable identity for one tool call across its `pending → running → completed`
@@ -145,8 +179,21 @@ function toolCallKey(part: Record<string, unknown>, sessionId: unknown): string 
   return `${sid}:${String(id)}`;
 }
 
-/** Grace after the blocking prompt returns, to flush trailing step-finish/idle. */
+/** Grace after the terminal idle, to flush the trailing step-finish. */
 const TRAILING_FLUSH_MS = 750;
+
+/**
+ * How many messages to read back as a turn's receipt.
+ *
+ * `GET /session/:id/message?limit=N` returns the N most recent messages,
+ * newest first (`MessageV2.page` orders by `time_created DESC`). One turn
+ * writes at most `1 + MAX_TRUNCATION_CONTINUATIONS` assistant messages and the
+ * same number of user messages, so eight covers the worst case with room to
+ * spare — and the limit matters, because omitting it returns the WHOLE
+ * conversation, which on a chat thread twenty turns deep is the one payload
+ * this call must never move.
+ */
+const RECEIPT_MESSAGE_LIMIT = 8;
 
 /**
  * How many times a turn cut off by the output cap is told to carry on.
@@ -309,6 +356,7 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
     truncated: false,
     continuations: 0,
     permissionDenials: [],
+    errorMessage: null,
   };
 
   // ── The permission net ────────────────────────────────────────────────────
@@ -321,6 +369,50 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
   // this in a minute and diagnosing it the way 70db5940 was diagnosed, by
   // reading twelve minutes of missing logs.
   const pendingAsks = new Map<string, { action: string; resources: string[] }>();
+  /**
+   * Clarifying questions this turn is blocked on, by request id.
+   *
+   * Deliberately a SECOND map rather than sharing `pendingAsks`: a permission
+   * ask and a question are answered on different routes and read differently in
+   * a log, and the one thing they share — that the turn is BLOCKED rather than
+   * busy — is expressed by both registering with the same watchdog fuse.
+   */
+  const pendingQuestions = new Map<string, string[]>();
+  /**
+   * Every question this turn has already declined, kept for the whole turn.
+   *
+   * `pendingQuestions` alone is not enough to answer once. opencode re-emits an
+   * ask, and the rejection that clears the pending entry can land BETWEEN two
+   * re-emissions — at which point the second one looks new and gets declined
+   * again. Harmless in itself (the reject route is idempotent) and wrong in the
+   * log, which is where somebody diagnosing a wedged turn will be looking.
+   */
+  const declinedQuestions = new Set<string>();
+
+  // ── The turn's prose, off the stream ──────────────────────────────────────
+  //
+  // MEASURED on T097's first live turns: `GET /session/:id/message?limit=N`
+  // came back without usable text parts, so `result.text` was empty for three
+  // turns that had each said something — and the assistant's message never
+  // reached the thread, because there was nothing to write. The turn's own
+  // words are RIGHT HERE on the event stream (they are what the `log` frames
+  // carry), so taking them from a second HTTP call was a dependency that bought
+  // nothing and could fail on its own.
+  //
+  // Text parts are re-emitted as they stream, each carrying the whole part so
+  // far, so the LAST value for a part id wins. Keyed by part id and reset per
+  // assistant message: a continued turn's earlier halves are joined by
+  // `joinTurnText` at the end of each prompt, not accumulated here, so a
+  // re-emission cannot double a paragraph.
+  const textParts = new Map<string, string>();
+  let textMessageId: string | null = null;
+  const captureTurnText = (): void => {
+    if (textParts.size === 0) return;
+    const said = [...textParts.values()].join('\n').trim();
+    textParts.clear();
+    textMessageId = null;
+    if (said) result.text = joinTurnText(result.text, said);
+  };
   /** Reply calls in flight, awaited at teardown so none is abandoned. */
   const replyCalls: Promise<void>[] = [];
 
@@ -385,10 +477,60 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
   result.sessionId = sessionId;
   spec.onSessionId?.(sessionId);
 
+  // ── The turn terminal ─────────────────────────────────────────────────────
+  //
+  // With no blocking call to await, the turn's END is an event, so the driver
+  // needs something to wait ON. This is that: a one-shot deferred, re-armed
+  // before each prompt of the turn (a truncation continuation is a second
+  // prompt and needs a second wait).
+  //
+  // `sawActivitySincePrompt` is the guard in front of it, and it is not
+  // defensive programming — it is a real ordering. `session.idle` is a LEVEL,
+  // not an edge: opencode publishes it whenever the status map settles, so the
+  // idle belonging to the PREVIOUS turn can be delivered milliseconds after
+  // this turn's prompt was accepted, and a driver that took the first idle it
+  // saw would end a turn that had not started. Requiring one own-session event
+  // that is not itself an idle closes that window without a timer, and the one
+  // case it cannot close — opencode never starting the turn at all — is a
+  // stall, which is exactly what the no-progress arm is for.
+  let settleTurn: () => void = () => {};
+  let sawActivitySincePrompt = false;
+  /** Did THIS prompt reach a terminal? Reset per prompt; `sawTerminal` is per turn. */
+  let idleThisPrompt = false;
+  const armTurn = (): Promise<void> =>
+    new Promise<void>((resolve) => {
+      settleTurn = () => {
+        settleTurn = () => {};
+        resolve();
+      };
+    });
+  const markIdle = (): void => {
+    if (!sawActivitySincePrompt) return;
+    idleThisPrompt = true;
+    result.sawTerminal = true;
+    settleTurn();
+  };
+
   // 3. Abort plumbing: client cancel + watchdog breach both abort the run.
-  const runAbort = new AbortController(); // cancels the blocking prompt fetch
+  const runAbort = new AbortController(); // aborts the turn
   const sseAbort = new AbortController(); // ends the SSE stream
   let clientCancelled = false;
+  /**
+   * The last `session.error` this turn reported that was not an abort.
+   *
+   * On the blocking path a failure came back as a non-200 and the caller could
+   * see it. `prompt_async` has already answered 204 by then, so this event is
+   * the ONLY place the reason exists — without capturing it, a turn that died
+   * on a provider auth error and one that died on a context overflow are the
+   * same silent `failed`.
+   */
+  let lastErrorMessage: string | null = null;
+
+  // Every way this turn can be stopped ends up aborting `runAbort` — a client
+  // cancel through `onClientAbort`, a watchdog breach through `onBreach` — so
+  // one listener releases the wait for all of them, and neither of those two
+  // has to know a wait exists.
+  runAbort.signal.addEventListener('abort', () => settleTurn(), { once: true });
 
   const onClientAbort = (): void => {
     clientCancelled = true;
@@ -509,8 +651,63 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
     );
   };
 
+  /**
+   * Decline one question, and keep the turn moving.
+   *
+   * Registered with the watchdog FIRST, exactly as a permission ask is: if the
+   * rejection never lands, the question stays registered and the ask fuse reaps
+   * the turn with a loud line — rather than the turn inheriting the
+   * fifteen-minute tool ceiling, which is the state this whole function exists
+   * to remove.
+   */
+  const declineQuestion = (ask: ReturnType<typeof parseQuestionAsk>): void => {
+    if (!ask) return;
+    if (declinedQuestions.has(ask.id)) return; // opencode re-emits; answer once
+    declinedQuestions.add(ask.id);
+    pendingQuestions.set(ask.id, ask.headers);
+    watchdog.permissionBlocked(ask.id);
+    log?.warn?.(
+      { sessionId, questionId: ask.id, headers: ask.headers.slice(0, 5) },
+      'astra_question_declined',
+    );
+    replyCalls.push(
+      (async (): Promise<void> => {
+        const ok = await client.rejectQuestion(ask.id);
+        if (!ok) {
+          // Left pending on purpose — an unanswerable question MUST stay
+          // visible to the watchdog.
+          log?.error?.({ sessionId, questionId: ask.id }, 'astra_question_reject_failed');
+          return;
+        }
+        pendingQuestions.delete(ask.id);
+        watchdog.permissionUnblocked(ask.id);
+        spec.onChunk?.('[engine] declined a clarifying question — nobody is watching this turn\n');
+      })().catch((err: unknown) => {
+        log?.error?.({ err, sessionId, questionId: ask.id }, 'astra_question_reject_failed');
+      }),
+    );
+  };
+
   const handleEvent = (ev: AstraEvent): void => {
     watchdog.progress();
+    // ACTIVITY, ABOVE EVERYTHING ELSE that can return early.
+    //
+    // Any event this subscription delivers is already scoped to the session we
+    // are driving or a descendant of it (see OpencodeClient.subscribeEvents),
+    // so an event that is not itself an idle is proof that the prompt we just
+    // sent has been picked up. That is the whole test `markIdle` needs.
+    //
+    // It has to be here rather than beside the terminal detection below,
+    // because a permission ask returns before reaching that block — and a turn
+    // whose first frames are an ask would then have no recorded activity, so
+    // the idle that follows the ask being answered would be discarded as
+    // stale and the turn would wait until the no-progress arm reaped it.
+    if (ev.type !== 'session.idle') {
+      const st = (ev.properties['status'] ?? {}) as Record<string, unknown>;
+      if (!(ev.type === 'session.status' && st['type'] === 'idle')) {
+        sawActivitySincePrompt = true;
+      }
+    }
     // Permission asks are answered before anything else looks at the event: the
     // turn is stopped dead until one is, and every millisecond here is a
     // millisecond of the generation's wall-clock budget.
@@ -526,14 +723,36 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
       watchdog.permissionUnblocked(repliedId);
       return;
     }
+    // The agent's `question` tool, answered on the same principle and for the
+    // same measured reason — see question-responder.ts.
+    const question = parseQuestionAsk(ev);
+    if (question) {
+      declineQuestion(question);
+      return;
+    }
+    const resolvedQuestion = parseQuestionResolved(ev);
+    if (resolvedQuestion) {
+      pendingQuestions.delete(resolvedQuestion);
+      watchdog.permissionUnblocked(resolvedQuestion);
+      return;
+    }
     const evSid = ev.properties['sessionID'];
     const isOwnSession = typeof evSid !== 'string' || evSid === sessionId;
-    // Terminal detection.
+    // Terminal detection — see the note on `sawActivitySincePrompt` above for
+    // why an idle is not taken at face value.
     if (isOwnSession) {
-      if (ev.type === 'session.idle') result.sawTerminal = true;
-      if (ev.type === 'session.status') {
+      if (ev.type === 'session.idle') {
+        markIdle();
+      } else if (ev.type === 'session.status') {
         const status = (ev.properties['status'] ?? {}) as Record<string, unknown>;
-        if (status['type'] === 'idle') result.sawTerminal = true;
+        if (status['type'] === 'idle') markIdle();
+      }
+      if (ev.type === 'session.error') {
+        const message = extractErrorMessage(ev.properties);
+        // An abort is not an error — it is this driver's own cancel coming back
+        // to it. Recording it would make every user Stop look like an engine
+        // failure in `runs.error`.
+        if (message && !isAbortMessage(message)) lastErrorMessage = message;
       }
     }
     // Token metering off step-finish — parent AND child sessions, so spentUsd is
@@ -559,10 +778,40 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
           watchdog.wrote();
         }
       }
+      if (part['type'] === 'text' && isOwnSession) {
+        const messageId = typeof part['messageID'] === 'string' ? part['messageID'] : '';
+        if (messageId && messageId !== textMessageId) {
+          // A new assistant message. Whatever was accumulated belongs to the
+          // previous one, and the loop has already captured it.
+          textMessageId = messageId;
+          textParts.clear();
+        }
+        const partId = typeof part['id'] === 'string' ? part['id'] : `part_${textParts.size}`;
+        const said = part['text'];
+        if (typeof said === 'string') textParts.set(partId, said);
+      }
       if (part['type'] === 'step-finish') {
         const tokens = tokensFromStepPart(part);
         if (tokens) {
           watchdog.addStep(tokens);
+          // CUMULATIVE, per the stream contract — and the accumulator it reads
+          // is the watchdog's, which is the same number the spend cap is
+          // enforced against. That identity is the point: a panel showing a
+          // figure the cap does not recognise is how a user is told a run is
+          // affordable right up until it is killed for cost. `stream-map.ts`
+          // deliberately does not emit this event, because a `step-finish`
+          // part carries ONE step and only this scope knows the total.
+          spec.onStream?.(STREAM_COST_UPDATE, {
+            engine: STREAM_ENGINE,
+            tokens: {
+              input: watchdog.tokens.input,
+              output: watchdog.tokens.output,
+              reasoning: watchdog.tokens.reasoning,
+              cacheRead: watchdog.tokens.cache.read,
+              cacheWrite: watchdog.tokens.cache.write,
+            },
+            costUsd: Number(watchdog.spentUsd.toFixed(6)),
+          });
           // Record this call for the per-call ledger. Priced with the watchdog's
           // rate so Σ(call.costUsd) === result.spentUsd.
           calls.push({
@@ -577,11 +826,18 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
         }
       }
     }
-    // Relay to the browser.
+    // Relay to the browser — in BOTH vocabularies, because the two have
+    // different clients. `onEvent`/`onChunk` are the engine's historical names
+    // that the generation routes and their frontend are written against;
+    // `onStream` is the stream contract the agent panel reads. A caller asks
+    // for whichever it speaks and pays nothing for the other.
     try {
       for (const m of mapAstraEvent(ev)) spec.onEvent?.(m.eventName, m.data);
       const line = flattenForLog(ev);
       if (line) spec.onChunk?.(line);
+      if (spec.onStream) {
+        for (const f of mapAgentEventToStream(ev)) spec.onStream(f.event, f.data);
+      }
     } catch (err) {
       log?.warn?.({ err }, 'agent: event relay error (non-fatal)');
     }
@@ -593,6 +849,15 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
     .subscribeEvents(handleEvent, sseAbort.signal, sessionId, log)
     .catch((err: unknown) => {
       if (!sseAbort.signal.aborted) log?.warn?.({ err }, 'agent: SSE subscription error');
+    })
+    .finally(() => {
+      // THE STREAM IS THE ONLY WAY THE TURN CAN END. If it stops — opencode
+      // restarted, the instance was disposed, the connection dropped — no idle
+      // is ever coming, and a driver waiting on one would sit there until the
+      // wall clock reaped it, holding a container and a run row open for up to
+      // half an hour for a turn that is already over. Releasing the wait here
+      // makes that a prompt, honest failure instead.
+      settleTurn();
     });
 
   // 6. Send the blocking prompt — and CONTINUE it while the model is being cut
@@ -608,43 +873,72 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
   const lastFinishReason = (): string | null =>
     calls.length > 0 ? (calls[calls.length - 1]?.finishReason ?? null) : null;
 
-  let status = 0;
+  /** Did opencode ACCEPT at least one prompt this turn? */
+  let promptAccepted = false;
+  /** HTTP status of the most recent accept attempt. 204 on the happy path. */
+  let acceptStatus = 0;
   let promptAborted = false;
   let prompt = spec.prompt;
-  // The finished assistant message of each prompt in this turn. Kept because it
-  // is a SECOND, independent record of what the turn cost — see the fallback at
-  // step 8. Previously parsed and thrown away.
-  const assistantInfos: Record<string, unknown>[] = [];
 
   for (;;) {
+    // ARM THE WAIT BEFORE THE SEND, not after.
+    //
+    // opencode starts publishing the turn's frames from inside the request
+    // handler, so the first `message.updated` — and, for a trivially short
+    // turn, the `session.idle` that ends it — can reach our event stream
+    // before the 204 has finished travelling back. A wait armed after the send
+    // would miss that idle and then sit until the no-progress arm reaped a
+    // turn that had already finished.
+    sawActivitySincePrompt = false;
+    idleThisPrompt = false;
+    const turnEnded = armTurn();
+
     try {
-      const r = await client.sendPromptBlocking(sessionId, prompt, runAbort.signal, spec.agent);
-      status = r.status;
-      if (r.info && typeof r.info === 'object') {
-        assistantInfos.push(r.info as Record<string, unknown>);
-      }
-      const text = assistantText(r.raw);
-      // A continued turn's answer is everything it said across the parts. The
-      // plan turn is parsed out of `result.text`, and its <<<SUMMARY>>> marker
-      // can land either side of a truncation, so replacing rather than appending
-      // would throw away the half that carries it.
-      result.text = result.continuations === 0 ? text : joinTurnText(result.text, text);
+      const r = await client.sendPromptAsync(sessionId, prompt, runAbort.signal, spec.agent);
+      acceptStatus = r.status;
     } catch (err) {
       if (runAbort.signal.aborted) promptAborted = true;
       else {
         log?.error?.({ err }, 'agent: prompt failed');
       }
+      settleTurn();
       break;
     }
 
-    // Grace to flush trailing step-finish/idle. Must happen BEFORE the finish
-    // reason is read: the step-finish carrying it arrives on the SSE stream, not
-    // in the blocking response, so without this the last call of the turn is
-    // routinely still missing when we look.
-    if (runAbort.signal.aborted) break;
-    await delay(TRAILING_FLUSH_MS);
+    // 204 is what `prompt_async` documents. 200 is accepted too, so a build of
+    // opencode that answers the older shape still drives rather than failing
+    // on a status code that means the same thing.
+    if (acceptStatus !== 204 && acceptStatus !== 200) {
+      log?.error?.({ status: acceptStatus, sessionId }, 'astra_prompt_async_rejected');
+      settleTurn();
+      break;
+    }
+    promptAccepted = true;
 
-    if (status !== 200) break;
+    // THE WAIT. Resolved by `session.idle` for this session (markIdle), by the
+    // run abort — client cancel or watchdog breach, both of which abort
+    // `runAbort` — or by the event subscription ending underneath us.
+    await turnEnded;
+
+    if (runAbort.signal.aborted) break;
+
+    if (!idleThisPrompt) {
+      // The wait ended without a terminal: the event stream died, or the
+      // instance was disposed under us. Re-prompting into a connection that is
+      // not there would spend money to watch nothing, and `sawTerminal` stays
+      // false so the outcome below reports this honestly as a failure.
+      log?.warn?.({ sessionId, continuations: result.continuations }, 'astra_turn_ended_without_terminal');
+      break;
+    }
+
+    // Grace to flush the trailing step-finish. Must happen BEFORE the finish
+    // reason is read: EVERY figure this turn produces arrives on the SSE
+    // stream, and the last step's `step-finish` is routinely still in flight
+    // when the idle that ended the turn is delivered.
+    await delay(TRAILING_FLUSH_MS);
+    // This prompt's answer, before the next one starts a new message.
+    captureTurnText();
+
     if (lastFinishReason() !== 'length') break;
     // Truncated, and out of continuations ⇒ say so. The caller routes this into
     // the repair loop; what it must never do is report the turn as clean.
@@ -667,6 +961,71 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
     );
     spec.onChunk?.('[engine] response hit the output limit — continuing where it stopped\n');
     prompt = TRUNCATION_CONTINUE_PROMPT;
+  }
+
+  // 6b. THE TURN'S RECEIPT.
+  //
+  // The blocking prompt handed back the finished assistant message in its
+  // response body and this driver used it for two things. `prompt_async`
+  // returns 204 and nothing, so both are fetched here instead — once, after
+  // the turn, rather than per event:
+  //
+  //   • `result.text`, the assistant's prose. Most turns are judged by the
+  //     files they wrote and ignore it. THE PLAN TURN CANNOT BE: it is
+  //     read-only, its text IS its output, and `parsePlanResponse` reads it
+  //     out of this field. An async plan turn without this step would return a
+  //     session id and an empty plan, and the build turn that continues it
+  //     would silently lose its preamble — an expensive no-op that looks
+  //     exactly like a success.
+  //   • the metering fallback. opencode stamps the finished assistant message
+  //     with the same `{tokens, cost}` struct a `step-finish` carries, and it
+  //     is the only other place a turn's cost exists. Refine 857a7925 is what
+  //     losing it looks like: a turn that read and edited a file, wrote no row
+  //     to `llm_call_events`, and billed the user 2 credits with no trace.
+  //
+  // Skipped for a cancelled turn on purpose: a partial message is not an
+  // answer, and asking a container we have just aborted for one is a round
+  // trip that buys nothing.
+  // Anything a turn said that the loop did not get to capture — an aborted
+  // turn's partial answer, or a prompt that broke out before the flush.
+  captureTurnText();
+
+  // Decided ONCE, before the loop below. A per-iteration `if (!result.text)`
+  // would take the first receipt and drop every one after it, which on a
+  // continued turn silently discards the half of the answer that carries the
+  // plan's <<<SUMMARY>>> marker.
+  const streamGaveText = result.text.length > 0;
+  const assistantInfos: Record<string, unknown>[] = [];
+  if (promptAccepted && !clientCancelled) {
+    const receipts = await client.listMessages(sessionId, RECEIPT_MESSAGE_LIMIT);
+    // Newest first off the wire; put them back in the order they were said so
+    // a continued turn's prose reads as one answer.
+    const assistants = receipts
+      .filter((m) => {
+        const info = (m.info ?? {}) as Record<string, unknown>;
+        return info['role'] === 'assistant';
+      })
+      .slice(0, result.continuations + 1)
+      .reverse();
+    for (const m of assistants) {
+      const info = (m.info ?? {}) as Record<string, unknown>;
+      assistantInfos.push(info);
+      // TEXT ONLY IF THE STREAM GAVE US NONE. The stream is the primary source
+      // (see the accumulator above); this is the belt for a turn whose text
+      // parts never arrived, and it must not append a second copy of prose we
+      // already have.
+      if (!streamGaveText) result.text = joinTurnText(result.text, assistantText(m));
+    }
+    if (assistants.length === 0 && result.sawTerminal) {
+      // Not fatal — the stream is the primary source for text now, and the
+      // metering fallback below only matters for an unmetered turn. But it is
+      // the second source going quiet, and the first time it did that nobody
+      // could tell, so it says so.
+      log?.warn?.(
+        { sessionId, received: receipts.length },
+        'astra_turn_receipt_empty',
+      );
+    }
   }
 
   // 7. Tear down the stream (the trailing flush happens inside the loop above,
@@ -709,7 +1068,7 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } as AstraTokens,
     usd: 0,
   };
-  if (calls.length === 0 && assistantInfos.length > 0 && status === 200 && !clientCancelled) {
+  if (calls.length === 0 && assistantInfos.length > 0 && promptAccepted && !clientCancelled) {
     for (const info of assistantInfos) {
       const tokens = tokensFromStepPart(info);
       if (!tokens) continue;
@@ -751,7 +1110,7 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
       );
     }
   }
-  if (calls.length === 0 && status === 200 && !clientCancelled) {
+  if (calls.length === 0 && promptAccepted && !clientCancelled) {
     // Neither source had anything — the case that cannot be fixed here, only
     // reported. Previously this was pure silence, which is how a turn was billed
     // 2 credits with no ledger row and nothing anywhere said so.
@@ -768,25 +1127,30 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
   result.tokens = recovered.usd > 0 ? recovered.tokens : watchdog.tokens;
   result.spentUsd = watchdog.spentUsd + recovered.usd;
   result.calls = calls;
+  result.errorMessage = lastErrorMessage;
 
   let outcome: AstraOutcome;
   if (clientCancelled) {
     outcome = 'cancelled';
     result.cancelled = true;
   } else if (watchdog.breachReason) {
-    outcome = 'failed'; // spend/no-progress/wallclock breach
-  } else if (status === 200) {
-    // The blocking 200 IS the terminal in V1 (returned the finished message).
+    outcome = 'failed'; // spend/no-progress/wallclock/tool/no-write breach
+  } else if (promptAccepted && result.sawTerminal) {
+    // THE TERMINAL IS THE ONLY PROOF NOW.
+    //
+    // On the blocking path the 200 doubled as the terminal — it could not
+    // return until the turn was over — so `sawTerminal` was a corroboration
+    // and the code said so by setting it when it was missing. `prompt_async`
+    // answers 204 the instant opencode accepts the prompt, and a turn that
+    // then fails publishes `session.error` and goes idle: the accept says
+    // nothing at all about how it ended. So the observed idle is required, and
+    // an accepted prompt whose terminal never arrived is a failure below.
     outcome = 'completed';
-    if (!result.sawTerminal) {
-      result.sawTerminal = true;
-      log?.debug?.('agent: 200 returned without an observed idle event (still terminal)');
-    }
   } else if (promptAborted) {
     outcome = 'cancelled';
     result.cancelled = true;
   } else {
-    outcome = 'failed'; // missing terminal / non-200
+    outcome = 'failed'; // rejected accept, or accepted with no terminal
   }
   result.outcome = outcome;
 
@@ -798,10 +1162,13 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
       spentUsd: Number(result.spentUsd.toFixed(6)),
       tokens: result.tokens,
       sawTerminal: result.sawTerminal,
+      acceptStatus,
+      errorMessage: lastErrorMessage,
       continuations: result.continuations,
       truncated: result.truncated,
       permissionDenials: result.permissionDenials.length,
       permissionAsksUnanswered: pendingAsks.size,
+      questionsUnanswered: pendingQuestions.size,
     },
     'agent: run finished',
   );

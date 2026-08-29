@@ -23,6 +23,20 @@ export interface MappedEvent {
   data: string;
 }
 
+/**
+ * opencode tools that CHANGE the workspace.
+ *
+ * ONE definition, deliberately. This set decides three separate things that
+ * have to agree or the product contradicts itself: whether the browser gets a
+ * `file_write` (below), whether the no-write watchdog counts the turn as having
+ * made progress (`session.ts`), and whether the stream contract emits a
+ * `file_write` beside its `tool_result` (`stream-map.ts`). It used to be
+ * spelled out in each of those places, with a comment in two of them saying it
+ * must not drift from the others — which is the shape of a constant that is
+ * about to drift.
+ */
+export const WRITE_TOOLS: ReadonlySet<string> = new Set(['write', 'edit', 'patch']);
+
 const ENGINE = 'astra';
 
 function j(value: unknown): string {
@@ -33,8 +47,15 @@ function str(v: unknown): string | undefined {
   return typeof v === 'string' ? v : undefined;
 }
 
-/** Extract a plausible file path from a tool part or file event. */
-function extractPath(obj: Record<string, unknown>): string | undefined {
+/**
+ * Extract a plausible file path from a tool part or file event.
+ *
+ * Exported for the same reason `WRITE_TOOLS` is: the contract stream
+ * (`stream-map.ts`) has to name the same file this map does, and two copies of
+ * a four-key fallback chain is two places for a tool that says `filePath` to
+ * start being reported as a write with no path.
+ */
+export function extractPath(obj: Record<string, unknown>): string | undefined {
   return (
     str(obj['path']) ??
     str(obj['file']) ??
@@ -131,7 +152,7 @@ export function mapAstraEvent(ev: AstraEvent): MappedEvent[] {
           ];
           // A completed write/edit is a file change → refresh the code panel off
           // the STRUCTURED tool path (not the old /Wrote \d+ bytes/ regex).
-          if (status === 'completed' && (tool === 'write' || tool === 'edit' || tool === 'patch')) {
+          if (status === 'completed' && WRITE_TOOLS.has(tool)) {
             const input = (state['input'] ?? {}) as Record<string, unknown>;
             const path = extractPath(input) ?? extractPath(state) ?? extractPath(part);
             if (path) {

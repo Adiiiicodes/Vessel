@@ -184,6 +184,100 @@ export class OpencodeClient {
     return { status: res.status, info, raw };
   }
 
+  /**
+   * Send a prompt and RETURN IMMEDIATELY — opencode's `prompt_async`.
+   *
+   * Identical body to {@link sendPromptBlocking}; the only difference is who
+   * waits. The handler forks the turn onto the server's own scope and answers
+   * `204` with no body, so the turn's progress, its cost and its ENDING are all
+   * read off `GET /event` — `session.idle` carrying this session id is the
+   * terminal.
+   *
+   * THIS IS WHAT MAKES A CHAT THREAD POSSIBLE. A blocking prompt holds one
+   * connection open for the length of a turn (minutes), so a route that drives
+   * one cannot answer its own caller until the agent has finished — there is no
+   * way to return `202 {runId}` and keep working, and a second turn on the same
+   * thread has nowhere to queue behind the first. Returning at t=0 separates
+   * "the turn is running" from "somebody is watching it", which is the whole
+   * shape of `POST /threads/:id/turns` + `GET /runs/:id/events`.
+   *
+   * A FAILURE AFTER THE 204 IS NOT A STATUS CODE. The handler catches the
+   * forked effect and publishes `session.error` on the event stream instead, so
+   * a caller that only checks this return value will believe a turn that never
+   * ran. That is exactly why the driver treats a missing terminal as failure
+   * rather than inferring success from the accept.
+   */
+  async sendPromptAsync(
+    sessionId: string,
+    prompt: string,
+    signal?: AbortSignal,
+    agent?: string,
+  ): Promise<{ status: number }> {
+    const parts: TextPart[] = [{ type: 'text', text: prompt }];
+    const res = await fetch(
+      withDirectory(
+        `${this.baseUrl}/session/${encodeURIComponent(sessionId)}/prompt_async`,
+        this.directory,
+      ),
+      {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify(agent ? { parts, agent } : { parts }),
+        ...(signal ? { signal } : {}),
+        // Same dispatcher as the blocking prompt. This call returns in
+        // milliseconds so the timeouts are irrelevant to it, but sharing the
+        // agent keeps every opencode call on one connection pool.
+        dispatcher: NO_TIMEOUT_DISPATCHER,
+      } as RequestInit,
+    );
+    // Drain the empty body so the socket goes back to the pool instead of
+    // being pinned by an unread response for the length of the turn.
+    await res.text().catch(() => '');
+    return { status: res.status };
+  }
+
+  /**
+   * The session's most recent messages — `GET /session/:id/message`.
+   *
+   * This is how an ASYNC turn recovers what a blocking one was handed in its
+   * response body: the assistant's prose (which for a plan turn IS the output)
+   * and the finished message's own `tokens`/`cost`, which is the fallback meter
+   * for a turn whose `step-finish` events never reached us. Refine 857a7925 is
+   * what the absence of that fallback looks like — a turn billed 2 credits with
+   * no ledger row anywhere.
+   *
+   * `limit` is ALWAYS sent: omitting it returns the entire conversation, which
+   * on a chat thread that has run twenty turns is precisely the payload we do
+   * not want to move to answer "what did it just say".
+   *
+   * Never throws — a turn that did real work must not fail on the shape of its
+   * own receipt.
+   */
+  async listMessages(
+    sessionId: string,
+    limit = 4,
+    signal?: AbortSignal,
+  ): Promise<Array<{ info?: unknown; parts?: unknown }>> {
+    try {
+      const res = await fetch(
+        withDirectory(
+          `${this.baseUrl}/session/${encodeURIComponent(sessionId)}/message?limit=${encodeURIComponent(String(limit))}`,
+          this.directory,
+        ),
+        {
+          method: 'GET',
+          headers: { accept: 'application/json' },
+          ...(signal ? { signal } : {}),
+        },
+      );
+      if (!res.ok) return [];
+      const body: unknown = await res.json();
+      return Array.isArray(body) ? (body as Array<{ info?: unknown; parts?: unknown }>) : [];
+    } catch {
+      return [];
+    }
+  }
+
   /** Cooperatively interrupt the running turn. Best-effort (never throws). */
   async abort(sessionId: string): Promise<void> {
     try {
@@ -227,6 +321,35 @@ export class OpencodeClient {
           headers: JSON_HEADERS,
           body: JSON.stringify(message ? { reply, message } : { reply }),
         },
+      );
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Decline a clarifying question the agent is blocked on.
+   *
+   * The sibling of {@link replyPermission}, and it exists for the same measured
+   * reason: opencode parks the `question` tool call on a Deferred with no
+   * timeout and no default, so `POST /question/:id/reply` and this are the only
+   * two things in the world that can unblock the turn. With neither, the call
+   * sits reported as `running` — which suppresses the no-progress arm — until
+   * the fifteen-minute tool ceiling reaps it.
+   *
+   * Returns true when opencode accepted the rejection. A false is not fatal by
+   * itself: the driver keeps the question registered with the watchdog, so a
+   * route that does not exist becomes a loud, bounded failure instead of a wait.
+   */
+  async rejectQuestion(requestID: string): Promise<boolean> {
+    try {
+      const res = await fetch(
+        withDirectory(
+          `${this.baseUrl}/question/${encodeURIComponent(requestID)}/reject`,
+          this.directory,
+        ),
+        { method: 'POST', headers: JSON_HEADERS, body: '{}' },
       );
       return res.ok;
     } catch {

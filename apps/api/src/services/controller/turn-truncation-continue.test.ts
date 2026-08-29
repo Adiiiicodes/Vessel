@@ -49,6 +49,13 @@ interface Sent {
 function fakeClient(reasons: string[], sent: Sent, texts?: string[]): OpencodeClient {
   let handler: ((ev: AstraEvent) => void) | undefined;
   let turn = 0;
+  /**
+   * The assistant messages this session has produced, NEWEST FIRST — which is
+   * the order `GET /session/:id/message?limit=N` returns them in
+   * (`MessageV2.page` orders by `time_created DESC`). The async prompt returns
+   * 204 and no body, so this is where a turn's prose comes from now.
+   */
+  const messages: Array<{ info: unknown; parts: unknown }> = [];
   return {
     async ping() {
       return true;
@@ -63,13 +70,17 @@ function fakeClient(reasons: string[], sent: Sent, texts?: string[]): OpencodeCl
         signal.addEventListener('abort', () => res(), { once: true });
       });
     },
-    async sendPromptBlocking(_sessionId: string, prompt: string) {
+    async sendPromptAsync(_sessionId: string, prompt: string) {
       const reason = reasons[Math.min(turn, reasons.length - 1)] ?? 'stop';
       const text = texts?.[Math.min(turn, texts.length - 1)] ?? '';
       turn++;
       sent.prompts.push(prompt);
+      messages.unshift({ info: { role: 'assistant' }, parts: [{ type: 'text', text }] });
       for (const ev of script(reason)) handler?.(ev);
-      return { status: 200, info: {}, raw: { parts: [{ type: 'text', text }] } };
+      return { status: 204 };
+    },
+    async listMessages(_sessionId: string, limit = 4) {
+      return messages.slice(0, limit);
     },
     async abort() {},
     async isIdle() {

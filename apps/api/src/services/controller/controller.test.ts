@@ -481,9 +481,17 @@ describe('spend-watchdog blocked-on-permission arm', () => {
   });
 });
 
-/** A scripted fake OpencodeClient: emits `script` events during the prompt, then
- *  returns the given HTTP status. */
-function fakeClient(script: AstraEvent[], status = 200, reachable = true): OpencodeClient {
+/**
+ * A scripted fake OpencodeClient: accepts the prompt with `status` and plays
+ * `script` onto the event stream.
+ *
+ * The script is what ENDS the turn now. `prompt_async` answers 204 the instant
+ * opencode takes the prompt and says nothing about how it went, so a fake that
+ * only returned a status would describe a turn that started and never
+ * finished — which is a real state, and the one `fakeTimedClient`'s stall tests
+ * exercise deliberately.
+ */
+function fakeClient(script: AstraEvent[], status = 204, reachable = true): OpencodeClient {
   let handler: ((ev: AstraEvent) => void) | undefined;
   const fake = {
     async ping() {
@@ -499,9 +507,12 @@ function fakeClient(script: AstraEvent[], status = 200, reachable = true): Openc
         signal.addEventListener('abort', () => res(), { once: true });
       });
     },
-    async sendPromptBlocking() {
+    async sendPromptAsync() {
       for (const ev of script) handler?.(ev);
-      return { status, info: {}, raw: {} };
+      return { status };
+    },
+    async listMessages() {
+      return [];
     },
     async abort() {},
     async isIdle() {
@@ -511,11 +522,11 @@ function fakeClient(script: AstraEvent[], status = 200, reachable = true): Openc
   return fake as unknown as OpencodeClient;
 }
 
-/** Like fakeClient, but the prompt body runs on REAL timers so a genuinely
+/** Like fakeClient, but the turn plays out on REAL timers so a genuinely
  *  silent stretch (and the watchdog's own poll interval) is exercised. */
 function fakeTimedClient(
   body: (emit: (ev: AstraEvent) => void) => Promise<void>,
-  status = 200,
+  status = 204,
 ): OpencodeClient {
   let handler: ((ev: AstraEvent) => void) | undefined;
   const fake = {
@@ -532,9 +543,15 @@ function fakeTimedClient(
         signal.addEventListener('abort', () => res(), { once: true });
       });
     },
-    async sendPromptBlocking() {
-      await body((ev) => handler?.(ev));
-      return { status, info: {}, raw: {} };
+    async sendPromptAsync() {
+      // Fire and forget, exactly like the real one: the accept comes back in
+      // milliseconds and the turn runs behind it. Awaiting the body here would
+      // put the blocking call back and hide the thing these tests measure.
+      void body((ev) => handler?.(ev));
+      return { status };
+    },
+    async listMessages() {
+      return [];
     },
     async abort() {},
     async isIdle() {
@@ -635,6 +652,116 @@ describe('runAstraOverHttp', () => {
     });
     expect(res.timedOut).toBe(true);
     expect(res.outcome).toBe('failed');
+  });
+
+  /**
+   * THE STALE IDLE. `session.idle` is a level, not an edge: opencode publishes
+   * it whenever the status map settles, so the idle belonging to the PREVIOUS
+   * turn can be delivered milliseconds after this turn's prompt was accepted.
+   * A driver that took the first idle it saw would end a turn before it had
+   * started, report `completed`, and hand back an empty answer — and because
+   * the accept is a 204, nothing else would contradict it.
+   *
+   * Here the first frame IS an idle. The turn must survive it and end on the
+   * one that follows real work.
+   */
+  it('ignores an idle that arrives before the turn has produced anything', async () => {
+    const script: AstraEvent[] = [
+      { type: 'session.idle', properties: { sessionID: 'ses_test' } },
+      { type: 'message.updated', properties: { sessionID: 'ses_test' } },
+      {
+        type: 'message.part.updated',
+        properties: {
+          sessionID: 'ses_test',
+          part: { type: 'step-finish', tokens: { input: 1000, output: 50, reasoning: 0, cache: { read: 0, write: 0 } } },
+        },
+      },
+      { type: 'session.idle', properties: { sessionID: 'ses_test' } },
+    ];
+    const res = await runAstraOverHttp(baseSpec(), { makeClient: () => fakeClient(script) });
+    expect(res.outcome).toBe('completed');
+    // The step landed, which it could not have done if the first idle had torn
+    // the stream down.
+    expect(res.calls).toHaveLength(1);
+  });
+
+  /**
+   * A turn opencode accepted and then never finished — the event stream died,
+   * or the instance went away. The accept said 204 and means nothing; reporting
+   * that as a success is how a dead run bills as a win.
+   */
+  it('does not report an accepted prompt with no terminal as completed', async () => {
+    const res = await runAstraOverHttp(baseSpec({ noProgressMs: 300 }), {
+      makeClient: () =>
+        fakeTimedClient(async (emit) => {
+          emit({ type: 'message.updated', properties: { sessionID: 'ses_test' } });
+          // …and nothing ever again.
+          await new Promise((r) => setTimeout(r, 1_500));
+        }),
+    });
+    expect(res.sawTerminal).toBe(false);
+    expect(res.outcome).toBe('failed');
+  });
+
+  /** An accept opencode refused outright is a failure, not a turn. */
+  it('reports a rejected prompt as failed without waiting for a terminal', async () => {
+    const res = await runAstraOverHttp(baseSpec(), {
+      makeClient: () => fakeClient([], 400),
+    });
+    expect(res.outcome).toBe('failed');
+    expect(res.sawTerminal).toBe(false);
+  });
+
+  /**
+   * A turn's PROSE comes off the event stream, not off a second HTTP call.
+   *
+   * MEASURED: `GET /session/:id/message?limit=N` came back without usable text
+   * parts on T097's first live turns, so `result.text` was empty for three
+   * turns that had each said something — and the assistant's message never
+   * reached the thread, because there was nothing to write. The words are on
+   * the stream the driver is already reading.
+   */
+  it('takes the turn s prose off the stream', async () => {
+    const script: AstraEvent[] = [
+      { type: 'message.updated', properties: { sessionID: 'ses_test' } },
+      {
+        type: 'message.part.updated',
+        properties: {
+          sessionID: 'ses_test',
+          part: { type: 'text', id: 'prt_1', messageID: 'msg_1', text: 'Added a footer' },
+        },
+      },
+      {
+        type: 'message.part.updated',
+        properties: {
+          sessionID: 'ses_test',
+          // Re-emitted as it streams, carrying the whole part so far: the LAST
+          // value wins, or the answer arrives doubled.
+          part: { type: 'text', id: 'prt_1', messageID: 'msg_1', text: 'Added a footer with the year.' },
+        },
+      },
+      { type: 'session.idle', properties: { sessionID: 'ses_test' } },
+    ];
+    const res = await runAstraOverHttp(baseSpec(), { makeClient: () => fakeClient(script) });
+    expect(res.text).toBe('Added a footer with the year.');
+  });
+
+  it('keeps a cancelled turn s partial prose', async () => {
+    const res = await runAstraOverHttp(baseSpec({ noProgressMs: 400 }), {
+      makeClient: () =>
+        fakeTimedClient(async (emit) => {
+          emit({
+            type: 'message.part.updated',
+            properties: {
+              sessionID: 'ses_test',
+              part: { type: 'text', id: 'prt_1', messageID: 'msg_1', text: 'I was saying' },
+            },
+          });
+          await new Promise((r) => setTimeout(r, 2_000));
+        }),
+    });
+    expect(res.outcome).toBe('failed');
+    expect(res.text).toBe('I was saying');
   });
 
   it('classifies a spend-cap breach as failed+spendCapped', async () => {

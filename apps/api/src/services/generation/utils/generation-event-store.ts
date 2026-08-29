@@ -137,10 +137,45 @@ export class GenerationEventStore implements GenerationEventSink {
   }
 
   /**
+   * Enqueue one event, naming BOTH ids outright.
+   *
+   * `record()` below resolves the run id from `activeGeneration`, a map keyed by
+   * project — which is correct while a workspace can only have one turn in
+   * flight, and races the moment it can have two. Two threads of one workspace
+   * streaming at once would both read whichever `beginGeneration` ran last, and
+   * every row of one run would be filed under the other. The rows are the
+   * history a user reads back; mislabelling them is not a metric, it is the
+   * wrong conversation.
+   *
+   * The per-run cap is accounted against the RUN here, for the same reason.
+   */
+  recordFor(workspaceId: string, runId: string, eventName: string, record: string): void {
+    this.enqueue(workspaceId, runId, runId, eventName, record);
+  }
+
+  /**
    * Enqueue one event. Synchronous, non-throwing, no DB contact — a persistence
    * problem must never surface on the live stream.
    */
   record(projectId: string, eventName: string, record: string): void {
+    this.enqueue(projectId, this.activeGeneration.get(projectId) ?? null, projectId, eventName, record);
+  }
+
+  /**
+   * The shared body of both. `capKey` is what the per-run event cap and the
+   * queue-full accounting are counted against — the project for the generation
+   * path (one turn at a time, and the cap is about that turn), the run for the
+   * thread path (many turns, and a cap shared between them would let a busy
+   * thread silence a quiet one).
+   */
+  private enqueue(
+    workspaceId: string,
+    runId: string | null,
+    capKey: string,
+    eventName: string,
+    record: string,
+  ): void {
+    const projectId = capKey;
     try {
       const count = this.persistedCount.get(projectId) ?? 0;
       if (count >= this.maxEventsPerGeneration) {
@@ -166,8 +201,8 @@ export class GenerationEventStore implements GenerationEventSink {
         record.length > MAX_RECORD_BYTES ? `${record.slice(0, MAX_RECORD_BYTES)}\n\n` : record;
 
       this.queue.push({
-        projectId,
-        generationId: this.activeGeneration.get(projectId) ?? null,
+        projectId: workspaceId,
+        generationId: runId,
         seq: parseSeq(record),
         eventName,
         payload: parsePayload(truncated),
@@ -288,6 +323,43 @@ export class GenerationEventStore implements GenerationEventSink {
             ORDER BY seq ASC`,
           [projectId, fromSeq],
         );
+    return rows.map((r) => r.record);
+  }
+
+  /**
+   * The highest frame id persisted for a run, or null when it has none yet.
+   *
+   * Advisory, for a client deciding whether a run's stream is worth reopening.
+   * It is deliberately NOT a cursor to resume from: a client that has lost its
+   * frames must replay from the START (send no `Last-Event-ID`), because the
+   * ones it is missing are the ones before this number, not after it.
+   */
+  async latestSeqForRun(runId: string): Promise<number | null> {
+    const { rows } = await this.db.query<{ seq: number | null }>(
+      `SELECT MAX(seq) AS seq FROM generation_events WHERE run_id = $1`,
+      [runId],
+    );
+    const seq = rows[0]?.seq;
+    return typeof seq === 'number' && Number.isFinite(seq) ? seq : null;
+  }
+
+  /**
+   * Records for a RUN's replay fallback, after `fromSeq`, in stream order.
+   *
+   * The sibling below answers "the latest run of this workspace", which is the
+   * only question the project page can ask. `GET /runs/:id/events` names the run
+   * outright, so it needs no `latestGenerationId` hop — and must not take one:
+   * a run that finished three turns ago is still perfectly replayable, and
+   * resolving "latest" would hand back somebody else's turn.
+   */
+  async recordsForRun(runId: string, fromSeq: number): Promise<string[]> {
+    const { rows } = await this.db.query<{ record: string }>(
+      `SELECT record
+         FROM generation_events
+        WHERE run_id = $1 AND seq > $2
+        ORDER BY seq ASC`,
+      [runId, fromSeq],
+    );
     return rows.map((r) => r.record);
   }
 

@@ -41,6 +41,20 @@ async function buildApp(): Promise<{ app: FastifyInstance; authenticate: Mock }>
   app.get('/projects/:id/database/tables', async () => ({ guarded: true }));
   app.post('/generate/plan/stream', async () => ({ guarded: true }));
   app.get('/users/me', async () => ({ guarded: true }));
+  // T097. These need no allow-list entry — the guard is deny-by-default, so
+  // they are gated the moment they exist. They are pinned here anyway, because
+  // if that were ever wrong the failure is somebody else's conversation and
+  // somebody else's spend readable by id, and nothing else in the suite would
+  // notice. `/runs/:id/events` is the one worth naming twice: it is an SSE
+  // route, and an SSE route that answers before the guard runs streams its
+  // whole payload to whoever asked.
+  app.get('/workspaces/:workspaceId/threads', async () => ({ guarded: true }));
+  app.post('/workspaces/:workspaceId/threads', async () => ({ guarded: true }));
+  app.get('/threads/:id', async () => ({ guarded: true }));
+  app.post('/threads/:id/turns', async () => ({ guarded: true }));
+  app.get('/runs/:id', async () => ({ guarded: true }));
+  app.get('/runs/:id/events', async () => ({ guarded: true }));
+  app.post('/runs/:id/cancel', async () => ({ guarded: true }));
 
   // Public allow-list.
   app.get('/health/live', async () => ({ ok: true }));
@@ -70,11 +84,22 @@ describe('route guard — the default is DENY', () => {
       '/projects/p1',
       '/projects/p1/database/tables',
       '/users/me',
+      '/workspaces/p1/threads',
+      '/threads/t1',
+      '/runs/r1',
+      '/runs/r1/events',
     ]) {
       await app.inject({ method: 'GET', url });
     }
-    await app.inject({ method: 'POST', url: '/generate/plan/stream' });
-    expect(authenticate).toHaveBeenCalledTimes(8);
+    for (const url of [
+      '/generate/plan/stream',
+      '/workspaces/p1/threads',
+      '/threads/t1/turns',
+      '/runs/r1/cancel',
+    ]) {
+      await app.inject({ method: 'POST', url });
+    }
+    expect(authenticate).toHaveBeenCalledTimes(15);
     await app.close();
   });
 

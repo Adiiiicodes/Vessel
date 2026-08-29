@@ -8,8 +8,28 @@
 export { runAstraOverHttp } from './session.js';
 export type { RunAstraDeps } from './session.js';
 export { OpencodeClient } from './opencode-client.js';
-export { mapAstraEvent, flattenForLog } from './event-map.js';
+export { mapAstraEvent, flattenForLog, WRITE_TOOLS, extractPath } from './event-map.js';
 export type { MappedEvent } from './event-map.js';
+export {
+  mapAgentEventToStream,
+  summariseToolInput,
+  toolCallId,
+  STREAM_ENGINE,
+  STREAM_THINKING,
+  STREAM_LOG,
+  STREAM_TOOL_CALL,
+  STREAM_TOOL_RESULT,
+  STREAM_FILE_WRITE,
+  STREAM_COST_UPDATE,
+  STREAM_PLAN_READY,
+  STREAM_RUN_START,
+  STREAM_STATUS,
+  STREAM_RUN_COMPLETE,
+  STREAM_RUN_ERROR,
+  STREAM_RUN_CANCELLED,
+  STREAM_DONE,
+} from './stream-map.js';
+export type { StreamFrame } from './stream-map.js';
 export {
   SpendWatchdog,
   priceTokens,
@@ -27,6 +47,8 @@ export {
   AUTO_ALLOWED_ACTIONS,
 } from './permission-responder.js';
 export type { PermissionAsk, PermissionReply } from './permission-responder.js';
+export { parseQuestionAsk, parseQuestionResolved } from './question-responder.js';
+export type { QuestionAsk } from './question-responder.js';
 export { evaluatePromptSafety, evaluateRules, normalizeForScan, MAX_PROMPT_CHARS } from './safety-gate.js';
 export type { SafetyDecision, SafetyClassifier, SafetyGateOptions, RiskLevel } from './safety-gate.js';
 export { scanForSecrets, isPushSafe } from './secret-scan.js';

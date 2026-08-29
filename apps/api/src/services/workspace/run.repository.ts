@@ -110,16 +110,58 @@ export class RunsRepository {
     threadId: string;
     workspaceId: string;
     intent?: Record<string, unknown>;
+    /**
+     * `queued` when the row is opened by a route that returns before the work
+     * starts.
+     *
+     * `POST /threads/:id/turns` answers `202 {runId}` and drives the turn
+     * behind it, so between those two instants the run exists and is not
+     * running — and a caller polling `GET /runs/:id` in that window has to be
+     * told the truth rather than a `running` that is a few hundred milliseconds
+     * early. It also gives the janitor's `findInflight` something honest to
+     * reconcile when a worker dies between the accept and the first frame:
+     * `queued` for ten minutes is a run nobody ever started.
+     *
+     * Defaults to `running`, so every pre-existing caller is unchanged.
+     */
+    status?: Extract<RunStatus, 'queued' | 'running'>;
   }): Promise<RunRow> {
     const { rows } = await this.db.query<RunRow>(
       `INSERT INTO runs (id, thread_id, workspace_id, status, intent)
-       VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, 'running', $4::jsonb)
+       VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $5, $4::jsonb)
        RETURNING *`,
-      [args.id ?? null, args.threadId, args.workspaceId, JSON.stringify(args.intent ?? {})],
+      [
+        args.id ?? null,
+        args.threadId,
+        args.workspaceId,
+        JSON.stringify(args.intent ?? {}),
+        args.status ?? 'running',
+      ],
     );
     const row = rows[0];
     if (!row) throw new Error('RunsRepository.start: INSERT ... RETURNING returned no row');
     return row;
+  }
+
+  /**
+   * Move a queued run to `running`, and re-stamp `started_at`.
+   *
+   * The clock is reset because `started_at` is what every duration in the
+   * product is measured from, and a run that sat in a queue for a minute did
+   * not spend that minute working. Guarded on `queued` so this can never
+   * reopen a run that has already finished — a cancel racing the driver's own
+   * start is the ordinary case, not a hypothetical, and the cancel must win.
+   *
+   * Returns whether it moved. False means somebody else already decided this
+   * run's fate, and the caller should stop.
+   */
+  async markRunning(runId: string): Promise<boolean> {
+    const { rowCount } = await this.db.query(
+      `UPDATE runs SET status = 'running', started_at = NOW()
+        WHERE id = $1 AND status = 'queued'`,
+      [runId],
+    );
+    return (rowCount ?? 0) > 0;
   }
 
   /**
@@ -177,6 +219,27 @@ export class RunsRepository {
       [workspaceId, limit],
     );
     return rows;
+  }
+
+  /**
+   * A thread's newest run, or null.
+   *
+   * The question `GET /threads/:id` has to answer for a client that has just
+   * loaded: is there a turn in flight here, and if so which stream do I open?
+   * Without it only the tab that STARTED a turn holds the run id, so a second
+   * tab — or the same tab after a reload — sees a conversation with no way to
+   * discover that it is still being written to.
+   *
+   * NEWEST, not "running": a client needs the finished run too, because that is
+   * what tells it the last turn is over rather than that it missed the start of
+   * one. `status` is what it switches on.
+   */
+  async latestForThread(threadId: string): Promise<RunRow | null> {
+    const { rows } = await this.db.query<RunRow>(
+      `SELECT * FROM runs WHERE thread_id = $1 ORDER BY started_at DESC LIMIT 1`,
+      [threadId],
+    );
+    return rows[0] ?? null;
   }
 
   /** The run whose state `workspaces.status` is currently a cache of. */

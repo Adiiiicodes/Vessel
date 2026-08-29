@@ -116,7 +116,7 @@ interface FakeOpts {
   replyOk?: boolean;
   /** Events emitted once the prompt starts. */
   script?: AstraEvent[];
-  /** Held open until the run aborts, to simulate a wedged turn. */
+  /** No terminal is ever emitted, to simulate a wedged turn. */
   hang?: boolean;
 }
 
@@ -139,17 +139,17 @@ function fakeClient(
         signal.addEventListener('abort', () => res(), { once: true });
       });
     },
-    async sendPromptBlocking(_id: string, _prompt: string, signal?: AbortSignal) {
+    async sendPromptAsync(_id: string, _prompt: string, _signal?: AbortSignal) {
       for (const ev of opts.script ?? []) handler?.(ev);
-      if (opts.hang) {
-        // The real deadlock: the blocking POST never returns on its own.
-        await new Promise<void>((res) => {
-          if (signal?.aborted) return res();
-          signal?.addEventListener('abort', () => res(), { once: true });
-        });
-        throw new Error('aborted');
-      }
-      return { status: 200, info: {}, raw: {} };
+      // `hang` is the same deadlock in the shape the async path has: opencode
+      // ACCEPTED the prompt and the turn then never reaches a terminal, so the
+      // driver waits on an idle that is not coming. (It used to be a blocking
+      // POST that never returned.) Either way the ask fuse is the only thing
+      // that can end it, which is what the test measures.
+      return { status: 204 };
+    },
+    async listMessages() {
+      return [];
     },
     async replyPermission(id: string, reply: string, message?: string) {
       seen.push({ id, reply, message });

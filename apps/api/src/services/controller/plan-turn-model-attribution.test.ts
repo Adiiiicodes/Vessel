@@ -49,9 +49,12 @@ function fakeClient(): OpencodeClient {
         signal.addEventListener('abort', () => res(), { once: true });
       });
     },
-    async sendPromptBlocking() {
+    async sendPromptAsync() {
       for (const ev of SCRIPT) handler?.(ev);
-      return { status: 200, info: {}, raw: {} };
+      return { status: 204 };
+    },
+    async listMessages() {
+      return [];
     },
     async abort() {},
     async isIdle() {

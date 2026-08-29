@@ -141,9 +141,44 @@ function fakeClient(script: AstraEvent[]): OpencodeClient {
         signal.addEventListener('abort', () => res(), { once: true });
       });
     },
-    async sendPromptBlocking() {
+    async sendPromptAsync() {
       for (const ev of script) handler?.(ev);
-      return { status: 200, info: {}, raw: {} };
+      return { status: 204 };
+    },
+    async listMessages() {
+      return [];
+    },
+    async abort() {},
+    async isIdle() {
+      return true;
+    },
+  } as unknown as OpencodeClient;
+}
+
+/** Like fakeClient, but on real timers, so WHEN a terminal is honoured is
+ *  observable rather than collapsed into one synchronous burst. */
+function fakeTimedClient(body: (emit: (ev: AstraEvent) => void) => Promise<void>): OpencodeClient {
+  let handler: ((ev: AstraEvent) => void) | undefined;
+  return {
+    async ping() {
+      return true;
+    },
+    async createSession() {
+      return { id: 'ses_parent' };
+    },
+    async subscribeEvents(onEvent: (ev: AstraEvent) => void, signal: AbortSignal) {
+      handler = onEvent;
+      await new Promise<void>((res) => {
+        if (signal.aborted) return res();
+        signal.addEventListener('abort', () => res(), { once: true });
+      });
+    },
+    async sendPromptAsync() {
+      void body((ev) => handler?.(ev));
+      return { status: 204 };
+    },
+    async listMessages() {
+      return [];
     },
     async abort() {},
     async isIdle() {
@@ -164,6 +199,16 @@ const spec = (over: Partial<AstraRunSpec> = {}): AstraRunSpec => ({
   ...over,
 });
 
+/**
+ * The parent going idle — the turn's terminal.
+ *
+ * It has to be scripted explicitly now. On the blocking path the HTTP 200 was
+ * the terminal and a script could end on its last step-finish; `prompt_async`
+ * answers 204 before the turn has done anything, so a script with no idle
+ * describes a turn that never finished — which the driver correctly waits on.
+ */
+const PARENT_IDLE: AstraEvent = { type: 'session.idle', properties: { sessionID: 'ses_parent' } };
+
 const stepEvent = (sid: string, input: number): AstraEvent => ({
   type: 'message.part.updated',
   properties: {
@@ -175,7 +220,8 @@ const stepEvent = (sid: string, input: number): AstraEvent => ({
 describe('runAstraOverHttp with child-session events', () => {
   it('includes the child session usage in the run total', async () => {
     const res = await runAstraOverHttp(spec(), {
-      makeClient: () => fakeClient([stepEvent('ses_parent', 1_000), stepEvent('ses_child', 4_000)]),
+      makeClient: () =>
+        fakeClient([stepEvent('ses_parent', 1_000), stepEvent('ses_child', 4_000), PARENT_IDLE]),
     });
     expect(res.tokens.input).toBe(5_000);
     // Both steps land in the per-call ledger, so llm_call_events reconciles too.
@@ -186,32 +232,60 @@ describe('runAstraOverHttp with child-session events', () => {
     // The parent alone is under the cap; parent + subagent is over it. Before the
     // fix this run billed past the cap without the watchdog ever firing.
     const parentOnly = await runAstraOverHttp(spec({ maxSpendUsd: 0.6 }), {
-      makeClient: () => fakeClient([stepEvent('ses_parent', 1_000_000)]),
+      makeClient: () => fakeClient([stepEvent('ses_parent', 1_000_000), PARENT_IDLE]),
     });
     expect(parentOnly.spendCapped).toBe(false);
 
     const withChild = await runAstraOverHttp(spec({ maxSpendUsd: 0.6 }), {
-      makeClient: () => fakeClient([stepEvent('ses_parent', 1_000_000), stepEvent('ses_child', 1_000_000)]),
+      makeClient: () =>
+        fakeClient([
+          stepEvent('ses_parent', 1_000_000),
+          stepEvent('ses_child', 1_000_000),
+          PARENT_IDLE,
+        ]),
     });
     expect(withChild.spendCapped).toBe(true);
     expect(withChild.outcome).toBe('failed');
   });
 
   it('does not treat a CHILD session going idle as the parent terminal', async () => {
+    // A subagent finishes its task long before the parent turn is done, so its
+    // idle arrives mid-run. On the blocking path the 200 was the terminal and
+    // this could only ever be cosmetic; now the idle IS the terminal, so
+    // honouring the wrong one ends the turn early — and the run reports
+    // `completed` with whatever the parent had managed so far.
+    //
+    // The timing is the assertion: the parent's step is emitted 60ms AFTER the
+    // child goes idle. If the child's idle had been taken, the driver would
+    // have torn the stream down and that step would never have been metered.
     const res = await runAstraOverHttp(spec(), {
       makeClient: () =>
-        fakeClient([
-          { type: 'session.idle', properties: { sessionID: 'ses_child' } },
-          { type: 'session.status', properties: { sessionID: 'ses_child', status: { type: 'idle' } } },
-        ]),
+        fakeTimedClient(async (emit) => {
+          emit({ type: 'message.updated', properties: { sessionID: 'ses_parent' } });
+          emit({ type: 'session.idle', properties: { sessionID: 'ses_child' } });
+          emit({
+            type: 'session.status',
+            properties: { sessionID: 'ses_child', status: { type: 'idle' } },
+          });
+          await new Promise((r) => setTimeout(r, 60));
+          emit(stepEvent('ses_parent', 1_000));
+          emit({ type: 'session.idle', properties: { sessionID: 'ses_parent' } });
+        }),
     });
-    // The blocking 200 is what makes this run terminal — not the subagent's idle.
+    expect(res.calls).toHaveLength(1);
     expect(res.outcome).toBe('completed');
   });
 
   it('still honours the parent session terminal', async () => {
     const res = await runAstraOverHttp(spec(), {
-      makeClient: () => fakeClient([{ type: 'session.idle', properties: { sessionID: 'ses_parent' } }]),
+      makeClient: () =>
+        fakeClient([
+          // The user message opencode creates for the prompt — the first proof
+          // that the turn we asked for has actually started, and what tells the
+          // driver the idle behind it is ours rather than the previous turn's.
+          { type: 'message.updated', properties: { sessionID: 'ses_parent' } },
+          { type: 'session.idle', properties: { sessionID: 'ses_parent' } },
+        ]),
     });
     expect(res.sawTerminal).toBe(true);
   });

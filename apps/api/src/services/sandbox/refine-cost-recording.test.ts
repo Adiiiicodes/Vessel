@@ -15,8 +15,12 @@
 // ledger write is skipped by a guard with no `else` and no log line.
 //
 // Three properties are pinned here:
-//   1. the blocking response's own assistant message is a usable second source,
-//      and it is used when the primary produced nothing (session.ts);
+//   1. the turn's own finished assistant message is a usable second source, and
+//      it is used when the primary produced nothing (session.ts). T097 moved
+//      where that message comes from — the blocking POST used to return it in
+//      its response body, and the async prompt returns 204, so the driver reads
+//      it back off `GET /session/:id/message`. The fallback it feeds is
+//      unchanged, and so is every assertion below;
 //   2. a completed turn with an empty ledger is LOUD, not silent (pipeline);
 //   3. a refine's engine rows are tagged `astra_refine` + is_refinement, so the
 //      cost of the user's edit is separable from the build's.
@@ -43,7 +47,8 @@ const TOKENS = { input: 120_000, output: 900, reasoning: 0, cache: { read: 118_0
  * A client that answers the prompt but publishes NO step-finish on the stream —
  * the shape of the warm refine that metered zero. `info` is the finished
  * assistant message, which opencode stamps with the turn's own tokens/cost and
- * which the driver used to parse and throw away.
+ * which the driver used to parse and throw away; it is served from
+ * `listMessages` now, which is where the async path finds it.
  */
 function silentClient(info: unknown, script: AstraEvent[] = []): OpencodeClient {
   let handler: ((ev: AstraEvent) => void) | undefined;
@@ -64,9 +69,17 @@ function silentClient(info: unknown, script: AstraEvent[] = []): OpencodeClient 
         signal.addEventListener('abort', () => res(), { once: true });
       });
     },
-    async sendPromptBlocking() {
+    async sendPromptAsync() {
       for (const ev of script) handler?.(ev);
-      return { status: 200, info, raw: {} };
+      // The turn ran and ended. The point of this fake is what is MISSING on
+      // the way — no step-finish — not that the stream is empty: opencode
+      // always creates a user message, and always goes idle.
+      handler?.({ type: 'message.updated', properties: { sessionID: 'ses_warm' } });
+      handler?.({ type: 'session.idle', properties: { sessionID: 'ses_warm' } });
+      return { status: 204 };
+    },
+    async listMessages() {
+      return [{ info: { role: 'assistant', ...(info as Record<string, unknown>) }, parts: [] }];
     },
     async abort() {},
     async isIdle() {

@@ -105,6 +105,23 @@ export interface AstraRunSpec {
   onChunk?: ((text: string) => void) | undefined;
   /** Relay each mapped event in STRUCTURED browser form (name + data). */
   onEvent?: ((eventName: string, data: string) => void) | undefined;
+  /**
+   * Relay each event in the STREAM CONTRACT's vocabulary
+   * (`packages/contract/src/events/stream.ts` — `thinking`, `tool_call`,
+   * `tool_result`, `file_write`, `cost_update`).
+   *
+   * Separate from `onEvent` rather than replacing it, because the two speak to
+   * different clients. `onEvent` speaks the engine's historical names and the
+   * generation routes and their frontend are written against them; renaming
+   * those in place is a wire break for a client nobody has migrated. A caller
+   * that wants the contract asks for it, and a caller that does not is
+   * byte-identical to before.
+   *
+   * `data` is the payload OBJECT, not a JSON string: the run-stream writer
+   * serialises once when it stamps the frame's `id:`, and handing it a string
+   * would mean parsing to re-serialise.
+   */
+  onStream?: ((eventName: string, data: Record<string, unknown>) => void) | undefined;
   /** Client disconnect / stop-button → abort the run. */
   abortSignal?: AbortSignal | undefined;
   log?: FastifyBaseLogger | undefined;
@@ -231,6 +248,22 @@ export interface AstraRunResult {
   truncated: boolean;
   /** How many continuation prompts this turn needed. 0 on the normal path. */
   continuations: number;
+  /**
+   * The last engine-reported failure of this turn, or null.
+   *
+   * On the blocking path a failure came back as a non-200 status and the caller
+   * could read it off the response. `POST /session/:id/prompt_async` has
+   * already answered 204 by the time anything can go wrong, and opencode
+   * publishes the reason as a `session.error` event instead — so this field is
+   * the only place it exists. Without it, a turn that died on a provider auth
+   * error and one that died on a context overflow are the same silent
+   * `failed`, and `runs.error` has nothing to record.
+   *
+   * ABORTS ARE EXCLUDED. A cancelled turn emits `session.error` with `Aborted`,
+   * which is this driver's own stop signal coming back to it; recording that
+   * would put an engine failure against every user Stop.
+   */
+  errorMessage: string | null;
   /**
    * Permission requests the host REFUSED on the model's behalf, in order.
    *
