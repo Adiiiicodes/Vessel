@@ -55,7 +55,12 @@ describe('runStatusFor', () => {
 
 // ─── SQL shape (mocked pool) ─────────────────────────────────────────────────
 describe('threads / runs SQL (mocked pool)', () => {
-    function makeRepo(rows: unknown[] = [{ id: 't1' }]) {
+    function makeRepo(rows: unknown[] = [{ id: 't1' }]): {
+        threads: ThreadsRepository;
+        runs: RunsRepository;
+        projects: ProjectsRepository;
+        calls: Array<{ sql: string; params: unknown[] }>;
+    } {
         const calls: Array<{ sql: string; params: unknown[] }> = [];
         const query = vi.fn(async (sql: string, params: unknown[] = []) => {
             calls.push({ sql, params });

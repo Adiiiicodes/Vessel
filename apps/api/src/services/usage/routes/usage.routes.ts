@@ -203,8 +203,8 @@ export async function usageRoutes(fastify: FastifyInstance): Promise<void> {
     { preHandler: [fastify.authenticate] },
     async (request, reply) => {
       if (!reply.raw.headersSent) {
-        reply.header('Deprecation', 'true');
-        reply.header(
+        void reply.header('Deprecation', 'true');
+        void reply.header(
           'Link',
           `<${request.url.replace('/usage/projects/', '/usage/workspaces/')}>; rel="successor-version"`,
         );

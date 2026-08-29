@@ -48,8 +48,8 @@ export function deprecatedAlias<T extends Record<string, unknown>>(
   return async (fastify: FastifyInstance): Promise<void> => {
     fastify.addHook('onSend', async (request, reply, payload) => {
       if (!reply.raw.headersSent && !skip?.(request.routeOptions.url ?? '')) {
-        reply.header('Deprecation', 'true');
-        reply.header('Link', `<${request.url.replace(from, to)}>; rel="successor-version"`);
+        void reply.header('Deprecation', 'true');
+        void reply.header('Link', `<${request.url.replace(from, to)}>; rel="successor-version"`);
       }
       return payload;
     });
