@@ -23,16 +23,23 @@
  * THE TEAM MEMBER LIST is fetched per team from `GET /teams/:id`, because the
  * LIST route deliberately does not carry members — a team with two hundred of
  * them would make the sidebar a two-hundred-row join.
+ *
+ * CREATING ONE (T105). The button here used to exist only under `IS_DEV_ENV`,
+ * because the only route that could make a workspace without a generation was
+ * the unauthenticated dev one — and outside development the page said so rather
+ * than rendering a control that had nothing to call. `POST /workspaces` is that
+ * route now: authenticated, membership-scoped, six templates, and a brief that
+ * starts its own first agent run. So the branch is gone and everybody gets the
+ * dialog.
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 
-import { Loader2, Plus, Users } from 'lucide-react';
+import { Plus, Users } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { api, isApiError } from '@/lib/api-client';
-import { IS_DEV_ENV } from '@/lib/constants';
 import { useAuth } from '@/contexts/AuthContext';
 import { Button } from '@/components/ui/button';
 import {
@@ -46,9 +53,11 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { TeamMembers } from '@/components/team-members';
+import { CreateWorkspaceDialog } from '@/components/dashboard/create-workspace-dialog';
 
 import type {
-  DevWorkspaceResponse,
+  CreateWorkspaceRequest,
+  CreateWorkspaceResponse,
   Team,
   TeamDetail,
   TeamDetailResponse,
@@ -96,7 +105,6 @@ export default function DashboardPage() {
   const [teamDialogOpen, setTeamDialogOpen] = useState(false);
   const [newTeamName, setNewTeamName] = useState('');
   const [creatingTeam, setCreatingTeam] = useState(false);
-  const [creatingWorkspace, setCreatingWorkspace] = useState(false);
 
   // ── Load ───────────────────────────────────────────────────────────
   //
@@ -241,48 +249,56 @@ export default function DashboardPage() {
   // ── Create a workspace ─────────────────────────────────────────────
   //
   // This provisions a REAL container: it claims one from the warm pool, stages
-  // the template into the workspace volume and waits for `next dev` to compile.
-  // One to three minutes, measured (T045/T046/T081). There is no progress feed
-  // to subscribe to, so the button says what it is doing and stays busy.
-  const handleCreateWorkspace = useCallback(async (): Promise<void> => {
-    if (!userId) return;
+  // the chosen template into the workspace volume and waits for the dev server
+  // to compile. One to four minutes, measured (T045/T046/T081/T105). There is
+  // no progress feed to subscribe to, so the dialog stays busy and says so.
+  //
+  // The team comes in the BODY now. It used to be a second call to
+  // `POST /teams/:id/workspaces/:id` after the fact, which could fail on its
+  // own and leave a workspace created but not shared — a state the user was
+  // told about and could do nothing with.
+  //
+  // It RETHROWS. The dialog keeps itself open on a failure so the brief the
+  // user typed is still there to retry with, and the only way it can know the
+  // request failed is for this to say so.
+  const handleCreate = useCallback(
+    async (body: CreateWorkspaceRequest): Promise<void> => {
+      const pending = toast.loading(
+        'Provisioning a workspace — this boots a container and can take a couple of minutes.',
+      );
+      try {
+        const created = await api.post<CreateWorkspaceResponse>('/workspaces', body);
 
-    setCreatingWorkspace(true);
-    const pending = toast.loading(
-      'Provisioning a workspace — this boots a container and can take a couple of minutes.',
-    );
-    try {
-      const created = await api.post<DevWorkspaceResponse>('/dev/workspaces', {
-        template: 'web-blank',
-        title: 'New workspace',
-        // Without this the workspace belongs to a fixed development uuid with
-        // no password behind it, and the person who just asked for it cannot
-        // open it — `projects.user_id` is what every owner gate reads.
-        ownerUserId: userId,
-      });
-
-      // Attach it to the team in view, so it appears where it was asked for.
-      // Attaching is the workspace OWNER's act and this account just became
-      // that owner, so it is always permitted here.
-      if (scope.kind === 'team') {
-        try {
-          await api.post(`/teams/${scope.id}/workspaces/${created.workspaceId}`);
-        } catch (err: unknown) {
-          toast.error(
-            messageOf(err, 'The workspace was created but not shared with the team'),
-          );
+        // Two things the response can say that the workspace's existence does
+        // not, and both of them change what the user should expect to find:
+        // whether the agent is already building, and whether the database-backed
+        // template actually got a database.
+        const notes: string[] = [];
+        if (created.firstRun === 'started') {
+          notes.push('the agent has started on your brief');
+        } else if (created.firstRun === 'deferred' || created.firstRun === 'failed') {
+          notes.push('the first agent run has not started — send the brief again in the panel');
         }
-      }
+        if (created.database === 'unprovisioned') {
+          notes.push('no database was provisioned for it');
+        }
 
-      await loadAll();
-      toast.success('Workspace ready', { id: pending });
-      router.push(`/project/${created.workspaceId}`);
-    } catch (err: unknown) {
-      toast.error(messageOf(err, 'Could not create the workspace'), { id: pending });
-    } finally {
-      setCreatingWorkspace(false);
-    }
-  }, [userId, scope, loadAll, router]);
+        await loadAll();
+        toast.success(
+          notes.length ? `Workspace ready — ${notes.join('; ')}` : 'Workspace ready',
+          { id: pending },
+        );
+        // The agent panel opens the workspace's thread on mount — a new
+        // workspace has exactly one, and for a brief it is the thread the first
+        // run is writing into — so there is nothing to carry in the URL.
+        router.push(`/project/${created.workspace.id}`);
+      } catch (err: unknown) {
+        toast.error(messageOf(err, 'Could not create the workspace'), { id: pending });
+        throw err;
+      }
+    },
+    [loadAll, router],
+  );
 
   // ── Render ─────────────────────────────────────────────────────────
   return (
@@ -395,35 +411,14 @@ export default function DashboardPage() {
             </p>
           </div>
 
-          {IS_DEV_ENV ? (
-            <Button
-              onClick={() => void handleCreateWorkspace()}
-              disabled={creatingWorkspace || !userId}
-              className="font-syne font-bold"
-            >
-              {creatingWorkspace ? (
-                <>
-                  <Loader2 className="mr-1.5 size-4 animate-spin" aria-hidden="true" />
-                  Provisioning…
-                </>
-              ) : (
-                <>
-                  <Plus className="mr-1.5 size-4" aria-hidden="true" />
-                  New workspace
-                </>
-              )}
-            </Button>
-          ) : (
-            // NOT a disabled "New workspace" button pretending the feature is a
-            // click away. Outside development the only route that provisions a
-            // workspace without a generation is not registered, so there is
-            // nothing this button could call — and saying so is more use than a
-            // control that does nothing.
-            <p className="max-w-xs rounded-lg border border-border bg-card px-3 py-2 font-dm-sans text-xs text-muted-foreground">
-              Creating a workspace from a template arrives in M5. For now a
-              workspace is created by a generation run.
-            </p>
-          )}
+          <CreateWorkspaceDialog
+            teams={teams}
+            // Pre-selected from the scope, so a workspace created while looking
+            // at a team lands in that team — which is where the button was
+            // pressed and where the user will look for it.
+            defaultTeamId={scope.kind === 'team' ? scope.id : null}
+            onCreate={handleCreate}
+          />
         </div>
 
         {isLoading ? (
@@ -438,7 +433,7 @@ export default function DashboardPage() {
             hint={
               scope.kind === 'team'
                 ? 'A workspace is shared by its owner, from the team it belongs to.'
-                : 'A workspace is where the editor, the terminals and the preview live.'
+                : 'A workspace is where the editor, the terminals and the preview live. Create one from a template, or describe what you want built.'
             }
           />
         ) : (

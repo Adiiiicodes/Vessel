@@ -119,19 +119,93 @@ export interface AttachResponse {
   teamId: string;
 }
 
-// ── The development provisioning route ───────────────────────────────
+// ── Creating a workspace ─────────────────────────────────────────────
+//
+// `POST /workspaces` (T105). Authenticated, membership-scoped, and the route
+// that replaced the dev-only `POST /dev/workspaces` this page used to call.
+//
+// It BLOCKS: it claims a container, stages the template and waits for the dev
+// server to answer before it replies, which is one to four minutes. The dev
+// route still exists — the end-to-end suite provisions its fixture through it —
+// but nothing in the application calls it any more, so its response type is
+// gone from here.
+
+/** The six templates. Mirrored, with their copy, in components/dashboard/templates.ts. */
+export type WorkspaceTemplateId =
+  | 'web-blank'
+  | 'web-dashboard'
+  | 'web-crud-db'
+  | 'web-experience'
+  | 'mobile-expo'
+  | 'mobile-backend';
+
+export type WorkspaceTargetPlatform = 'web' | 'mobile' | 'both';
 
 /**
- * `POST /dev/workspaces {template, title, ownerUserId}`.
+ * The body, and the API's schema is `additionalProperties: false` — so an
+ * optional field has to be ABSENT, not empty. `buildCreateRequest` is what
+ * guarantees that, and its unit test is what keeps it true.
  *
- * Unauthenticated by design and registered by `app.ts` only when NODE_ENV is
- * not production, which is why the button that calls it is behind IS_DEV_ENV.
- * It boots a real container and waits for the dev server to compile, so the
- * request runs for one to three minutes.
+ * `kind: 'import'` is in the union because the API accepts it in the schema and
+ * refuses it in the handler with `import_not_supported`, which says which path
+ * is missing rather than implying it will never exist.
  */
-export interface DevWorkspaceResponse {
-  workspaceId: string;
-  ownerUserId: string;
+export interface CreateWorkspaceRequest {
+  name?: string;
+  kind: 'template' | 'brief' | 'import';
+  template?: WorkspaceTemplateId;
+  brief?: string;
+  target?: WorkspaceTargetPlatform;
+  teamId?: string;
+}
+
+/** `workspaces.run_config` — the dev command and the container-internal ports. */
+export interface WorkspaceRunConfig {
+  devCommand: string | null;
+  ports: Array<{
+    name: string;
+    port: number;
+    visibility: 'private' | 'team' | 'public';
+  }>;
+}
+
+export interface CreatedWorkspace {
+  id: string;
+  title: string;
+  status: string;
+  kind: string;
+  template: string | null;
+  engine: string | null;
+  teamId: string | null;
+  rootPath: string;
+  runConfig: WorkspaceRunConfig;
+  createdAt: string | null;
+}
+
+export interface CreateWorkspaceResponse {
+  workspace: CreatedWorkspace;
+  /** The preview lane. PRIVATE — this URL alone answers 401. */
+  previewUrl: string | null;
+  /** The same lane with a signed preview token on it. */
+  previewUrlWithToken: string | null;
   previewPort: number;
-  timings: { totalMs: number };
+  /**
+   * Always present. The workspace is created with the thread its agent panel
+   * opens, which for a brief workspace is the thread the first run is in.
+   */
+  thread: { id: string };
+  /** The first run of a brief workspace, when one started. */
+  run: { id: string } | null;
+  /**
+   * `not_applicable` for a template workspace. `deferred` means the turns route
+   * is not in this build — the workspace is real and booted, but nothing is
+   * building in it yet.
+   */
+  firstRun: 'started' | 'deferred' | 'failed' | 'not_applicable';
+  /**
+   * `unprovisioned` is a NOTE, not a failure: a database-backed template still
+   * stages and boots without Neon configured, it just shows empty data.
+   */
+  database: 'none' | 'provisioned' | 'unprovisioned';
+  timings: { claimMs: number; stageMs: number; bootMs: number; totalMs: number };
 }
