@@ -155,7 +155,7 @@ export interface StagePhaseInput {
   readonly engine: Lane;
   readonly outputDir: string;
   /** Ids and the stream sink, for the `[stage]` lines this writes to the client. */
-  readonly run: { projectId: string; generationId: string; onChunk?: (t: string) => void };
+  readonly run: { projectId: string; runId: string; onChunk?: (t: string) => void };
   readonly needsDatabase?: boolean;
   readonly motionLevel?: MotionLevel;
   /**
@@ -333,7 +333,7 @@ export async function stageConversionSourceData(
   deps: StageDeps,
   containerId: string,
   files: Array<{ path: string; content: string }>,
-  ctx: { projectId: string; generationId: string; onChunk?: (t: string) => void },
+  ctx: { projectId: string; runId: string; onChunk?: (t: string) => void },
 ): Promise<void> {
   if (files.length === 0) return;
   const root = `/app/${SOURCE_DATA_STAGE_DIR}`;
@@ -383,7 +383,7 @@ export async function stageMobileBackendTemplate(
   deps: StageDeps,
   containerId: string,
   appDir: string,
-  ctx: { projectId: string; generationId: string; onChunk?: (t: string) => void },
+  ctx: { projectId: string; runId: string; onChunk?: (t: string) => void },
 ): Promise<void> {
   const src = '/opt/resources/templates/mobile-backend';
   const outputDir = `${appDir}/server`;

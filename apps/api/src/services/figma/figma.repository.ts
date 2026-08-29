@@ -83,7 +83,7 @@ export class FigmaRepository {
    */
   async getProjectOwnerUserId(projectId: string): Promise<string | null> {
     const result = await this.db.query<{ user_id: string }>(
-      'SELECT user_id FROM projects WHERE id = $1',
+      'SELECT user_id FROM workspaces WHERE id = $1',
       [projectId],
     );
     return result.rows[0]?.user_id ?? null;

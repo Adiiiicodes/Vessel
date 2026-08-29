@@ -421,8 +421,8 @@ describe('/internal/assist/* — metering', () => {
     const rows = insertCallEvents.mock.calls[0]?.[0] as LlmCallRow[];
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
-      generation_id: `assist:${REQUEST_ID}`,
-      project_id: WORKSPACE_ID,
+      run_id: `assist:${REQUEST_ID}`,
+      workspace_id: WORKSPACE_ID,
       user_id: USER_ID,
       stage: stageFor[route],
       model: MODEL,

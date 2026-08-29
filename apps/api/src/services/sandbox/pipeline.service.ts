@@ -723,7 +723,7 @@ export class SandboxPipelineService {
   /**
    * ONE {@link RunContext} per project with a run in flight.
    *
-   * Keyed by projectId rather than generationId because the phases do not all
+   * Keyed by projectId rather than runId because the phases do not all
    * receive one: `bootPreviewBestEffort` has never taken a generation id, and
    * giving it one to record a timing would change six call sites for no other
    * reason. A project has at most one generation in flight - the project lock
@@ -758,7 +758,7 @@ export class SandboxPipelineService {
   private phaseContext(
     projectId: string,
     init?: {
-      generationId?: string;
+      runId?: string;
       userId?: string;
       platform?: AstraPlatform | null;
       lanes?: Lane[];
@@ -774,7 +774,7 @@ export class SandboxPipelineService {
     const ctx = createRunContext({
       ids: {
         projectId,
-        generationId: init?.generationId ?? '',
+        runId: init?.runId ?? '',
         userId: init?.userId ?? '',
       },
       logger: this.log,
@@ -862,16 +862,16 @@ export class SandboxPipelineService {
    * Call before the first await of the run; pair with `releaseInFlightGeneration`.
    */
   registerInFlightGeneration(
-    generationId: string,
+    runId: string,
     projectId: string,
     controller: AbortController,
   ): void {
-    this.cancelRegistry.register(generationId, projectId, controller);
+    this.cancelRegistry.register(runId, projectId, controller);
   }
 
   /** Stop tracking a finished run. Safe to call twice. */
-  releaseInFlightGeneration(generationId: string): void {
-    this.cancelRegistry.release(generationId);
+  releaseInFlightGeneration(runId: string): void {
+    this.cancelRegistry.release(runId);
   }
 
   /** @see {@link expandEngine} — the implementation moved out of this class in T100. */
@@ -908,7 +908,7 @@ export class SandboxPipelineService {
     // every phase that follows by `projectId` — see `phaseContext`. It is what
     // makes "which phase did this run die in" a question with an answer.
     const runCtx = this.phaseContext(spec.projectId, {
-      generationId: spec.generationId,
+      runId: spec.runId,
       userId: spec.userId,
       platform: spec.platform ?? null,
       lanes: spec.engines ?? [],
@@ -931,7 +931,7 @@ export class SandboxPipelineService {
         (failure) =>
           this.ensureGenerationTerminal({
             projectId: spec.projectId,
-            generationId: spec.generationId,
+            runId: spec.runId,
             userId: spec.userId,
             reason: failure.reason,
             startedAt: runCtx.startedAt,
@@ -955,7 +955,7 @@ export class SandboxPipelineService {
    * implementation; what stayed is the order they happen in.
    */
   private async runGenerationPhases(runCtx: RunContext, spec: WarmRunSpec): Promise<WarmRunResult> {
-    const { projectId, userId, generationId, prompt } = spec;
+    const { projectId, userId, runId, prompt } = spec;
     // Not read directly below: the phases reach this same object through
     // `phaseContext(projectId)`. Named here so the sequence is visible at the
     // top of the function that owns it.
@@ -970,7 +970,7 @@ export class SandboxPipelineService {
     try {
       await this.redis.del(`engine:cancel:${projectId}`);
     } catch (err) {
-      this.log.warn({ err, projectId, generationId }, 'cancel_flag_clear_failed');
+      this.log.warn({ err, projectId, runId }, 'cancel_flag_clear_failed');
     }
 
     // Phase 1 — claim + hydrate + neon (+ figma staging when attached). The
@@ -979,7 +979,7 @@ export class SandboxPipelineService {
     const prep = await this.prepareForGeneration({
       projectId,
       userId,
-      generationId,
+      runId,
       figmaFileKey: spec.figmaFileKey,
       figmaNodeId: spec.figmaNodeId,
       attachments: spec.attachments,
@@ -1023,7 +1023,7 @@ export class SandboxPipelineService {
       // a prior generation's onSessionId callback), else default to web.
       const persisted = this.projectsRepo
         ? await this.projectsRepo.getAstraSession(projectId).catch((err: unknown) => {
-            this.log.warn({ err, projectId, generationId }, 'astra_session_lookup_failed');
+            this.log.warn({ err, projectId, runId }, 'astra_session_lookup_failed');
             return null;
           })
         : null;
@@ -1052,7 +1052,7 @@ export class SandboxPipelineService {
       this.log.info(
         {
           projectId,
-          generationId,
+          runId,
           engines,
           maxSpendUsdPerEngine: this.config.agent.maxSpendUsd,
           maxSpendUsdTotal: this.config.agent.maxSpendUsd * engines.length,
@@ -1075,7 +1075,7 @@ export class SandboxPipelineService {
       ? await this.detectExistingEngineFromWorkspace(prep.containerId)
       : this.projectsRepo
         ? await this.projectsRepo.getEngine(projectId).catch((err: unknown) => {
-            this.log.warn({ err, projectId, generationId }, 'get_existing_engine_failed');
+            this.log.warn({ err, projectId, runId }, 'get_existing_engine_failed');
             return null;
           })
         : null;
@@ -1085,7 +1085,7 @@ export class SandboxPipelineService {
     this.log.info(
       {
         projectId,
-        generationId,
+        runId,
         existingEngine,
         targetEngines: engines,
         finalEngine: layout.finalEngine,
@@ -1114,7 +1114,7 @@ export class SandboxPipelineService {
       );
       await this.restructureExistingEngineDir(prep.containerId, plan, {
         projectId,
-        generationId,
+        runId,
       });
     }
 
@@ -1157,7 +1157,7 @@ export class SandboxPipelineService {
       const db = spec.partial.analysis.stack.database;
       if (db && db !== 'postgresql') {
         this.log.warn(
-          { projectId, generationId, database: db },
+          { projectId, runId, database: db },
           'admin_panel_unsupported_database_stack',
         );
         spec.onChunk?.(
@@ -1168,7 +1168,7 @@ export class SandboxPipelineService {
             `review the generated admin routes before relying on them.\n`,
         );
       } else if (!db) {
-        this.log.warn({ projectId, generationId }, 'admin_panel_no_database_detected');
+        this.log.warn({ projectId, runId }, 'admin_panel_no_database_detected');
         spec.onChunk?.(
           engines[0] as Lane,
           `[admin-panel] warning: no existing database was detected in this repo — the admin ` +
@@ -1191,7 +1191,7 @@ export class SandboxPipelineService {
     const requestedMotionLevel: MotionLevel = motionRequest.motionLevel;
     if (motionRequest.promoted) {
       this.log.info(
-        { projectId, generationId, match: motionRequest.match },
+        { projectId, runId, match: motionRequest.match },
         'three_d_intent_promoted_from_prompt',
       );
     }
@@ -1218,7 +1218,7 @@ export class SandboxPipelineService {
       const isExtendRoot = isExtendModeRoot(Boolean(spec.partial), dir);
       if (isExtendRoot) {
         this.log.info(
-          { projectId, generationId, engine, outputDir: dir },
+          { projectId, runId, engine, outputDir: dir },
           'starter_template_skipped_extend_root',
         );
         stagedMotionLevel.set(engine, 'standard');
@@ -1231,7 +1231,7 @@ export class SandboxPipelineService {
         dir,
         {
           projectId,
-          generationId,
+          runId,
           onChunk: (t) => spec.onChunk?.(engine, t),
         },
         needsDatabase,
@@ -1260,7 +1260,7 @@ export class SandboxPipelineService {
     // and after it, so a template can never overwrite the staged reference copy.
     await this.stageConversionSourceData(prep.containerId, spec.conversionSourceFiles ?? [], {
       projectId,
-      generationId,
+      runId,
       onChunk: (t) => spec.onChunk?.(engines[0] as Lane, t),
     });
 
@@ -1322,7 +1322,7 @@ export class SandboxPipelineService {
       const backendAppDir = outputDirFor(backendEngine);
       await this.stageMobileBackendTemplate(prep.containerId, backendAppDir, {
         projectId,
-        generationId,
+        runId,
         onChunk: (t) => spec.onChunk?.(backendEngine, t),
       });
       // D4 — for an extend run the cloned repo has none of our client helpers, so
@@ -1371,7 +1371,7 @@ export class SandboxPipelineService {
           verbatimAssetPaths.set(engine, paths);
         } catch (err) {
           this.log.warn(
-            { err, projectId, generationId, engine, dir },
+            { err, projectId, runId, engine, dir },
             'attachment_verbatim_stage_failed_continuing',
           );
         }
@@ -1424,20 +1424,20 @@ export class SandboxPipelineService {
       const credsOut = await this.makeExec(prep.containerId)(
         buildCredentialsEnvScript(outputDirFor('web'), appCredentials),
       ).catch((err: unknown) => {
-        this.log.warn({ err, projectId, generationId }, 'app_credentials_write_failed');
+        this.log.warn({ err, projectId, runId }, 'app_credentials_write_failed');
         return '';
       });
       const written = envWriteVerified(credsOut);
       if (!written) {
         this.log.error(
-          { projectId, generationId, out: credsOut.slice(-400) },
+          { projectId, runId, out: credsOut.slice(-400) },
           'app_credentials_write_unverified',
         );
       }
       if (written) {
         appCredentialsBlock = renderCredentialsPromptBlock(appCredentials);
         this.log.info(
-          { projectId, generationId, email: appCredentials.email },
+          { projectId, runId, email: appCredentials.email },
           'app_credentials_provisioned',
         );
       } else {
@@ -1485,7 +1485,7 @@ export class SandboxPipelineService {
         appUrl: this.config.github.frontendUrl,
         ...(((): { onUsage?: (u: RecordedUsage) => void } => {
           const sink = this.sideCallSink(
-            { generationId: spec.generationId, projectId: spec.projectId, userId: spec.userId },
+            { runId: spec.runId, projectId: spec.projectId, userId: spec.userId },
             'vision',
           );
           return sink ? { onUsage: sink } : {};
@@ -1507,7 +1507,7 @@ export class SandboxPipelineService {
       imageAssets = await resolveImageAssets(prompt, {
         ...(((): { onUsage?: (u: RecordedUsage) => void } => {
           const sink = this.sideCallSink(
-            { generationId: spec.generationId, projectId: spec.projectId, userId: spec.userId },
+            { runId: spec.runId, projectId: spec.projectId, userId: spec.userId },
             'image_plan',
           );
           return sink ? { onUsage: sink } : {};
@@ -1588,7 +1588,7 @@ export class SandboxPipelineService {
       if (spec.abortSignal?.aborted === true) blockers.push('cancelled');
 
       this.log.warn(
-        { projectId, generationId, blockers, motionLevel: requestedMotion },
+        { projectId, runId, blockers, motionLevel: requestedMotion },
         'scroll_video_requested_but_ineligible',
       );
       // `media_disabled` is the only one an operator can fix, and the only one
@@ -1628,7 +1628,7 @@ export class SandboxPipelineService {
     if (mediaEligible) {
       const media = await this.prepareScrollVideoHero({
         projectId,
-        generationId,
+        runId,
         containerId: prep.containerId,
         prompt,
         webOutputDir: outputDirFor('web'),
@@ -1788,7 +1788,7 @@ export class SandboxPipelineService {
           // Raises the watchdog budgets for a motion build (heavy silent build).
           motionLevel,
           projectId,
-          generationId,
+          runId,
           userId,
           // This method IS the fresh-generation path — refinements go through
           // runRefinementAstra. Stated rather than inferred so the repair turns
@@ -1877,20 +1877,20 @@ export class SandboxPipelineService {
       // layer that died with the container. The try/catch that used to wrap this
       // went with the copy: `dehydrate_on_cancel_failed` had been unreachable
       // since T046 and there is nothing left here that can fail.
-      this.log.info({ projectId, generationId }, 'cancel_partial_work_already_on_volume');
+      this.log.info({ projectId, runId }, 'cancel_partial_work_already_on_volume');
       // Flush before the early return. A cancelled or wedged run still SPENT
       // whatever it spent before it stopped, and without this those rows sit in
       // a recorder nobody drains — the money is invisible and the map keeps the
       // entry for the life of the process. A run that did not finish is exactly
       // the one whose cost someone will come looking for.
-      await this.flushPipelineSideCalls(generationId, projectId);
+      await this.flushPipelineSideCalls(runId, projectId);
       // Ledger-derived, not a perEngine sum: `perEngine` is only the engine
       // runs THIS scope holds, so a stopped run under-reported its own spend
       // (58% on web run-4). Read after the flush above so the rows are final.
-      const cancelTotal = await this.terminalTotals(generationId, userId);
+      const cancelTotal = await this.terminalTotals(runId, userId);
       this.logGenerationTerminal({
         projectId,
-        generationId,
+        runId,
         userId,
         reason: 'cancelled',
         startedAt: runStartedAt,
@@ -1930,12 +1930,12 @@ export class SandboxPipelineService {
       // a recorder nobody drains — the money is invisible and the map keeps the
       // entry for the life of the process. A run that did not finish is exactly
       // the one whose cost someone will come looking for.
-      await this.flushPipelineSideCalls(generationId, projectId);
+      await this.flushPipelineSideCalls(runId, projectId);
       // Ledger-derived — see the cancelled branch above.
-      const timeoutTotal = await this.terminalTotals(generationId, userId);
+      const timeoutTotal = await this.terminalTotals(runId, userId);
       this.logGenerationTerminal({
         projectId,
-        generationId,
+        runId,
         userId,
         reason: 'timed_out',
         startedAt: runStartedAt,
@@ -1997,7 +1997,7 @@ export class SandboxPipelineService {
     if (ok && this.projectsRepo && layout.finalEngine !== existingEngine) {
       await this.projectsRepo.setEngine(projectId, layout.finalEngine).catch((err: unknown) => {
         this.log.warn(
-          { err, projectId, generationId, finalEngine: layout.finalEngine },
+          { err, projectId, runId, finalEngine: layout.finalEngine },
           'set_final_engine_failed',
         );
       });
@@ -2051,7 +2051,7 @@ export class SandboxPipelineService {
           outputDirFor('web'),
         );
         if (deadFormFindings) {
-          this.log.info({ projectId, generationId }, 'dead_form_detected');
+          this.log.info({ projectId, runId }, 'dead_form_detected');
           spec.onChunk?.('web', '[audit] a form has nowhere to send submissions\n');
           // Only ask if the user has not already told us. They answered this
           // before the build if the brief implied a capture surface, and
@@ -2063,7 +2063,7 @@ export class SandboxPipelineService {
         const webDir = outputDirFor(engines.includes('web') ? 'web' : engines[0]!);
         const questionsPath = `${webDir}/${MID_BUILD_QUESTIONS_FILE}`;
         const exec = this.makeExec(prep.containerId);
-        const gate = await runMidBuildQuestionGate(projectId, generationId, {
+        const gate = await runMidBuildQuestionGate(projectId, runId, {
           redis: this.redis,
           log: this.log,
           emitter: spec.questionEmitter,
@@ -2086,7 +2086,7 @@ export class SandboxPipelineService {
         midBuildSuffix = gate.promptSuffix;
         if (midBuildSuffix) {
           this.log.info(
-            { projectId, generationId, questionSetId: gate.questionSetId },
+            { projectId, runId, questionSetId: gate.questionSetId },
             'astra_mid_build_questions_answered',
           );
         }
@@ -2120,13 +2120,13 @@ export class SandboxPipelineService {
         if (!dataIntent && dataIntentNeedsDatabase(lateDataIntent) && engines.includes('web')) {
           const lateWebDir = outputDirFor('web');
           this.log.info(
-            { projectId, generationId, mode: lateDataIntent, workDir: lateWebDir },
+            { projectId, runId, mode: lateDataIntent, workDir: lateWebDir },
             'mid_build_backend_materialized',
           );
           spec.onChunk?.('web', '[api] adding a backend so submissions are really stored…\n');
           await this.stageMobileBackendTemplate(prep.containerId, lateWebDir, {
             projectId,
-            generationId,
+            runId,
             onChunk: (t) => spec.onChunk?.('web', t),
           });
           // The greenfield web template has no `@/lib/api`, so name a REAL file
@@ -2161,7 +2161,7 @@ export class SandboxPipelineService {
           motionFindings = await this.collectMotionGateFindings(
             prep.containerId,
             outputDirFor(engine),
-            { projectId, generationId, engine },
+            { projectId, runId, engine },
           );
           if (motionFindings) {
             spec.onChunk?.(engine, '[audit] motion/3D contract violations found — repairing…\n');
@@ -2184,7 +2184,7 @@ export class SandboxPipelineService {
         this.log.info(
           {
             projectId,
-            generationId,
+            runId,
             engine,
             reusedBuildSession: !!auditSessionId,
             buildContextTokens: buildRun?.contextTokens ?? 0,
@@ -2201,7 +2201,7 @@ export class SandboxPipelineService {
             // The audit turn builds too, so it needs the same raised budgets.
             motionLevel: motionLevelFor(engine),
             projectId,
-            generationId,
+            runId,
             userId,
             // Still the fresh-generation path — `resumeSessionId` below is THIS
             // generation's own build session, not a prior generation's.
@@ -2229,7 +2229,7 @@ export class SandboxPipelineService {
         } catch (err) {
           // Best-effort: never let the audit break a successful generation.
           this.log.warn(
-            { err, projectId, generationId, engine },
+            { err, projectId, runId, engine },
             'functionality_audit_failed_continuing',
           );
         }
@@ -2261,7 +2261,7 @@ export class SandboxPipelineService {
         }),
       ]);
       this.log.info(
-        { projectId, generationId, settledInTime, graceMs: SCROLL_VIDEO_FINALIZE_GRACE_MS },
+        { projectId, runId, settledInTime, graceMs: SCROLL_VIDEO_FINALIZE_GRACE_MS },
         settledInTime ? 'scroll_video_settled_before_finalize' : 'scroll_video_still_running_shipping_without',
       );
     }
@@ -2314,7 +2314,7 @@ export class SandboxPipelineService {
       let truncationPending = webRun?.truncated === true;
       if (truncationPending) {
         this.log.warn(
-          { projectId, generationId, engine: 'web' },
+          { projectId, runId, engine: 'web' },
           'astra_build_turn_truncated_routing_to_repair',
         );
       }
@@ -2329,7 +2329,7 @@ export class SandboxPipelineService {
             prep.containerId,
             webDirForGate,
             gateTemplate,
-            { projectId, generationId },
+            { projectId, runId },
           );
           if (wiring) found.push(wiring);
         }
@@ -2339,7 +2339,7 @@ export class SandboxPipelineService {
             webDirForGate,
             gateTemplate,
             imageAssets,
-            { projectId, generationId },
+            { projectId, runId },
           );
           if (imagesFinding) found.push(imagesFinding);
         }
@@ -2351,7 +2351,7 @@ export class SandboxPipelineService {
         bridgeIp,
         port: prep.enginePorts.agent,
         projectId,
-        generationId,
+        runId,
         userId,
         platform: 'web',
         engine: 'web',
@@ -2381,7 +2381,7 @@ export class SandboxPipelineService {
         abortSignal: spec.abortSignal,
       }).catch((err: unknown) => {
         // Never let verification break a finished generation.
-        this.log.warn({ err, projectId, generationId }, 'clean_build_gate_failed_continuing');
+        this.log.warn({ err, projectId, runId }, 'clean_build_gate_failed_continuing');
         return null;
       });
       // "Never let verification break a finished generation" above is about the
@@ -2408,7 +2408,7 @@ export class SandboxPipelineService {
         bridgeIp,
         port: prep.enginePorts.agent,
         projectId,
-        generationId,
+        runId,
         userId,
         platform: 'web',
         engine: 'web',
@@ -2422,7 +2422,7 @@ export class SandboxPipelineService {
       }).catch((err: unknown) => {
         // Same contract as the gate above: verification must never be the reason
         // a finished generation fails.
-        this.log.warn({ err, projectId, generationId }, 'backend_ready_gate_failed_continuing');
+        this.log.warn({ err, projectId, runId }, 'backend_ready_gate_failed_continuing');
         return undefined;
       });
 
@@ -2440,7 +2440,7 @@ export class SandboxPipelineService {
         bridgeIp,
         port: prep.enginePorts.agent,
         projectId,
-        generationId,
+        runId,
         userId,
         engines,
         outputDirFor,
@@ -2463,13 +2463,13 @@ export class SandboxPipelineService {
       await this.enforceSceneBaseline({
         containerId: prep.containerId,
         projectId,
-        generationId,
+        runId,
         workDir: webDirForGate,
         motionLevel: motionLevelFor('web'),
         onChunk: (t) => spec.onChunk?.('web', t),
         onEvent: (name, data) => spec.onEvent?.('web', name, data),
       }).catch((err: unknown) => {
-        this.log.warn({ err, projectId, generationId }, 'scene_baseline_failed_continuing');
+        this.log.warn({ err, projectId, runId }, 'scene_baseline_failed_continuing');
         return undefined;
       });
 
@@ -2485,7 +2485,7 @@ export class SandboxPipelineService {
         bridgeIp,
         port: prep.enginePorts.agent,
         projectId,
-        generationId,
+        runId,
         userId,
         platform: 'web',
         engine: 'web',
@@ -2497,14 +2497,14 @@ export class SandboxPipelineService {
         // log line and nothing else — the exact gap the rest of this branch
         // exists to close, reintroduced by the newest call in the system.
         ...(((): { onUsage?: (u: RecordedUsage) => void } => {
-          const sink = this.sideCallSink({ generationId, projectId, userId }, 'visual_critique');
+          const sink = this.sideCallSink({ runId, projectId, userId }, 'visual_critique');
           return sink ? { onUsage: sink } : {};
         })()),
         onChunk: (t) => spec.onChunk?.('web', t),
         onEvent: (name, data) => spec.onEvent?.('web', name, data),
         abortSignal: spec.abortSignal,
       }).catch((err: unknown) => {
-        this.log.warn({ err, projectId, generationId }, 'visual_verify_failed_continuing');
+        this.log.warn({ err, projectId, runId }, 'visual_verify_failed_continuing');
         return undefined;
       });
     }
@@ -2528,7 +2528,7 @@ export class SandboxPipelineService {
         bridgeIp,
         port: prep.enginePorts.agent,
         projectId,
-        generationId,
+        runId,
         userId,
         platform: 'mobile',
         engine: 'mobile',
@@ -2540,7 +2540,7 @@ export class SandboxPipelineService {
         abortSignal: spec.abortSignal,
       }).catch((err: unknown) => {
         this.log.warn(
-          { err, projectId, generationId },
+          { err, projectId, runId },
           'mobile_backend_ready_gate_failed_continuing',
         );
         return undefined;
@@ -2556,7 +2556,7 @@ export class SandboxPipelineService {
         bridgeIp,
         port: prep.enginePorts.agent,
         projectId,
-        generationId,
+        runId,
         userId,
         engines,
         outputDirFor,
@@ -2582,7 +2582,7 @@ export class SandboxPipelineService {
     //
     // Covers the image-to-app vision pre-pass, the image planner, the media
     // planner and the render gate's vision critique.
-    await this.flushPipelineSideCalls(generationId, projectId);
+    await this.flushPipelineSideCalls(runId, projectId);
 
     // THE AUTHORITATIVE COST FRAME — what this generation actually cost, as one
     // number.
@@ -2625,7 +2625,7 @@ export class SandboxPipelineService {
       // immediately above already drained the pipeline's recorder; this call is
       // the belt to that braces (drain is idempotent — a second one returns
       // nothing) and keeps the invariant stated where the read depends on it.
-      await this.flushPipelineSideCalls(generationId, projectId);
+      await this.flushPipelineSideCalls(runId, projectId);
       // MEDIA SPEND, TO THE LEDGER.
       //
       // Clips and generated images are real money and were only ever a line in
@@ -2638,7 +2638,7 @@ export class SandboxPipelineService {
       // Best-effort, like everything else in this reporting block.
       if (this.llmUsage && (mediaSpend.videoClips > 0 || mediaSpend.generatedImages > 0)) {
         const recorder = new SideCallRecorder({
-          generationId,
+          generationId: runId,
           projectId,
           userId,
           isRefinement: false,
@@ -2660,7 +2660,7 @@ export class SandboxPipelineService {
           await this.llmUsage
             .insertCallEvents(rows)
             .catch((err: unknown) =>
-              this.log.warn({ err, projectId, generationId }, 'media_spend_ledger_write_failed'),
+              this.log.warn({ err, projectId, runId }, 'media_spend_ledger_write_failed'),
             );
         }
       }
@@ -2679,8 +2679,8 @@ export class SandboxPipelineService {
       // the same query, so they cannot disagree — and it picks up fal media
       // spend, which is written to the same ledger just above.
       const ledger = this.llmUsage
-        ? await this.llmUsage.getGenerationTotals(generationId).catch((err: unknown) => {
-            this.log.warn({ err, projectId, generationId }, 'generation_cost_ledger_read_failed');
+        ? await this.llmUsage.getGenerationTotals(runId).catch((err: unknown) => {
+            this.log.warn({ err, projectId, runId }, 'generation_cost_ledger_read_failed');
             return null;
           })
         : null;
@@ -2733,7 +2733,7 @@ export class SandboxPipelineService {
       this.log.info(
         {
           projectId,
-          generationId,
+          runId,
           llm_usd: runCost.llmUsd,
           media_usd: runCost.mediaUsd,
           total_usd: runCost.cost,
@@ -2755,7 +2755,7 @@ export class SandboxPipelineService {
       terminalCost = { mediaUsd: runCost.mediaUsd, llmUsd: runCost.llmUsd, tokens: runCost.tokens };
     } catch (err) {
       // Reporting must never fail a finished generation.
-      this.log.warn({ err, projectId, generationId }, 'generation_cost_total_failed');
+      this.log.warn({ err, projectId, runId }, 'generation_cost_total_failed');
     }
 
     // Phase 3 — extract + upload + preview + dehydrate. The WEB preview dev
@@ -2777,7 +2777,7 @@ export class SandboxPipelineService {
       containerId: prep.containerId,
       projectId,
       userId,
-      generationId,
+      runId,
       previewPort: prep.previewPort,
       single: !both,
       ok: runOk,
@@ -2805,7 +2805,7 @@ export class SandboxPipelineService {
     // `perEngine`, exactly as `logGenerationTerminal` always has.
     this.logGenerationTerminal({
       projectId,
-      generationId,
+      runId,
       userId,
       // Same function `runOk` is derived from, so the line that says what
       // happened and the flag that decides whether we bill for it cannot
@@ -2867,7 +2867,7 @@ export class SandboxPipelineService {
     return await runPreparePhase(
       {
         ctx: this.phaseContext(spec.projectId, {
-          generationId: spec.generationId,
+          runId: spec.runId,
           userId: spec.userId,
         }),
         spec,
@@ -2910,7 +2910,7 @@ export class SandboxPipelineService {
       port: number;
       platform: AstraPlatform;
       projectId: string;
-      generationId: string;
+      runId: string;
       userId: string;
       /** Generation-wide ledger tag — see `runOneEngineAstra`'s `isRefinement`. */
       isRefinement?: boolean | undefined;
@@ -2950,7 +2950,7 @@ export class SandboxPipelineService {
      */
     motionLevel?: MotionLevel | undefined;
     projectId: string;
-    generationId: string;
+    runId: string;
     userId: string;
     prompt: string;
     /**
@@ -3102,7 +3102,7 @@ export class SandboxPipelineService {
     bridgeIp: string | null;
     port: number;
     projectId: string;
-    generationId: string;
+    runId: string;
     userId: string;
     platform: AstraPlatform;
     engine: Lane;
@@ -3157,7 +3157,7 @@ export class SandboxPipelineService {
     bridgeIp: string | null;
     port: number;
     projectId: string;
-    generationId: string;
+    runId: string;
     userId: string;
     /** The engines that RAN — not the project's final engine. */
     engines: readonly Lane[];
@@ -3247,7 +3247,7 @@ export class SandboxPipelineService {
     previewPort?: number | undefined;
     platform: AstraPlatform;
     projectId: string;
-    generationId: string;
+    runId: string;
     userId: string;
     prompt: string;
     /**
@@ -3272,7 +3272,7 @@ export class SandboxPipelineService {
     containerId: string;
     projectId: string;
     userId: string;
-    generationId: string;
+    runId: string;
     previewPort: number;
     single: boolean;
     ok: boolean;
@@ -3377,7 +3377,7 @@ export class SandboxPipelineService {
    */
   private async runScrollVideoJob(spec: {
     projectId: string;
-    generationId: string;
+    runId: string;
     containerId: string;
     webOutputDir: string;
     workDir: string;
@@ -3397,7 +3397,7 @@ export class SandboxPipelineService {
   private async produceAndStageScrollVideo(
     spec: {
       projectId: string;
-      generationId: string;
+      runId: string;
       containerId: string;
       webOutputDir: string;
       workDir: string;
@@ -3410,7 +3410,7 @@ export class SandboxPipelineService {
       onMediaClipGenerated?: (() => void) | undefined;
       onChunk?: ((text: string) => void) | undefined;
     },
-    ctx: { projectId: string; generationId: string },
+    ctx: { projectId: string; runId: string },
   ): Promise<'staged' | 'skipped' | 'failed'> {
     return await produceAndStageScrollVideo(this, spec, ctx);
   }
@@ -3434,14 +3434,14 @@ export class SandboxPipelineService {
     containerId: string,
     engine: Lane,
     outputDir: string,
-    ctx: { projectId: string; generationId: string; onChunk?: (t: string) => void },
+    ctx: { projectId: string; runId: string; onChunk?: (t: string) => void },
     needsDatabase = false,
     motionLevel: MotionLevel = 'standard',
     adminPanel = false,
   ): Promise<StagePhaseOutput> {
     return await runStagePhase(
       {
-        ctx: this.phaseContext(ctx.projectId, { generationId: ctx.generationId }),
+        ctx: this.phaseContext(ctx.projectId, { runId: ctx.runId }),
         containerId,
         engine,
         outputDir,
@@ -3531,7 +3531,7 @@ export class SandboxPipelineService {
   readonly resumeTimelines = new Map<string, TimelineEntry[]>();
 
   /**
-   * One side-call recorder per generation, keyed by generationId.
+   * One side-call recorder per generation, keyed by runId.
    *
    * ONE, not one per call site, and this is the whole reason it is a map rather
    * than a local: `SideCallRecorder` allocates call indices from -1 downwards to
@@ -3544,7 +3544,7 @@ export class SandboxPipelineService {
   readonly pipelineSideCalls = new Map<string, SideCallRecorder>();
 
   /**
-   * generationId → the refinement-ness of that whole generation, latched by its
+   * runId → the refinement-ness of that whole generation, latched by its
    * FIRST engine turn.
    *
    * Refinement-ness is a property of the GENERATION, not of a turn. There is no

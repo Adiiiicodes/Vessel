@@ -29,7 +29,7 @@ function rowToRepository(row: Record<string, unknown>): GitHubRepositoryRecord {
     repoName: row['repo_name'] as string,
     repoFullName: row['repo_full_name'] as string,
     isPrivate: row['is_private'] as boolean,
-    projectId: (row['project_id'] as string | null) ?? null,
+    projectId: (row['workspace_id'] as string | null) ?? null,
     defaultBranch: row['default_branch'] as string,
     createdAt: row['created_at'] as Date,
   };
@@ -117,7 +117,7 @@ export class GitHubRepository {
 
   async findRepoByProjectId(projectId: string): Promise<GitHubRepositoryRecord | null> {
     const result = await this.db.query<Record<string, unknown>>(
-      'SELECT * FROM github_repositories WHERE project_id = $1 LIMIT 1',
+      'SELECT * FROM github_repositories WHERE workspace_id = $1 LIMIT 1',
       [projectId],
     );
     const row = result.rows[0];
@@ -148,13 +148,13 @@ export class GitHubRepository {
     const result = await this.db.query(
       `INSERT INTO github_repositories (
         installation_id, user_id, github_repo_id, repo_name, repo_full_name,
-        is_private, project_id, default_branch
+        is_private, workspace_id, default_branch
       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
       ON CONFLICT (installation_id, github_repo_id) DO UPDATE SET
         repo_name = EXCLUDED.repo_name,
         repo_full_name = EXCLUDED.repo_full_name,
         is_private = EXCLUDED.is_private,
-        project_id = COALESCE(EXCLUDED.project_id, github_repositories.project_id),
+        workspace_id = COALESCE(EXCLUDED.workspace_id, github_repositories.workspace_id),
         default_branch = EXCLUDED.default_branch
       RETURNING *`,
       params,

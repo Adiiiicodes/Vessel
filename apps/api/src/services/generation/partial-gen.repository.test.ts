@@ -24,7 +24,7 @@ const NIL_UUID = '00000000-0000-0000-0000-000000000000';
 
 async function createProject(pool: Pool, userId: string): Promise<string> {
     const { rows } = await pool.query<{ id: string }>(
-        `INSERT INTO projects (user_id, title, status)
+        `INSERT INTO workspaces (user_id, title, status)
          VALUES ($1, 'partial-gen test', 'generating')
          RETURNING id`,
         [userId],
@@ -101,12 +101,12 @@ describe.skipIf(!TEST_DB_URL)('PartialGenRepository', () => {
 
             expect(row.id).toMatch(/^[0-9a-f-]{36}$/);
             expect(row.user_id).toBe(userId);
-            expect(row.project_id).toBe(projectId);
+            expect(row.workspace_id).toBe(projectId);
             expect(row.source_repo_full_name).toBe('octocat/hello-world');
             expect(row.source_branch).toBe('main');
             expect(row.status).toBe('created');
             expect(row.base_commit_sha).toBeNull();
-            expect(row.generation_id).toBeNull();
+            expect(row.run_id).toBeNull();
             expect(row.analysis_result).toBeNull();
             expect(row.gap_target).toBeNull();
             expect(row.confirmed_spec).toBeNull();
@@ -240,13 +240,13 @@ describe.skipIf(!TEST_DB_URL)('PartialGenRepository', () => {
             expect(reread?.error).toEqual(err);
         });
 
-        it('sets base_commit_sha and generation_id', async () => {
+        it('sets base_commit_sha and run_id', async () => {
             const id = await newSession();
             await repo.setBaseCommitSha(id, userId, 'deadbeefcafebabe');
             await repo.setGenerationId(id, userId, 'gen-123');
             const reread = await repo.getByIdForUser(id, userId);
             expect(reread?.base_commit_sha).toBe('deadbeefcafebabe');
-            expect(reread?.generation_id).toBe('gen-123');
+            expect(reread?.run_id).toBe('gen-123');
         });
 
         it('does not mutate a session owned by another user', async () => {

@@ -56,7 +56,7 @@ describe('GenerationEventStore — write path', () => {
     expect(inserts).toHaveLength(1);
     // 2 events x 6 columns
     expect(inserts[0]!.values).toHaveLength(12);
-    // (project_id, generation_id, seq, event_name, payload, record)
+    // (workspace_id, run_id, seq, event_name, payload, record)
     expect(inserts[0]!.values.slice(0, 4)).toEqual(['proj-1', 'gen-1', 1, 'pipeline_start']);
     expect(inserts[0]!.values[8]).toBe(2);
     expect(inserts[0]!.values[10]).toBe('{"path":"app/page.tsx"}');
@@ -179,7 +179,7 @@ describe('GenerationEventStore — write path', () => {
 describe('GenerationEventStore — read paths', () => {
   it('recordsForReplay scopes to the latest run and applies the cursor', async () => {
     const { db, calls } = makeDb((sql) => {
-      if (sql.includes('SELECT generation_id\n')) return { rows: [{ generation_id: 'gen-9' }] };
+      if (sql.includes('SELECT run_id\n')) return { rows: [{ run_id: 'gen-9' }] };
       if (sql.includes('SELECT record')) return { rows: [{ record: record(4, 'x', '{}') }] };
       return { rows: [] };
     });
@@ -195,15 +195,15 @@ describe('GenerationEventStore — read paths', () => {
   it('history flags truncation when more rows exist than the limit', async () => {
     const rows = Array.from({ length: 6 }, (_, i) => ({
       seq: i + 1,
-      generation_id: 'gen-1',
+      run_id: 'gen-1',
       event_name: 'e',
       payload: {},
       record: record(i + 1, 'e', '{}'),
       created_at: new Date(),
     }));
     const { db } = makeDb((sql) => {
-      if (sql.includes('SELECT generation_id\n')) return { rows: [{ generation_id: 'gen-1' }] };
-      if (sql.includes('SELECT seq, generation_id')) return { rows };
+      if (sql.includes('SELECT run_id\n')) return { rows: [{ run_id: 'gen-1' }] };
+      if (sql.includes('SELECT seq, run_id')) return { rows };
       return { rows: [] };
     });
     const store = new GenerationEventStore(db, makeLog());

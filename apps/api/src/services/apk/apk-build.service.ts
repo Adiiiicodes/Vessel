@@ -211,7 +211,7 @@ export class ApkBuildService {
         await this.repo
           .markFailed(b.id, 'Build interrupted (server restarted); please retry')
           .catch(() => undefined);
-        this.log.warn({ buildId: b.id, projectId: b.project_id }, 'apk_build_reconciled_failed');
+        this.log.warn({ buildId: b.id, projectId: b.workspace_id }, 'apk_build_reconciled_failed');
       }
     }
   }
@@ -488,7 +488,7 @@ export class ApkBuildService {
   private async getOwnedProject(projectId: string, userId: string): Promise<OwnedProject> {
     const { rows } = await this.db.query<OwnedProject>(
       `SELECT platform, engine, status, title, artifact_url
-         FROM projects WHERE id = $1 AND user_id = $2`,
+         FROM workspaces WHERE id = $1 AND user_id = $2`,
       [projectId, userId],
     );
     const row = rows[0];

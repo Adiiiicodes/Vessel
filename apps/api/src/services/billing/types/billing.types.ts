@@ -179,13 +179,13 @@ export interface UsageEventRecord {
   id: string;
   user_id: string;
   app_id: string | null;
-  project_id: string | null;
+  workspace_id: string | null;
   /**
    * The generation this action billed (migration 058). NULL for rows written
    * before it existed, where the usage panel falls back to correlating by
    * project + call-time window.
    */
-  generation_id: string | null;
+  run_id: string | null;
   action_type: ActionType;
   revision_number: number | null;
   base_credits: number;
@@ -305,7 +305,7 @@ export interface DeductionResult {
   success: boolean;
   /**
    * True when this call moved NO money because the charge for this
-   * `generation_id` + `action_type` had already been written — see the
+   * `run_id` + `action_type` had already been written — see the
    * idempotency probe in `WalletService.deductCredits`. `credits_deducted`
    * then echoes the ORIGINAL charge, and the per-bucket fields are all zero
    * because this call drew nothing from any bucket. Success, not failure: the

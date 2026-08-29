@@ -3,6 +3,18 @@
 // Uses pg Pool with parameterized queries. Row shapes are defined in
 // types/project.types.ts; this layer only deals with internal `*_Row` types —
 // DTO translation happens one layer up in project.service.ts.
+//
+// THE TABLES ARE `workspaces`, `threads`, `runs` AND `thread_messages` since
+// migration 0007. `projects` and `project_messages` still exist as VIEWS, and
+// nothing here reads them: a view can rename a column but it cannot supply
+// `thread_messages.thread_id`, which is NOT NULL. `project_containers` is the
+// exception that did not move — neither the table nor its `project_id` column is
+// renamed — which is why the container methods at the bottom are untouched.
+//
+// The METHOD and ARGUMENT names still say `project`. That rename is 2,484
+// occurrences across 209 files with zero runtime effect, and doing it in the
+// same commit as a schema reshape would bury the twelve lines that matter in a
+// three-thousand-line diff. It is deferred deliberately, not forgotten.
 
 import type { Pool } from 'pg';
 import type {
@@ -20,6 +32,8 @@ import type {
 } from './types/project.types.js';
 import { toIsoOrNull } from './utils/project.util.js';
 import { workspaceAccessPredicate } from '../team/membership.js';
+import { DEFAULT_THREAD_CTE } from '../workspace/thread.repository.js';
+import { runStatusFor } from '../workspace/run.repository.js';
 import {
     hasReasoningMarkup,
     stripReasoningBlocks,
@@ -34,10 +48,22 @@ export class ProjectsRepository {
         userId: string;
         title: string;
     }): Promise<ProjectRow> {
+        // ONE STATEMENT, so a workspace can never exist without its first
+        // thread. `thread_messages.thread_id` is NOT NULL, so a workspace with
+        // no thread is a workspace whose chat cannot be written to — and two
+        // separate INSERTs leave exactly that window open on any error between
+        // them. The thread takes the workspace's own title and owner, which is
+        // what 0007's backfill gave the 58 rows that predate this.
         const { rows } = await this.db.query<ProjectRow>(
-            `INSERT INTO projects (user_id, title, status)
-             VALUES ($1, $2, 'generating')
-             RETURNING *`,
+            `WITH w AS (
+                 INSERT INTO workspaces (user_id, title, status)
+                 VALUES ($1, $2, 'generating')
+                 RETURNING *
+             ), t AS (
+                 INSERT INTO threads (workspace_id, title, created_by)
+                 SELECT w.id, w.title, w.user_id FROM w
+             )
+             SELECT * FROM w`,
             [args.userId, args.title],
         );
         const row = rows[0];
@@ -53,12 +79,33 @@ export class ProjectsRepository {
         isStarred: boolean,
     ): Promise<void> {
         await this.db.query(
-            `UPDATE projects SET is_starred = $1
+            `UPDATE workspaces SET is_starred = $1
               WHERE id = $2 AND user_id = $3`,
             [isStarred, projectId, userId] as unknown[],
         );
     }
 
+    /**
+     * A run ended: record it on `runs` AND on the workspace's cache of it.
+     *
+     * `runs` IS THE SOURCE OF TRUTH; `workspaces.status` /
+     * `.termination_reason` are the copy 0007 kept because a compatibility view
+     * can rename a column but cannot relocate one, and 0008 drops them. Both
+     * writes are in ONE statement, so they cannot disagree — a workspace card
+     * reading `ready` over a run row that says `failed` is a bug nobody would
+     * think to look for.
+     *
+     * `runId` IS OPTIONAL, AND THE REASON IS NOT LAZINESS. Two of the callers
+     * genuinely have no run: the janitor reconciles rows whose generation left
+     * no trace at all, and `failUnbootableWorkspace` fires on a RESUME, where
+     * nothing generated anything. Those write the cache alone, which is exactly
+     * what every caller did before `runs` existed.
+     *
+     * When a run id IS given the run row is UPSERTED rather than updated,
+     * because the pipeline does not yet open one on its way in — that is M5.
+     * A terminal state silently discarded for want of an opening row would be
+     * strictly worse than a row that only has an ending.
+     */
     async updateOnTermination(
         projectId: string,
         update: {
@@ -66,6 +113,7 @@ export class ProjectsRepository {
             termination_reason: TerminationReason;
             artifact_url?: string;
         },
+        runId?: string | null,
     ): Promise<void> {
         const setClauses = [
             'status = $2',
@@ -81,8 +129,34 @@ export class ProjectsRepository {
             setClauses.push(`artifact_url = $${params.length + 1}`);
             params.push(update.artifact_url);
         }
+        if (!runId) {
+            await this.db.query(
+                `UPDATE workspaces SET ${setClauses.join(', ')} WHERE id = $1`,
+                params,
+            );
+            return;
+        }
+        const runParam = `$${params.length + 1}`;
+        params.push(runId);
+        const runStatusParam = `$${params.length + 1}`;
+        params.push(runStatusFor(update.status, update.termination_reason));
         await this.db.query(
-            `UPDATE projects SET ${setClauses.join(', ')} WHERE id = $1`,
+            `WITH ws AS (
+                 UPDATE workspaces SET ${setClauses.join(', ')} WHERE id = $1
+                 RETURNING id
+             ),
+             ${DEFAULT_THREAD_CTE}
+             INSERT INTO runs (id, thread_id, workspace_id, status,
+                               termination_reason, finished_at)
+             SELECT ${runParam}::uuid, target_thread.id, $1::uuid,
+                    ${runStatusParam}::text, $3::text,
+                    CASE WHEN ${runStatusParam}::text IN ('queued','running')
+                         THEN NULL ELSE NOW() END
+               FROM target_thread, ws
+             ON CONFLICT (id) DO UPDATE
+                SET status             = EXCLUDED.status,
+                    termination_reason = EXCLUDED.termination_reason,
+                    finished_at        = EXCLUDED.finished_at`,
             params,
         );
     }
@@ -107,7 +181,7 @@ export class ProjectsRepository {
      */
     async clearUnbootableTermination(projectId: string): Promise<boolean> {
         const res = await this.db.query(
-            `UPDATE projects
+            `UPDATE workspaces
                 SET status = 'ready',
                     termination_reason = 'completed',
                     last_activity_at = NOW()
@@ -115,13 +189,29 @@ export class ProjectsRepository {
                 AND termination_reason = 'workspace_not_bootable_generation_failed'`,
             [projectId] as unknown[],
         );
-        return (res.rowCount ?? 0) > 0;
+        const corrected = (res.rowCount ?? 0) > 0;
+        if (corrected) {
+            // `runs` is the source of truth, so a correction that stopped at the
+            // cache would leave the two disagreeing about the same run. Guarded
+            // by the SAME latch in the SAME way, so a genuinely failed run and
+            // an already-corrected one are both untouched.
+            await this.db.query(
+                `UPDATE runs
+                    SET status = 'succeeded',
+                        termination_reason = 'completed',
+                        finished_at = COALESCE(finished_at, NOW())
+                  WHERE workspace_id = $1
+                    AND termination_reason = 'workspace_not_bootable_generation_failed'`,
+                [projectId] as unknown[],
+            );
+        }
+        return corrected;
     }
 
     /** Record which engine generated this project (drives refine routing). */
     async setEngine(projectId: string, engine: ProjectEngine): Promise<void> {
         await this.db.query(
-            `UPDATE projects SET engine = $2 WHERE id = $1`,
+            `UPDATE workspaces SET engine = $2 WHERE id = $1`,
             [projectId, engine],
         );
     }
@@ -134,7 +224,7 @@ export class ProjectsRepository {
      */
     async getEngine(projectId: string): Promise<ProjectEngine | null> {
         const { rows } = await this.db.query<{ engine: ProjectEngine }>(
-            `SELECT engine FROM projects WHERE id = $1`,
+            `SELECT engine FROM workspaces WHERE id = $1`,
             [projectId],
         );
         return rows[0]?.engine ?? null;
@@ -168,7 +258,7 @@ export class ProjectsRepository {
             // the scalar columns move only for the primary engine.
             if (primary) {
                 await this.db.query(
-                    `UPDATE projects
+                    `UPDATE workspaces
                         SET astra_session_id = $2,
                             platform = $3,
                             astra_sessions = COALESCE(astra_sessions, '{}'::jsonb)
@@ -178,7 +268,7 @@ export class ProjectsRepository {
                 );
             } else {
                 await this.db.query(
-                    `UPDATE projects
+                    `UPDATE workspaces
                         SET astra_sessions = COALESCE(astra_sessions, '{}'::jsonb)
                                              || jsonb_build_object($3::text, $2::text)
                       WHERE id = $1`,
@@ -189,7 +279,7 @@ export class ProjectsRepository {
         }
         // Platform unknown ⇒ nothing to key the map by; the scalar pointer only.
         await this.db.query(
-            `UPDATE projects SET astra_session_id = $2 WHERE id = $1`,
+            `UPDATE workspaces SET astra_session_id = $2 WHERE id = $1`,
             [projectId, astraSessionId],
         );
     }
@@ -213,7 +303,7 @@ export class ProjectsRepository {
             platform: ProjectPlatform | null;
             astra_sessions: Record<string, string> | null;
         }>(
-            `SELECT astra_session_id, platform, astra_sessions FROM projects WHERE id = $1`,
+            `SELECT astra_session_id, platform, astra_sessions FROM workspaces WHERE id = $1`,
             [projectId],
         );
         const row = rows[0];
@@ -263,7 +353,7 @@ export class ProjectsRepository {
         };
         if (meta.containerId) value['containerId'] = meta.containerId;
         await this.db.query(
-            `UPDATE projects
+            `UPDATE workspaces
                 SET astra_session_meta = COALESCE(astra_session_meta, '{}'::jsonb)
                                          || jsonb_build_object($2::text, $3::jsonb)
               WHERE id = $1`,
@@ -278,7 +368,7 @@ export class ProjectsRepository {
     ): Promise<{ contextTokens?: number; containerId?: string; updatedAt?: string } | null> {
         const { rows } = await this.db.query<{
             astra_session_meta: Record<string, unknown> | null;
-        }>(`SELECT astra_session_meta FROM projects WHERE id = $1`, [projectId]);
+        }>(`SELECT astra_session_meta FROM workspaces WHERE id = $1`, [projectId]);
         const map = rows[0]?.astra_session_meta;
         if (!map || typeof map !== 'object') return null;
         const entry = map[platform];
@@ -288,7 +378,7 @@ export class ProjectsRepository {
 
     async incrementRefinementCount(projectId: string): Promise<void> {
         await this.db.query(
-            `UPDATE projects
+            `UPDATE workspaces
                 SET refinement_count = refinement_count + 1,
                     last_activity_at = NOW()
               WHERE id = $1`,
@@ -302,7 +392,7 @@ export class ProjectsRepository {
         summary: string,
     ): Promise<void> {
         await this.db.query(
-            `UPDATE projects SET title = $2, summary = $3 WHERE id = $1`,
+            `UPDATE workspaces SET title = $2, summary = $3 WHERE id = $1`,
             [projectId, title, summary],
         );
     }
@@ -312,14 +402,14 @@ export class ProjectsRepository {
         artifactUrl: string,
     ): Promise<void> {
         await this.db.query(
-            `UPDATE projects SET artifact_url = $2 WHERE id = $1`,
+            `UPDATE workspaces SET artifact_url = $2 WHERE id = $1`,
             [projectId, artifactUrl],
         );
     }
 
     async deleteProject(projectId: string, userId: string): Promise<boolean> {
         const { rowCount } = await this.db.query(
-            `DELETE FROM projects WHERE id = $1 AND user_id = $2`,
+            `DELETE FROM workspaces WHERE id = $1 AND user_id = $2`,
             [projectId, userId],
         );
         return (rowCount ?? 0) > 0;
@@ -331,7 +421,7 @@ export class ProjectsRepository {
         title: string,
     ): Promise<void> {
         await this.db.query(
-            `UPDATE projects SET title = $1 WHERE id = $2 AND user_id = $3`,
+            `UPDATE workspaces SET title = $1 WHERE id = $2 AND user_id = $3`,
             [title, projectId, userId],
         );
     }
@@ -352,7 +442,7 @@ export class ProjectsRepository {
         userId: string,
     ): Promise<ProjectRow | null> {
         const { rows } = await this.db.query<ProjectRow>(
-            `SELECT * FROM projects WHERE id = $1 AND user_id = $2`,
+            `SELECT * FROM workspaces WHERE id = $1 AND user_id = $2`,
             [projectId, userId],
         );
         return rows[0] ?? null;
@@ -376,7 +466,7 @@ export class ProjectsRepository {
         userId: string,
     ): Promise<ProjectRow | null> {
         const { rows } = await this.db.query<ProjectRow>(
-            `SELECT p.* FROM projects p
+            `SELECT p.* FROM workspaces p
               WHERE p.id = $2 AND ${workspaceAccessPredicate('p', '$1')}`,
             [userId, projectId],
         );
@@ -427,7 +517,7 @@ export class ProjectsRepository {
 
         const { rows } = await this.db.query<ProjectRowWithContainerStatus>(
             `SELECT p.*, pc.status AS container_status
-               FROM projects p
+               FROM workspaces p
                ${joinClause}
               WHERE ${conds.join(' AND ')}
               ORDER BY p.last_activity_at DESC
@@ -452,7 +542,7 @@ export class ProjectsRepository {
 
     async findStuckGenerating(thresholdMs: number): Promise<ProjectRow[]> {
         const { rows } = await this.db.query<ProjectRow>(
-            `SELECT * FROM projects
+            `SELECT * FROM workspaces
               WHERE status = 'generating'
                 AND created_at < NOW() - ($1::text || ' milliseconds')::interval`,
             [String(thresholdMs)],
@@ -466,7 +556,7 @@ export class ProjectsRepository {
      * Insert one chat message.
      *
      * MODEL SCRATCHPAD IS STRIPPED HERE, for `assistant` / `system` rows, because
-     * this INSERT is the only way text becomes a `project_messages` row — so it is
+     * this INSERT is the only way text becomes a `thread_messages` row — so it is
      * the one place a guarantee can be made that no reasoning block is ever
      * persisted. Run 2d464e3b shipped a user-facing message that opened with a
      * verbatim "<think> Okay, I've got this! … </think>"; the producing call site
@@ -489,9 +579,15 @@ export class ProjectsRepository {
                 ? args.content
                 : (stripReasoningBlocks(args.content) || args.content);
         const { rows } = await this.db.query<ProjectMessageRow>(
-            `INSERT INTO project_messages
-               (project_id, role, content, stream_events, generation_id)
-             VALUES ($1, $2, $3, $4::jsonb, $5)
+            `WITH ${DEFAULT_THREAD_CTE},
+             touched AS (
+                 UPDATE threads SET last_message_at = NOW()
+                  WHERE id = (SELECT id FROM target_thread)
+             )
+             INSERT INTO thread_messages
+               (thread_id, workspace_id, role, content, stream_events, run_id)
+             SELECT target_thread.id, $1, $2, $3, $4::jsonb, $5
+               FROM target_thread
              RETURNING *`,
             [
                 args.projectId,
@@ -529,9 +625,9 @@ export class ProjectsRepository {
     }): Promise<number> {
         if (args.attachments.length === 0) return 0;
         const { rowCount } = await this.db.query(
-            `UPDATE project_messages
+            `UPDATE thread_messages
                 SET attachments = $2::jsonb
-              WHERE generation_id = $1 AND role = 'user'`,
+              WHERE run_id = $1 AND role = 'user'`,
             [args.generationId, JSON.stringify(args.attachments)],
         );
         return rowCount ?? 0;
@@ -539,8 +635,8 @@ export class ProjectsRepository {
 
     async findMessages(projectId: string): Promise<ProjectMessageRow[]> {
         const { rows } = await this.db.query<ProjectMessageRow>(
-            `SELECT * FROM project_messages
-              WHERE project_id = $1
+            `SELECT * FROM thread_messages
+              WHERE workspace_id = $1
               ORDER BY created_at ASC`,
             [projectId],
         );

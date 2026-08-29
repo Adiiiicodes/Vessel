@@ -24,8 +24,8 @@ function rowToAttachment(row: Record<string, unknown>): AttachmentRecord {
     storageKey: row.storage_key as string,
     contentType: row.content_type as string,
     bytes: row.bytes as number,
-    projectId: (row.project_id as string | null) ?? null,
-    generationId: (row.generation_id as string | null) ?? null,
+    projectId: (row.workspace_id as string | null) ?? null,
+    generationId: (row.run_id as string | null) ?? null,
     createdAt: row.created_at as Date,
     attachedAt: (row.attached_at as Date | null) ?? null,
   };
@@ -53,7 +53,7 @@ export class AttachmentRepository {
   async countPendingForUser(userId: string): Promise<number> {
     const result = await this.db.query<{ count: string }>(
       `SELECT COUNT(*)::text AS count FROM generation_attachments
-       WHERE user_id = $1 AND generation_id IS NULL`,
+       WHERE user_id = $1 AND run_id IS NULL`,
       [userId],
     );
     return Number(result.rows[0]?.count ?? '0');
@@ -79,7 +79,7 @@ export class AttachmentRepository {
     const params: unknown[] = [generationId, projectId, ids];
     await this.db.query(
       `UPDATE generation_attachments
-       SET generation_id = $1, project_id = $2, attached_at = NOW()
+       SET run_id = $1, workspace_id = $2, attached_at = NOW()
        WHERE id = ANY($3::uuid[])`,
       params,
     );
@@ -89,7 +89,7 @@ export class AttachmentRepository {
   async findExpiredOrphans(olderThanMs: number, limit = 200): Promise<AttachmentRecord[]> {
     const result = await this.db.query<Record<string, unknown>>(
       `SELECT * FROM generation_attachments
-       WHERE generation_id IS NULL AND created_at < NOW() - $1::interval
+       WHERE run_id IS NULL AND created_at < NOW() - $1::interval
        ORDER BY created_at ASC
        LIMIT $2`,
       [`${olderThanMs} milliseconds`, limit],

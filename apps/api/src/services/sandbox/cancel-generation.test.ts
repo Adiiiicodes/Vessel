@@ -138,7 +138,7 @@ describe('SandboxPipelineService.cancelEnginePipeline', () => {
     expect(updateOnTermination).toHaveBeenCalledWith('p1', {
       status: 'ready',
       termination_reason: 'aborted_by_user',
-    });
+    }, 'g1');
   });
 
   // THE POINT OF CANCELLING. Everything else here is bookkeeping on our side:

@@ -381,12 +381,13 @@ describe('ProjectsService.getDetail', () => {
         );
         const msg: ProjectMessageRow = {
             id: 'm1',
-            project_id: 'p1',
+            thread_id: 't1',
+            workspace_id: 'p1',
             role: 'user',
             content: 'hello',
             stream_events: [],
             attachments: null,
-            generation_id: null,
+            run_id: null,
             created_at: new Date('2026-05-13T09:30:00Z'),
         };
         repo.findMessages.mockResolvedValue([msg]);
@@ -469,12 +470,13 @@ describe('ProjectsService.getDetail', () => {
         repo.findByIdForMember.mockResolvedValue(makeProjectRow({ id: 'p1' }));
         const goodMsg: ProjectMessageRow = {
             id: 'm1',
-            project_id: 'p1',
+            thread_id: 't1',
+            workspace_id: 'p1',
             role: 'user',
             content: 'hello',
             stream_events: [],
             attachments: null,
-            generation_id: null,
+            run_id: null,
             created_at: new Date('2026-05-13T09:30:00Z'),
         };
         // A half-written / schema-drifted message row: created_at is null. The

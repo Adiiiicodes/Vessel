@@ -526,7 +526,7 @@ export async function projectRoutes(fastify: FastifyInstance): Promise<void> {
                     // isn't clobbered on the onSessionId re-persist).
                     platform: project.engine === 'mobile' ? 'mobile' : 'web',
                     projectId,
-                    generationId,
+                    runId: generationId,
                     userId,
                     prompt: enginePrompt,
                     // Wave C — reference images staged + transcribed + Unsplash-sourced
@@ -569,7 +569,7 @@ export async function projectRoutes(fastify: FastifyInstance): Promise<void> {
                 // terminal record and an undrained side-call recorder.
                 await fastify.sandboxPipeline.ensureGenerationTerminal({
                     projectId,
-                    generationId,
+                    runId: generationId,
                     userId,
                     reason: terminalReasonForTermination(terminationReason),
                     startedAt: refineStartedAt,

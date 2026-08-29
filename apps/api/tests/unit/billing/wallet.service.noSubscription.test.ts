@@ -192,7 +192,7 @@ describe('WalletService.deductCredits — wallet without a subscription', () => 
         direction: 'debit',
         transactionType: 'generation_charge',
         creditSource: 'monthly',
-        referenceType: 'generation',
+        referenceType: 'run',
         referenceId: 'gen-1',
         client: fakeClient,
       }),

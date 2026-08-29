@@ -397,7 +397,7 @@ export async function sandboxRoutes(fastify: FastifyInstance): Promise<void> {
       }
 
       const titleRow = await fastify.db.query<{ title: string | null }>(
-        'SELECT title FROM projects WHERE id = $1 AND user_id = $2',
+        'SELECT title FROM workspaces WHERE id = $1 AND user_id = $2',
         [projectId, userId],
       );
       const safeName =

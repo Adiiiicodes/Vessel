@@ -65,7 +65,7 @@ const SPEC = {
   containerId: 'c1',
   projectId: 'p1',
   userId: 'u1',
-  generationId: 'g1',
+  runId: 'g1',
   previewPort: 31000,
   single: true,
   ok: true,

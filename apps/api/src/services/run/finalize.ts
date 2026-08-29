@@ -74,19 +74,19 @@ export type FinalizeDeps = Pick<
  */
 export function sideCallSink(
   deps: FinalizeDeps,
-  ctx: { generationId: string; projectId: string; userId: string; isRefinement?: boolean },
+  ctx: { runId: string; projectId: string; userId: string; isRefinement?: boolean },
   stage: SpendStage,
 ): ((u: RecordedUsage) => void) | undefined {
   if (!deps.llmUsage) return undefined;
-  let rec = deps.pipelineSideCalls.get(ctx.generationId);
+  let rec = deps.pipelineSideCalls.get(ctx.runId);
   if (!rec) {
     rec = new SideCallRecorder({
-      generationId: ctx.generationId,
+      generationId: ctx.runId,
       projectId: ctx.projectId,
       userId: ctx.userId,
       isRefinement: ctx.isRefinement === true,
     });
-    deps.pipelineSideCalls.set(ctx.generationId, rec);
+    deps.pipelineSideCalls.set(ctx.runId, rec);
   }
   const target = rec;
   return (u: RecordedUsage) => target.record(stage, u);
@@ -96,20 +96,20 @@ export function sideCallSink(
  * Write this generation's pipeline-side calls to the ledger and drop the
  * recorder. Best-effort and idempotent — a second call finds nothing to do.
  */
-export async function flushPipelineSideCalls(deps: FinalizeDeps, generationId: string, projectId: string): Promise<void> {
+export async function flushPipelineSideCalls(deps: FinalizeDeps, runId: string, projectId: string): Promise<void> {
   // Dropped here rather than in a `finally` somewhere: this method already
   // runs on every exit path (success, cancelled, timed out), which is exactly
   // the lifetime the latch needs.
-  deps.generationRefinementTag.delete(generationId);
-  const rec = deps.pipelineSideCalls.get(generationId);
+  deps.generationRefinementTag.delete(runId);
+  const rec = deps.pipelineSideCalls.get(runId);
   if (!rec) return;
-  deps.pipelineSideCalls.delete(generationId);
+  deps.pipelineSideCalls.delete(runId);
   const rows = rec.drain();
   if (rows.length === 0 || !deps.llmUsage) return;
   await deps.llmUsage
     .insertCallEvents(rows)
     .catch((err: unknown) =>
-      deps.log.warn({ err, projectId, generationId }, 'pipeline_side_call_ledger_write_failed'),
+      deps.log.warn({ err, projectId, runId }, 'pipeline_side_call_ledger_write_failed'),
     );
 }
 
@@ -131,7 +131,7 @@ export function logGenerationTerminal(
   deps: FinalizeDeps,
   input: {
     projectId: string;
-    generationId: string;
+    runId: string;
     userId?: string | null;
     /**
      * `container_lost` is a distinct member rather than a flavour of `failed`
@@ -167,8 +167,8 @@ export function logGenerationTerminal(
   // the route-level net that closes that hole, which means a normal run now
   // reaches this method TWICE. The latch makes the first one win, so the
   // greppable one-line-per-generation invariant survives the net.
-  if (deps.terminalEmitted.has(input.generationId)) return;
-  deps.terminalEmitted.add(input.generationId);
+  if (deps.terminalEmitted.has(input.runId)) return;
+  deps.terminalEmitted.add(input.runId);
   // Bounded: the latch only has to outlive the run that set it, and the
   // route's `finally` fires seconds after the pipeline returns. Insertion
   // order is Set iteration order, so this evicts oldest-first.
@@ -187,7 +187,7 @@ export function logGenerationTerminal(
     deps.log.info(
       {
         projectId: input.projectId,
-        generationId: input.generationId,
+        runId: input.runId,
         userId: input.userId ?? null,
         reason: input.reason,
         duration_ms: Date.now() - input.startedAt,
@@ -218,7 +218,7 @@ export function logGenerationTerminal(
   try {
     if (deps.llmUsage && deps.config.openrouter.apiKey) {
       reconcileProviderCostsInBackground({
-        generationId: input.generationId,
+        generationId: input.runId,
         apiKey: deps.config.openrouter.apiKey,
         repo: deps.llmUsage,
         log: deps.log,
@@ -246,12 +246,12 @@ export function logGenerationTerminal(
  */
 export async function terminalTotals(
   deps: FinalizeDeps,
-  generationId: string,
+  runId: string,
   userId?: string | null,
 ): Promise<{ llmUsd: number; tokens: RunTokenTotals } | undefined> {
   if (!deps.llmUsage) return undefined;
   try {
-    const ledger = await deps.llmUsage.getGenerationTotals(generationId, userId ?? undefined);
+    const ledger = await deps.llmUsage.getGenerationTotals(runId, userId ?? undefined);
     if (!ledger.hasData) return undefined;
     return {
       llmUsd: Number(ledger.costUsd ?? 0),
@@ -266,7 +266,7 @@ export async function terminalTotals(
       },
     };
   } catch (err) {
-    deps.log.warn({ err, generationId }, 'terminal_ledger_totals_read_failed');
+    deps.log.warn({ err, runId }, 'terminal_ledger_totals_read_failed');
     return undefined;
   }
 }
@@ -295,20 +295,20 @@ export async function ensureGenerationTerminal(
   deps: FinalizeDeps,
   input: {
     projectId: string;
-    generationId: string;
+    runId: string;
     userId?: string | null;
     /** What the route believes happened. Only used if nothing was emitted yet. */
     reason: 'completed' | 'failed' | 'cancelled' | 'timed_out' | 'container_lost';
     startedAt: number;
   },
 ): Promise<void> {
-  if (deps.terminalEmitted.has(input.generationId)) return;
+  if (deps.terminalEmitted.has(input.runId)) return;
   try {
-    await flushPipelineSideCalls(deps, input.generationId, input.projectId);
-    const total = await terminalTotals(deps, input.generationId, input.userId);
+    await flushPipelineSideCalls(deps, input.runId, input.projectId);
+    const total = await terminalTotals(deps, input.runId, input.userId);
     logGenerationTerminal(deps, {
       projectId: input.projectId,
-      generationId: input.generationId,
+      runId: input.runId,
       userId: input.userId ?? null,
       reason: input.reason,
       startedAt: input.startedAt,
@@ -317,7 +317,7 @@ export async function ensureGenerationTerminal(
     });
   } catch (err) {
     deps.log.warn(
-      { err, projectId: input.projectId, generationId: input.generationId },
+      { err, projectId: input.projectId, runId: input.runId },
       'ensure_generation_terminal_failed',
     );
   }
@@ -342,7 +342,7 @@ export async function finalizeGeneration(
     containerId: string;
     projectId: string;
     userId: string;
-    generationId: string;
+    runId: string;
     previewPort: number;
     single: boolean;
     ok: boolean;
@@ -401,11 +401,11 @@ export async function finalizeGeneration(
      */
     adminDbProvisioned: boolean | null;
   }> {
-  const { containerId, projectId, userId, generationId, previewPort, single, ok } = spec;
+  const { containerId, projectId, userId, runId, previewPort, single, ok } = spec;
   const webDir = spec.webDir ?? '/app';
   const hasWeb = spec.hasWeb ?? true;
   const hasMobile = spec.hasMobile ?? false;
-  const logPrefix = { projectId, generationId, userId };
+  const logPrefix = { projectId, runId, userId };
 
   // Figma faithful-home path (OPT-IN, default OFF via FIGMA_FAITHFUL_HOME=1):
   // overwrite the generated home page with a position-faithful render of the
@@ -432,7 +432,7 @@ export async function finalizeGeneration(
     const ref = await deps.storage.uploadZipBufferToSupabase(
       projectId,
       userId,
-      generationId,
+      runId,
       buf,
     );
     zipKey = ref.zipKey;
@@ -482,7 +482,7 @@ export async function finalizeGeneration(
   // A generation-scoped provisioning run must not START after the generation is
   // terminal. `bootPreviewBestEffort` is the only thing here that provisions,
   // so declining to call it is the whole guard.
-  const alreadyTerminal = deps.terminalEmitted.has(spec.generationId);
+  const alreadyTerminal = deps.terminalEmitted.has(spec.runId);
   if (alreadyTerminal) {
     deps.log.warn(
       { ...logPrefix, webDir },

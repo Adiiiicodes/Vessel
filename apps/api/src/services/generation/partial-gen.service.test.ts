@@ -74,7 +74,7 @@ function makeRow(overrides: Partial<PartialGenSessionRow>): PartialGenSessionRow
     return {
         id: SID,
         user_id: USER,
-        project_id: 'proj-1',
+        workspace_id: 'proj-1',
         mode: 'extend',
         source_repo_full_name: 'octo/app',
         source_branch: 'main',
@@ -90,7 +90,7 @@ function makeRow(overrides: Partial<PartialGenSessionRow>): PartialGenSessionRow
         confirmed_spec: null,
         delivery: null,
         error: null,
-        generation_id: 'gen-1',
+        run_id: 'gen-1',
         converged_spec_summary: null,
         created_at: new Date(0),
         updated_at: new Date(0),
@@ -171,7 +171,7 @@ class FakeRepo {
         return Promise.resolve();
     }
     setGenerationId(_id: string, _u: string, v: string): Promise<void> {
-        this.row = { ...this.row, generation_id: v };
+        this.row = { ...this.row, run_id: v };
         return Promise.resolve();
     }
     setConversionSpec(_id: string, _u: string, v: unknown): Promise<void> {
@@ -667,7 +667,7 @@ describe('PartialGenService.deliver', () => {
             base_commit_sha: '7fd1a60bdeadbeef',
             source_repo_full_name: 'octo/app',
             source_branch: 'main',
-            generation_id: 'gen-1',
+            run_id: 'gen-1',
             ...over,
         });
     }
@@ -946,7 +946,7 @@ describe('PartialGenService.analyze — cooperative cancel', () => {
         // 'analyzed' transition — it must NOT have completed.
         expect(fake.row.status).not.toBe('analyzed');
         // The cancel gate tore down the (registered) project container.
-        expect(released).toBe(fake.row.project_id);
+        expect(released).toBe(fake.row.workspace_id);
     });
 });
 
@@ -1070,7 +1070,7 @@ describe('PartialGenService — convert mode', () => {
     it('generate takes the greenfield path (platform set, NO partial field)', async () => {
         const { pipeline, calls } = convertPipeline();
         const { svc, fake } = svcWith(
-            makeRow({ status: 'scope_confirmed', mode: 'convert', conversion_spec: mobileSpec, generation_id: 'gen-1' }),
+            makeRow({ status: 'scope_confirmed', mode: 'convert', conversion_spec: mobileSpec, run_id: 'gen-1' }),
             { pipeline },
         );
 

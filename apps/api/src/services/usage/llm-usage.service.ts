@@ -58,8 +58,9 @@ export interface BilledCredits {
   actionType: string | null;
   usageEventId: string | null;
   /**
-   * How this figure was arrived at. `generation_id` is an exact join on
-   * `usage_events.generation_id` (migration 058) and is never a guess;
+   * How this figure was arrived at. `run_id` is an exact join on
+   * `usage_events.run_id` (0007; `generation_id` until then) and is never a
+   * guess;
    * `correlation` is the project + call-time-window fallback used for rows
    * billed before that column existed. Callers that must not present an
    * estimate as a fact can gate on this rather than on `matched` alone.
@@ -77,7 +78,14 @@ const UNMATCHED_CREDITS: BilledCredits = {
   source: null,
 };
 
-/** Wrap the exact `usage_events.generation_id` hit as a BilledCredits. */
+/**
+ * Wrap the exact `usage_events.run_id` hit as a BilledCredits.
+ *
+ * `source` stays the STRING 'generation_id' even though the column is now
+ * `run_id`: it is a value on the wire (usage.routes.ts puts it in the response),
+ * and renaming a response enum belongs with the rest of the deferred sweep, not
+ * with the migration.
+ */
 function exactMatch(row: UsageEventCandidate): BilledCredits {
   return {
     matched: true,

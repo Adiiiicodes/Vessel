@@ -108,7 +108,7 @@ export async function waitForSupervisedBackendHealthy(
     exec: (cmd: string) => Promise<string>;
     containerId: string;
     projectId: string;
-    generationId: string;
+    runId: string;
     workDir: string;
     backendPort: number;
     abortSignal?: AbortSignal | undefined;
@@ -130,7 +130,7 @@ export async function waitForSupervisedBackendHealthy(
   deps.log.warn(
     {
       projectId: spec.projectId,
-      generationId: spec.generationId,
+      runId: spec.runId,
       backendPort: spec.backendPort,
       healthy,
     },
@@ -160,7 +160,7 @@ export async function waitForSupervisedBackendHealthy(
     deps.log.error(
       {
         projectId: spec.projectId,
-        generationId: spec.generationId,
+        runId: spec.runId,
         backendPort: spec.backendPort,
       },
       'backend_port_reclaim_failed',
@@ -202,7 +202,7 @@ export async function enforceBackendReady(
     bridgeIp: string | null;
     port: number;
     projectId: string;
-    generationId: string;
+    runId: string;
     userId: string;
     platform: AstraPlatform;
     engine: Lane;
@@ -248,7 +248,7 @@ export async function enforceBackendReady(
     exec,
     containerId: spec.containerId,
     projectId: spec.projectId,
-    generationId: spec.generationId,
+    runId: spec.runId,
     workDir: spec.workDir,
     backendPort,
     ...(spec.abortSignal ? { abortSignal: spec.abortSignal } : {}),
@@ -256,7 +256,7 @@ export async function enforceBackendReady(
 
   if (await waitForSupervisedBackendHealthy(deps, readyCheck)) {
     deps.log.info(
-      { projectId: spec.projectId, generationId: spec.generationId, backendPort },
+      { projectId: spec.projectId, runId: spec.runId, backendPort },
       'backend_ready',
     );
     await markReady();
@@ -279,7 +279,7 @@ export async function enforceBackendReady(
     deps.log.warn(
       {
         projectId: spec.projectId,
-        generationId: spec.generationId,
+        runId: spec.runId,
         backendPort,
         attempt,
         kind: failure?.kind ?? 'unclassified',
@@ -299,7 +299,7 @@ export async function enforceBackendReady(
       platform: spec.platform,
       motionLevel: spec.motionLevel,
       projectId: spec.projectId,
-      generationId: spec.generationId,
+      runId: spec.runId,
       userId: spec.userId,
       prompt: renderBackendRepairPrompt(attemptLog, attempt, maxRepairs),
       stage: 'astra_repair',
@@ -319,7 +319,7 @@ export async function enforceBackendReady(
       deps.log.warn(
         {
           projectId: spec.projectId,
-          generationId: spec.generationId,
+          runId: spec.runId,
           attempt,
           spendCapped: repair.spendCapped,
         },
@@ -350,7 +350,7 @@ export async function enforceBackendReady(
 
     if (await waitForSupervisedBackendHealthy(deps, readyCheck)) {
       deps.log.info(
-        { projectId: spec.projectId, generationId: spec.generationId, backendPort, attempt },
+        { projectId: spec.projectId, runId: spec.runId, backendPort, attempt },
         'backend_ready_after_repair',
       );
       spec.onChunk?.('[api] the API server is up\n');
@@ -379,7 +379,7 @@ export async function enforceBackendReady(
   deps.log.warn(
     {
       projectId: spec.projectId,
-      generationId: spec.generationId,
+      runId: spec.runId,
       backendPort,
       kind: failure?.kind ?? 'unclassified',
       backendLog: tail.slice(-2000),

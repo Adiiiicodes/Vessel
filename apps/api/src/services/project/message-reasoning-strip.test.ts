@@ -1,4 +1,4 @@
-// No reasoning block may reach `project_messages`, and a reversed unbootable
+// No reasoning block may reach `thread_messages`, and a reversed unbootable
 // latch may only touch rows that carry it.
 //
 // Both are repository-level guarantees, so both are tested against a mocked pg
@@ -120,7 +120,7 @@ describe('clearUnbootableTermination — the latch reversal is guarded in SQL', 
     await expect(repo.clearUnbootableTermination(PROJECT)).resolves.toBe(true);
 
     const sql = calls[0]?.sql ?? '';
-    expect(sql).toMatch(/UPDATE projects/);
+    expect(sql).toMatch(/UPDATE workspaces/);
     expect(sql).toMatch(/termination_reason = 'workspace_not_bootable_generation_failed'/);
     expect(sql).toMatch(/status = 'ready'/);
     expect(calls[0]?.params).toEqual([PROJECT]);

@@ -78,7 +78,7 @@ export async function enforceTsOnlyServer(
     bridgeIp: string | null;
     port: number;
     projectId: string;
-    generationId: string;
+    runId: string;
     userId: string;
     platform: AstraPlatform;
     engine: Lane;
@@ -108,7 +108,7 @@ export async function enforceTsOnlyServer(
       deps.log.info(
         {
           projectId: spec.projectId,
-          generationId: spec.generationId,
+          runId: spec.runId,
           workDir: spec.workDir,
           mode: probe.mode,
           inconclusive: probe.inconclusive,
@@ -121,7 +121,7 @@ export async function enforceTsOnlyServer(
       return finding;
     } catch (err) {
       deps.log.warn(
-        { err, projectId: spec.projectId, generationId: spec.generationId, workDir: spec.workDir },
+        { err, projectId: spec.projectId, runId: spec.runId, workDir: spec.workDir },
         'ts_only_check_failed',
       );
       return null;
@@ -153,7 +153,7 @@ export async function enforceTsOnlyServer(
       platform: spec.platform,
       motionLevel: spec.motionLevel,
       projectId: spec.projectId,
-      generationId: spec.generationId,
+      runId: spec.runId,
       userId: spec.userId,
       prompt: renderTsOnlyRepairPrompt(offenders, attempt, maxRepairs),
       stage: 'astra_repair',
@@ -171,7 +171,7 @@ export async function enforceTsOnlyServer(
       deps.log.warn(
         {
           projectId: spec.projectId,
-          generationId: spec.generationId,
+          runId: spec.runId,
           attempt,
           spendCapped: repair.spendCapped,
         },
@@ -182,7 +182,7 @@ export async function enforceTsOnlyServer(
     finding = await probeOnce();
     if (!finding) {
       deps.log.info(
-        { projectId: spec.projectId, generationId: spec.generationId, attempt },
+        { projectId: spec.projectId, runId: spec.runId, attempt },
         'ts_only_clean_after_repair',
       );
       return;
@@ -203,7 +203,7 @@ export async function enforceTsOnlyServer(
   deps.log.warn(
     {
       projectId: spec.projectId,
-      generationId: spec.generationId,
+      runId: spec.runId,
       workDir: spec.workDir,
       message: finding?.message,
     },
@@ -244,7 +244,7 @@ export async function enforceTsOnlyEverywhereWeWrote(
     bridgeIp: string | null;
     port: number;
     projectId: string;
-    generationId: string;
+    runId: string;
     userId: string;
     /** The engines that RAN — not the project's final engine. */
     engines: readonly Lane[];
@@ -272,7 +272,7 @@ export async function enforceTsOnlyEverywhereWeWrote(
   deps.log.info(
     {
       projectId: spec.projectId,
-      generationId: spec.generationId,
+      runId: spec.runId,
       workspaces: workspaces.map((w) => `${w.engine}:${w.workDir}`),
     },
     'ts_only_gate_targets',
@@ -286,7 +286,7 @@ export async function enforceTsOnlyEverywhereWeWrote(
       bridgeIp: spec.bridgeIp,
       port: spec.port,
       projectId: spec.projectId,
-      generationId: spec.generationId,
+      runId: spec.runId,
       userId: spec.userId,
       platform: ws.engine === 'mobile' ? 'mobile' : 'web',
       engine: ws.engine,
@@ -301,7 +301,7 @@ export async function enforceTsOnlyEverywhereWeWrote(
       abortSignal: spec.abortSignal,
     }).catch((err: unknown) => {
       deps.log.warn(
-        { err, projectId: spec.projectId, generationId: spec.generationId, workDir: ws.workDir },
+        { err, projectId: spec.projectId, runId: spec.runId, workDir: ws.workDir },
         'ts_only_gate_failed_continuing',
       );
       return undefined;

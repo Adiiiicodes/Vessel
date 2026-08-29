@@ -46,7 +46,7 @@ export async function releaseProjectContainer(deps: CancelDeps, projectId: strin
 }
 
 /**
- * Resolve the project's currently-active generationId (the inverse of
+ * Resolve the project's currently-active runId (the inverse of
  * getProjectIdForGeneration). Written at prepare time and cleared on a
  * terminal cancel; the binding's TTL bounds staleness. Returns null when no
  * generation is in flight for the project.
@@ -55,9 +55,9 @@ export async function getActiveGenerationForProject(deps: CancelDeps, projectId:
   return deps.redis.get(`project:${projectId}:active_gen`);
 }
 
-/** Resolve projectId for a given generationId (stored during provisioning). */
-export async function getProjectIdForGeneration(deps: CancelDeps, generationId: string): Promise<string | null> {
-  return deps.redis.get(`gen:${generationId}:project`);
+/** Resolve projectId for a given runId (stored during provisioning). */
+export async function getProjectIdForGeneration(deps: CancelDeps, runId: string): Promise<string | null> {
+  return deps.redis.get(`gen:${runId}:project`);
 }
 
 /**
@@ -79,21 +79,21 @@ export async function getProjectIdForGeneration(deps: CancelDeps, generationId: 
 export async function abortAgentSessions(
   deps: CancelDeps,
   projectId: string,
-  generationId: string,
+  runId: string,
   containerId: string,
 ): Promise<number> {
   const endpoints = await deps.container.getContainerEndpoints(containerId).catch((err: unknown) => {
-    deps.log.warn({ err, projectId, generationId, containerId }, 'cancel_agent_endpoint_failed');
+    deps.log.warn({ err, projectId, runId, containerId }, 'cancel_agent_endpoint_failed');
     return null;
   });
   if (!endpoints) {
-    deps.log.warn({ projectId, generationId, containerId }, 'cancel_agent_endpoint_unresolved');
+    deps.log.warn({ projectId, runId, containerId }, 'cancel_agent_endpoint_unresolved');
     return 0;
   }
 
   const record = deps.projectsRepo
     ? await deps.projectsRepo.getAstraSession(projectId).catch((err: unknown) => {
-        deps.log.warn({ err, projectId, generationId }, 'cancel_agent_session_lookup_failed');
+        deps.log.warn({ err, projectId, runId }, 'cancel_agent_session_lookup_failed');
         return null;
       })
     : null;
@@ -105,7 +105,7 @@ export async function abortAgentSessions(
   }
   if (sessionIds.size === 0) {
     // Nothing to abort: a run cancelled before the agent opened a session.
-    deps.log.info({ projectId, generationId, containerId }, 'cancel_agent_no_session');
+    deps.log.info({ projectId, runId, containerId }, 'cancel_agent_no_session');
     return 0;
   }
 
@@ -120,12 +120,12 @@ export async function abortAgentSessions(
       );
       if (res.ok) {
         aborted += 1;
-        deps.log.info({ projectId, generationId, sessionId }, 'cancel_agent_session_aborted');
+        deps.log.info({ projectId, runId, sessionId }, 'cancel_agent_session_aborted');
       } else {
-        deps.log.warn({ projectId, generationId, sessionId, status: res.status }, 'cancel_agent_session_abort_rejected');
+        deps.log.warn({ projectId, runId, sessionId, status: res.status }, 'cancel_agent_session_abort_rejected');
       }
     } catch (err) {
-      deps.log.warn({ err, projectId, generationId, sessionId }, 'cancel_agent_session_abort_failed');
+      deps.log.warn({ err, projectId, runId, sessionId }, 'cancel_agent_session_abort_failed');
     } finally {
       clearTimeout(timer);
     }
@@ -154,28 +154,28 @@ export async function escalateCancelIfStillRunning(
   deps: CancelDeps,
   containerId: string,
   projectId: string,
-  generationId: string,
+  runId: string,
 ): Promise<void> {
   // Grace window before escalating — the cancel above is normally enough, and
   // hard-killing a workspace that is still mid-write is worse than waiting.
   await new Promise((resolve) => setTimeout(resolve, 15_000));
 
-  deps.log.warn({ projectId, generationId, containerId }, 'cancel_escalation_grace_expired');
+  deps.log.warn({ projectId, runId, containerId }, 'cancel_escalation_grace_expired');
   // NO DEHYDRATE (ADR-0002 / T106b) — see the doc comment above. The partial
   // /app is the volume, so it is already inspectable after the kill.
-  deps.log.info({ projectId, generationId, containerId }, 'cancel_escalation_work_already_on_volume');
+  deps.log.info({ projectId, runId, containerId }, 'cancel_escalation_work_already_on_volume');
   // Second abort attempt. `POST /session/:id/abort` is idempotent, and the
   // first one can legitimately miss: the agent may not have registered the
   // session yet when Stop was clicked. Until T009 this branch called
   // reapStrayEngineProcesses — which that task deleted, leaving a bare
   // `pkill_done` log that killed nothing while reporting success.
-  const aborted = await abortAgentSessions(deps, projectId, generationId, containerId).catch(
+  const aborted = await abortAgentSessions(deps, projectId, runId, containerId).catch(
     (err: unknown) => {
-      deps.log.warn({ err, projectId, generationId, containerId }, 'cancel_escalation_abort_failed');
+      deps.log.warn({ err, projectId, runId, containerId }, 'cancel_escalation_abort_failed');
       return 0;
     },
   );
-  deps.log.warn({ projectId, generationId, containerId, aborted }, 'cancel_escalation_complete');
+  deps.log.warn({ projectId, runId, containerId, aborted }, 'cancel_escalation_complete');
 }
 
 /**
@@ -193,11 +193,11 @@ export function scheduleCancelEscalation(
   deps: CancelDeps,
   containerId: string | null,
   projectId: string,
-  generationId: string,
+  runId: string,
 ): void {
   if (!containerId) return;
-  void escalateCancelIfStillRunning(deps, containerId, projectId, generationId).catch((err: unknown) => {
-    deps.log.warn({ err, projectId, generationId, containerId }, 'cancel_escalation_unexpected_failure');
+  void escalateCancelIfStillRunning(deps, containerId, projectId, runId).catch((err: unknown) => {
+    deps.log.warn({ err, projectId, runId, containerId }, 'cancel_escalation_unexpected_failure');
   });
 }
 
@@ -210,7 +210,7 @@ export function scheduleCancelEscalation(
  * 2. Any status endpoint reflects the cancellation immediately (unless
  *    preserved — see opts.preservePreview).
  *
- * A `gen:<generationId>:cancelled` marker is ALWAYS written first,
+ * A `gen:<runId>:cancelled` marker is ALWAYS written first,
  * independent of what happens to the container-status cache. This is the
  * durable, generation-scoped record of "this generation was cancelled" —
  * it used to live ONLY in the container-status cache (setState({status:
@@ -234,11 +234,11 @@ export function scheduleCancelEscalation(
 export async function cancelGeneration(
   deps: CancelDeps,
   projectId: string,
-  generationId: string,
+  runId: string,
   opts?: { preservePreview?: boolean },
 ): Promise<void> {
   // TTL mirrors the gen:<id>:project binding (GENERATION_PROJECT_BINDING_TTL_SECONDS,
-  // defined above) — both keys are bound to the same generationId's lifecycle.
+  // defined above) — both keys are bound to the same runId's lifecycle.
   // Fall back to the container TTL config in the (currently hypothetical)
   // case that constant goes away.
   const cancelMarkerTtlSeconds =
@@ -259,23 +259,23 @@ export async function cancelGeneration(
   // cancel landed on another worker). The `gen:<id>:cancelled` marker written
   // below is the cross-process path — the owning worker's registry poll picks
   // it up within one poll period.
-  const signalled = deps.cancelRegistry.abortLocal(generationId);
-  deps.log.info({ projectId, generationId, signalled }, 'cancel_engine_abort_signalled');
+  const signalled = deps.cancelRegistry.abortLocal(runId);
+  deps.log.info({ projectId, runId, signalled }, 'cancel_engine_abort_signalled');
 
   try {
-    await deps.redis.setex(`gen:${generationId}:cancelled`, cancelMarkerTtlSeconds, '1');
+    await deps.redis.setex(`gen:${runId}:cancelled`, cancelMarkerTtlSeconds, '1');
     // ENGINE-READABLE cooperative-cancel flag. The in-container react_agent
     // polls `engine:cancel:{projectId}` each loop iteration (same Redis — the
     // container's REDIS_URL is injected by core-services) and stops before the
     // next LLM call. Project-keyed because the engine agent has project_id, not
-    // generationId. It's cleared at generation start (runGenerationInWarmContainer)
+    // runId. It's cleared at generation start (runGenerationInWarmContainer)
     // so a stale flag can't cancel a fresh run; the TTL is a backstop.
     await deps.redis.setex(`engine:cancel:${projectId}`, cancelMarkerTtlSeconds, '1');
   } catch (err) {
     // Non-fatal — the container-status cache write below (or its
     // preservePreview skip) is the primary signal; this marker is a backstop
     // for finalizeAfterGeneration when preview was preserved.
-    deps.log.warn({ err, projectId, generationId }, 'cancel_marker_write_failed');
+    deps.log.warn({ err, projectId, runId }, 'cancel_marker_write_failed');
   }
 
   try {
@@ -290,43 +290,43 @@ export async function cancelGeneration(
       // The container is genuinely up and serving — do NOT downgrade the
       // status cache (that's what 503s a healthy preview). The marker
       // above already recorded the cancellation for finalizeAfterGeneration.
-      deps.log.info({ projectId, generationId }, 'generation_cancelled_preview_preserved');
+      deps.log.info({ projectId, runId }, 'generation_cancelled_preview_preserved');
     } else {
       await deps.container.setState(projectId, {
         status: 'cancelled',
         stoppedAt: Date.now(),
       });
-      deps.log.info({ projectId, generationId }, 'generation_cancelled');
+      deps.log.info({ projectId, runId }, 'generation_cancelled');
     }
   } catch (err) {
     // Non-fatal — TTL-based expiry will clean up state eventually
-    deps.log.warn({ err, projectId, generationId }, 'cancel_state_update_failed');
+    deps.log.warn({ err, projectId, runId }, 'cancel_state_update_failed');
   }
   // Clear the project→active-generation binding so a subsequent project-keyed
   // cancel reports no_active_generation instead of re-resolving this dead
-  // generationId. Only clear when it still points at THIS generation — a newer
+  // runId. Only clear when it still points at THIS generation — a newer
   // generation may already have overwritten it. Best-effort.
   try {
     const active = await deps.redis.get(`project:${projectId}:active_gen`);
-    if (active === generationId) {
+    if (active === runId) {
       await deps.redis.del(`project:${projectId}:active_gen`);
     }
   } catch (err) {
-    deps.log.warn({ err, projectId, generationId }, 'project_active_gen_clear_failed');
+    deps.log.warn({ err, projectId, runId }, 'project_active_gen_clear_failed');
   }
 }
 
 /**
- * Shared cancel mechanism used by both cancel routes (the generationId-keyed
- * POST /generate/plan/:generationId/cancel and the projectId-keyed
+ * Shared cancel mechanism used by both cancel routes (the runId-keyed
+ * POST /generate/plan/:runId/cancel and the projectId-keyed
  * POST /projects/:id/cancel). Flips the container state to 'cancelled' (so a
  * late finalize is skipped) and tells the host-side Anton to kill the detached
  * pipeline task (LLM calls + SSH sessions). Best-effort and non-throwing: the
  * container-state flip is the authoritative stop signal, and the
  * grace-then-escalate backstop is the insurance behind it.
  */
-export async function cancelEnginePipeline(deps: CancelDeps, projectId: string, generationId: string): Promise<void> {
-  await cancelGeneration(deps, projectId, generationId);
+export async function cancelEnginePipeline(deps: CancelDeps, projectId: string, runId: string): Promise<void> {
+  await cancelGeneration(deps, projectId, runId);
 
   // Persist the terminal project status as a user-abort. The live streaming
   // handler also writes this when its abort fires (warm path), but a
@@ -336,9 +336,9 @@ export async function cancelEnginePipeline(deps: CancelDeps, projectId: string, 
   // the stream observes the kill. Best-effort; projectsRepo is optional.
   if (deps.projectsRepo) {
     await deps.projectsRepo
-      .updateOnTermination(projectId, { status: 'ready', termination_reason: 'aborted_by_user' })
+      .updateOnTermination(projectId, { status: 'ready', termination_reason: 'aborted_by_user' }, runId)
       .catch((err: unknown) => {
-        deps.log.warn({ err, projectId, generationId }, 'cancel_project_status_update_failed');
+        deps.log.warn({ err, projectId, runId }, 'cancel_project_status_update_failed');
       });
   }
 
@@ -349,14 +349,14 @@ export async function cancelEnginePipeline(deps: CancelDeps, projectId: string, 
   // caller. What actually stops a run is the container-state flip above plus
   // the escalation backstop below, which needs a containerId and nothing else.
   const containerState = await deps.container.getState(projectId).catch((err: unknown) => {
-    deps.log.warn({ err, projectId, generationId }, 'cancel_container_state_lookup_failed');
+    deps.log.warn({ err, projectId, runId }, 'cancel_container_state_lookup_failed');
     return null;
   });
   const containerId = containerState?.containerId ?? null;
 
   // Tell the agent to stop. Everything above is bookkeeping on OUR side — it
   // makes the run look cancelled without the model ever hearing about it.
-  if (containerId) await abortAgentSessions(deps, projectId, generationId, containerId);
+  if (containerId) await abortAgentSessions(deps, projectId, runId, containerId);
 
-  scheduleCancelEscalation(deps, containerId, projectId, generationId);
+  scheduleCancelEscalation(deps, containerId, projectId, runId);
 }

@@ -1,13 +1,13 @@
 // LLM usage repository — per-call ledger persistence + dashboard reads.
 // Uses pg Pool with parameterized queries. Inserts are idempotent on
-// (generation_id, call_index) so replayed code.generated events never duplicate.
+// (run_id, call_index) so replayed code.generated events never duplicate.
 
 import type { Pool } from 'pg';
 
 /** One per-call row as persisted (snake_case mirrors the DB + Anton ledger). */
 export interface LlmCallRow {
-  generation_id: string;
-  project_id: string | null;
+  run_id: string;
+  workspace_id: string | null;
   user_id: string | null;
   is_refinement: boolean;
   call_index: number;
@@ -147,7 +147,7 @@ export interface CreditsChargedTotal {
 
 /**
  * One usage_events row in a time window — a CANDIDATE for correlating to a
- * generation. usage_events carries no generation_id (see llm-usage.service.ts
+ * generation. usage_events carries no run_id (see llm-usage.service.ts
  * for why), so this is deliberately not called a "match" here.
  */
 export interface UsageEventCandidate {
@@ -159,8 +159,8 @@ export interface UsageEventCandidate {
 }
 
 const COLS = [
-  'generation_id',
-  'project_id',
+  'run_id',
+  'workspace_id',
   'user_id',
   'is_refinement',
   'call_index',
@@ -212,8 +212,8 @@ export class LlmUsageRepository {
       const tuples = chunk.map((r, idx) => {
         const base = idx * COLS.length;
         values.push(
-          r.generation_id,
-          r.project_id,
+          r.run_id,
+          r.workspace_id,
           r.user_id,
           r.is_refinement,
           r.call_index,
@@ -244,7 +244,7 @@ export class LlmUsageRepository {
       const res = await this.db.query(
         `INSERT INTO llm_call_events (${COLS.join(', ')})
          VALUES ${tuples.join(', ')}
-         ON CONFLICT (generation_id, call_index) DO NOTHING`,
+         ON CONFLICT (run_id, call_index) DO NOTHING`,
         values,
       );
       inserted += res.rowCount ?? 0;
@@ -267,7 +267,7 @@ export class LlmUsageRepository {
       scope = ` AND user_id = $${params.length}`;
     }
     const res = await this.db.query(
-      `SELECT generation_id, project_id, user_id, is_refinement, call_index,
+      `SELECT run_id, workspace_id, user_id, is_refinement, call_index,
               agent, stage, provider, model, input_tokens, cached_input_tokens,
               cache_creation_tokens, prompt_tokens, completion_tokens, total_tokens,
               cost_usd::text AS cost_usd, latency_ms, finish_reason, is_fallback, call_ts,
@@ -277,7 +277,7 @@ export class LlmUsageRepository {
               -- dashboard cannot see is a column nobody checks.
               provider_gen_id, provider_name, served_model, cost_source
          FROM llm_call_events
-        WHERE generation_id = $1${scope}
+        WHERE run_id = $1${scope}
         ORDER BY call_index ASC`,
       params,
     );
@@ -302,7 +302,7 @@ export class LlmUsageRepository {
     const res = await this.db.query<{ call_index: number; provider_gen_id: string }>(
       `SELECT call_index, provider_gen_id
          FROM llm_call_events
-        WHERE generation_id = $1
+        WHERE run_id = $1
           AND provider_gen_id IS NOT NULL
           AND (cost_source IS NULL OR cost_source NOT IN ('provider', 'reconciled'))
         ORDER BY call_index ASC
@@ -315,7 +315,7 @@ export class LlmUsageRepository {
   /**
    * Write a reconciled cost onto one row and mark where it came from.
    *
-   * Scoped by `(generation_id, call_index)` — the ledger's unique key — so this
+   * Scoped by `(run_id, call_index)` — the ledger's unique key — so this
    * can never touch a row belonging to another generation. `cost_usd` is passed
    * as a DECIMAL STRING for the same reason the inserts do: `pg` sends JS
    * numbers through a float path and these values live in the sixth decimal.
@@ -329,7 +329,7 @@ export class LlmUsageRepository {
     const res = await this.db.query(
       `UPDATE llm_call_events
           SET cost_usd = $3::numeric, cost_source = 'reconciled'
-        WHERE generation_id = $1 AND call_index = $2`,
+        WHERE run_id = $1 AND call_index = $2`,
       params,
     );
     return res.rowCount ?? 0;
@@ -349,8 +349,8 @@ export class LlmUsageRepository {
     }
     params.push(limit);
     const res = await this.db.query<{
-      generation_id: string;
-      project_id: string | null;
+      run_id: string;
+      workspace_id: string | null;
       user_id: string | null;
       is_refinement: boolean;
       num_calls: number;
@@ -361,8 +361,8 @@ export class LlmUsageRepository {
       first_call_at: string | null;
       last_call_at: string | null;
     }>(
-      `SELECT generation_id,
-              MAX(project_id)               AS project_id,
+      `SELECT run_id,
+              MAX(workspace_id)               AS workspace_id,
               MAX(user_id)                  AS user_id,
               -- First ENGINE turn, not bool_or — see getGenerationTotals.
               COALESCE(
@@ -377,15 +377,15 @@ export class LlmUsageRepository {
               MIN(created_at)               AS first_call_at,
               MAX(created_at)               AS last_call_at
          FROM llm_call_events
-        WHERE project_id = $1${scope}
-        GROUP BY generation_id
+        WHERE workspace_id = $1${scope}
+        GROUP BY run_id
         ORDER BY MAX(created_at) DESC
         LIMIT $${params.length}`,
       params,
     );
     return res.rows.map((r) => ({
-      generationId: r.generation_id,
-      projectId: r.project_id,
+      generationId: r.run_id,
+      projectId: r.workspace_id,
       userId: r.user_id,
       isRefinement: r.is_refinement,
       numCalls: Number(r.num_calls),
@@ -416,7 +416,7 @@ export class LlmUsageRepository {
       scope = ` AND user_id = $${params.length}`;
     }
     const res = await this.db.query<{
-      project_id: string | null;
+      workspace_id: string | null;
       num_calls: number;
       is_refinement: boolean;
       input_tokens: string | null;
@@ -429,7 +429,7 @@ export class LlmUsageRepository {
       first_call_at: string | null;
       last_call_at: string | null;
     }>(
-      `SELECT MAX(project_id)                          AS project_id,
+      `SELECT MAX(workspace_id)                          AS workspace_id,
               COUNT(*)::int                             AS num_calls,
               -- THE FIRST ENGINE TURN WINS, not bool_or.
               --
@@ -470,14 +470,14 @@ export class LlmUsageRepository {
               MIN(COALESCE(call_ts, created_at))        AS first_call_at,
               MAX(COALESCE(call_ts, created_at))        AS last_call_at
          FROM llm_call_events
-        WHERE generation_id = $1${scope}`,
+        WHERE run_id = $1${scope}`,
       params,
     );
     const r = res.rows[0]!;
     const hasData = r.num_calls > 0;
     return {
       generationId,
-      projectId: r.project_id,
+      projectId: r.workspace_id,
       hasData,
       isRefinement: hasData ? r.is_refinement : null,
       numCalls: r.num_calls,
@@ -515,7 +515,7 @@ export class LlmUsageRepository {
       total_tokens: string | null;
       cost_usd: string | null;
     }>(
-      `SELECT COUNT(DISTINCT generation_id)::int        AS num_generations,
+      `SELECT COUNT(DISTINCT run_id)::int        AS num_generations,
               COUNT(*)::int                              AS num_calls,
               COALESCE(SUM(input_tokens), 0)::bigint     AS input_tokens,
               COALESCE(SUM(cached_input_tokens), 0)::bigint AS cached_input_tokens,
@@ -525,7 +525,7 @@ export class LlmUsageRepository {
               COALESCE(SUM(total_tokens), 0)::bigint     AS total_tokens,
               SUM(cost_usd)::text                        AS cost_usd
          FROM llm_call_events
-        WHERE project_id = $1${scope}`,
+        WHERE workspace_id = $1${scope}`,
       params,
     );
     const r = res.rows[0]!;
@@ -550,7 +550,7 @@ export class LlmUsageRepository {
     generationId: string,
     userId?: string | null,
   ): Promise<UsageBreakdownRow[]> {
-    return this.breakdownBy('model', 'generation_id', generationId, userId);
+    return this.breakdownBy('model', 'run_id', generationId, userId);
   }
 
   /**
@@ -564,7 +564,7 @@ export class LlmUsageRepository {
     generationId: string,
     userId?: string | null,
   ): Promise<UsageBreakdownRow[]> {
-    return this.breakdownBy('stage', 'generation_id', generationId, userId);
+    return this.breakdownBy('stage', 'run_id', generationId, userId);
   }
 
   /** Per-model totals across every generation in a project. */
@@ -572,7 +572,7 @@ export class LlmUsageRepository {
     projectId: string,
     userId?: string | null,
   ): Promise<UsageBreakdownRow[]> {
-    return this.breakdownBy('model', 'project_id', projectId, userId);
+    return this.breakdownBy('model', 'workspace_id', projectId, userId);
   }
 
   /** Per-stage totals across every generation in a project. */
@@ -580,13 +580,13 @@ export class LlmUsageRepository {
     projectId: string,
     userId?: string | null,
   ): Promise<UsageBreakdownRow[]> {
-    return this.breakdownBy('stage', 'project_id', projectId, userId);
+    return this.breakdownBy('stage', 'workspace_id', projectId, userId);
   }
 
   /** Shared GROUP BY implementation for the model/stage breakdowns above. */
   private async breakdownBy(
     column: 'model' | 'stage',
-    scopeColumn: 'generation_id' | 'project_id',
+    scopeColumn: 'run_id' | 'workspace_id',
     scopeValue: string,
     userId?: string | null,
   ): Promise<UsageBreakdownRow[]> {
@@ -631,7 +631,7 @@ export class LlmUsageRepository {
 
   // ─── Credits charged (usage_events — what the user was BILLED) ──────────────
   //
-  // Since migration 058, usage_events carries `generation_id` and a generation's
+  // Since migration 058, usage_events carries `run_id` and a generation's
   // billing row is an EXACT lookup (`getUsageEventByGeneration` below).
   //
   // Rows written before 058 have it NULL, so the old best-effort correlation —
@@ -668,7 +668,7 @@ export class LlmUsageRepository {
     }>(
       `SELECT id, action_type, credits_charged, billed_via, created_at
          FROM usage_events
-        WHERE generation_id = $1${scope}
+        WHERE run_id = $1${scope}
         ORDER BY created_at ASC
         LIMIT 1`,
       params,
@@ -699,7 +699,7 @@ export class LlmUsageRepository {
       `SELECT COALESCE(SUM(credits_charged), 0)::bigint AS credits_charged,
               COUNT(*)::int                              AS num_events
          FROM usage_events
-        WHERE project_id = $1${scope}`,
+        WHERE workspace_id = $1${scope}`,
       params,
     );
     const r = res.rows[0]!;
@@ -724,24 +724,24 @@ export class LlmUsageRepository {
       scope = ` AND user_id = $${params.length}`;
     }
     const res = await this.db.query<{
-      generation_id: string;
+      run_id: string;
       id: string;
       action_type: string;
       credits_charged: number;
       billed_via: string;
       created_at: string;
     }>(
-      `SELECT generation_id, id, action_type, credits_charged, billed_via, created_at
+      `SELECT run_id, id, action_type, credits_charged, billed_via, created_at
          FROM usage_events
-        WHERE generation_id = ANY($1::uuid[])${scope}
+        WHERE run_id = ANY($1::uuid[])${scope}
         ORDER BY created_at ASC`,
       params,
     );
     for (const r of res.rows) {
       // ORDER BY created_at ASC + first-write-wins ⇒ the EARLIEST row for a
       // generation is the one kept, matching the single-row lookup's LIMIT 1.
-      if (out.has(r.generation_id)) continue;
-      out.set(r.generation_id, {
+      if (out.has(r.run_id)) continue;
+      out.set(r.run_id, {
         id: r.id,
         actionType: r.action_type,
         creditsCharged: Number(r.credits_charged),
@@ -780,7 +780,7 @@ export class LlmUsageRepository {
     }>(
       `SELECT id, action_type, credits_charged, billed_via, created_at
          FROM usage_events
-        WHERE project_id = $1
+        WHERE workspace_id = $1
           AND created_at >= $2::timestamptz
           AND created_at <= $3::timestamptz${scope}
         ORDER BY created_at ASC`,

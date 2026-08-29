@@ -220,7 +220,7 @@ function drive(over: Record<string, unknown>, repo: FakeRepo): Promise<unknown> 
     engine: 'web',
     platform: 'web',
     projectId: 'p1',
-    generationId: 'g1',
+    runId: 'g1',
     userId: 'u1',
     prompt: 'build it',
     outputDir: '/app',

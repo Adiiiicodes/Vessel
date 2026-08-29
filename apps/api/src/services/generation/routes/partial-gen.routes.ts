@@ -44,7 +44,7 @@ import { writeSseHeaders, startSseHeartbeat } from '../utils/sse-persist.util.js
 function rowToSessionResponse(row: PartialGenSessionRow): SessionResponse {
     return {
         id: row.id,
-        project_id: row.project_id,
+        project_id: row.workspace_id,
         mode: row.mode,
         user_prompt: row.user_prompt,
         // Backfill fields a spec persisted before `sourceData` / `ItemColor.textColor`
@@ -65,7 +65,7 @@ function rowToSessionResponse(row: PartialGenSessionRow): SessionResponse {
         confirmed_spec: row.confirmed_spec,
         delivery: row.delivery,
         error: row.error,
-        generation_id: row.generation_id,
+        generation_id: row.run_id,
         // Non-null exactly when interviewing has converged but scope isn't
         // confirmed yet — masked once the session moves past 'interviewing'
         // (e.g. scope_confirmed) so a stale marker from an earlier round never
@@ -121,7 +121,7 @@ export async function partialGenRoutes(fastify: FastifyInstance): Promise<void> 
             const sessionMode = mode ?? 'extend';
 
             // Create the owning project up front so existing container / preview /
-            // billing machinery keys off project_id from the start.
+            // billing machinery keys off workspace_id from the start.
             const project = await projectsRepo.createProject({
                 userId,
                 title: source_repo_full_name,
@@ -161,7 +161,7 @@ export async function partialGenRoutes(fastify: FastifyInstance): Promise<void> 
 
             return reply.status(201).send({
                 session_id: session.id,
-                project_id: session.project_id,
+                project_id: session.workspace_id,
                 status: session.status,
             });
         },
@@ -310,15 +310,15 @@ export async function partialGenRoutes(fastify: FastifyInstance): Promise<void> 
 
             // Look up the session first so the phraser call can be attributed to
             // its generation — submitUnderstanding loads the session again
-            // internally, but the recorder needs generation_id before the
-            // phraser runs. analyze() always sets generation_id before a session
+            // internally, but the recorder needs run_id before the
+            // phraser runs. analyze() always sets run_id before a session
             // can reach 'analyzed' (required to get here), but guard anyway
             // rather than ever attribute to an invented id.
             const guardSession = await svc.getSession(request.params.id, userId);
-            const sideCalls = guardSession?.generation_id
+            const sideCalls = guardSession?.run_id
                 ? new SideCallRecorder({
-                      generationId: guardSession.generation_id,
-                      projectId: guardSession.project_id,
+                      generationId: guardSession.run_id,
+                      projectId: guardSession.workspace_id,
                       userId,
                       isRefinement: false,
                   })
@@ -380,10 +380,10 @@ export async function partialGenRoutes(fastify: FastifyInstance): Promise<void> 
 
             // Same attribution as /understanding above.
             const guardSession = await svc.getSession(request.params.id, userId);
-            const sideCalls = guardSession?.generation_id
+            const sideCalls = guardSession?.run_id
                 ? new SideCallRecorder({
-                      generationId: guardSession.generation_id,
-                      projectId: guardSession.project_id,
+                      generationId: guardSession.run_id,
+                      projectId: guardSession.workspace_id,
                       userId,
                       isRefinement: false,
                   })
@@ -493,15 +493,15 @@ export async function partialGenRoutes(fastify: FastifyInstance): Promise<void> 
             //    so it would leave the container running. deleteProjectContainer
             //    stops+removes regardless of status, guaranteeing no leak. The warm
             //    pool already refilled on claim, so the target is maintained.
-            if (session.generation_id) {
+            if (session.run_id) {
                 await fastify.sandboxPipeline
-                    .cancelGeneration(session.project_id, session.generation_id)
+                    .cancelGeneration(session.workspace_id, session.run_id)
                     .catch((err: unknown) =>
                         request.log.warn({ err, sessionId: session.id }, 'partial_gen_cancel_state_failed'),
                     );
             }
             await fastify.containerService
-                .deleteProjectContainer(session.project_id)
+                .deleteProjectContainer(session.workspace_id)
                 .catch((err: unknown) =>
                     request.log.warn({ err, sessionId: session.id }, 'partial_gen_cancel_delete_failed'),
                 );
@@ -542,17 +542,17 @@ export async function partialGenRoutes(fastify: FastifyInstance): Promise<void> 
 
             // Preview cookie — set BEFORE the SSE headers so writeSseHeaders copies it
             // onto the raw response (the SSE writeHead bypasses Fastify's onSend, so a
-            // queued setCookie would never reach the browser). Keyed by project_id.
+            // queued setCookie would never reach the browser). Keyed by workspace_id.
             const ttlSeconds = fastify.config.docker.containerTtlMinutes * 60;
             const previewToken = signPreviewToken(
-                session.project_id,
+                session.workspace_id,
                 userId,
                 Date.now() + ttlSeconds * 1000,
                 fastify.config.docker.previewTokenSecret,
             );
             void reply.header(
                 'Set-Cookie',
-                `${previewCookieName(session.project_id)}=${previewToken}; Domain=.microdolphin.com; Path=/; Max-Age=${ttlSeconds}; HttpOnly; Secure; SameSite=None`,
+                `${previewCookieName(session.workspace_id)}=${previewToken}; Domain=.microdolphin.com; Path=/; Max-Age=${ttlSeconds}; HttpOnly; Secure; SameSite=None`,
             );
 
             const llmEnv: Record<string, string> = {};
@@ -574,15 +574,15 @@ export async function partialGenRoutes(fastify: FastifyInstance): Promise<void> 
             // the /projects/[id] page's live feed + timeline see a convert run.
             // The generation id was minted by analyze and persisted on the session
             // row (setGenerationId), and svc.generate reuses it verbatim
-            // (`session.generation_id ?? randomUUID()`), so reading it here needs
+            // (`session.run_id ?? randomUUID()`), so reading it here needs
             // no service change — and generate is only reachable from
             // scope_confirmed/generated/generation_failed, all of which are past
             // analyze. It stays null-tolerant anyway: a null just leaves the
             // durable rows untagged rather than breaking the run.
             const replayBridge = createReplayBridge(
                 replayBuffer,
-                session.project_id,
-                session.generation_id,
+                session.workspace_id,
+                session.run_id,
             );
             // Buffer every frame (with a monotonic id) for Last-Event-ID replay.
             const recorder = createSseRecorder(
@@ -597,7 +597,7 @@ export async function partialGenRoutes(fastify: FastifyInstance): Promise<void> 
                 if (sseStarted) return;
                 sseStarted = true;
                 writeSseHeaders(reply);
-                writeSse('project', { projectId: session.project_id, engine: projectEngine });
+                writeSse('project', { projectId: session.workspace_id, engine: projectEngine });
             };
             // Forward Anton's real structured events verbatim (one data: line per
             // source line) so the live agent feed renders; skip terminal lifecycle
@@ -652,8 +652,8 @@ export async function partialGenRoutes(fastify: FastifyInstance): Promise<void> 
                 try {
                     const gate = await runPreBuildQuestionGate(
                         convertUserPrompt,
-                        session.project_id,
-                        session.generation_id,
+                        session.workspace_id,
+                        session.run_id,
                         {
                             redis: fastify.redis,
                             log: request.log,
@@ -820,7 +820,7 @@ export async function partialGenRoutes(fastify: FastifyInstance): Promise<void> 
             }
             try {
                 // Resolve the still-warm container holding /app (+ .git) for the diff.
-                const containerRow = await fastify.containerService.getProjectContainerRow(session.project_id);
+                const containerRow = await fastify.containerService.getProjectContainerRow(session.workspace_id);
                 if (!containerRow) {
                     throw new AppError('No live container for this project — the generated workspace is no longer warm', {
                         code: 'PARTIAL_GEN_CONTAINER_GONE',
@@ -831,7 +831,7 @@ export async function partialGenRoutes(fastify: FastifyInstance): Promise<void> 
                 const exec = (cmd: string): Promise<{ stdout: string }> =>
                     fastify.containerService.execCapture(containerId, cmd).then((r) => ({ stdout: r.stdout }));
                 const snapshot = (): Promise<Buffer> =>
-                    fastify.containerService.snapshotArtifact(session.project_id);
+                    fastify.containerService.snapshotArtifact(session.workspace_id);
 
                 const result = await svc.deliver(session_id, userId, {
                     ...(pr_title ? { prTitle: pr_title } : {}),

@@ -26,7 +26,7 @@ const usage = {
 
 describe('SideCallRecorder', () => {
   it('uses negative call indices so it cannot collide with the engine ledger', () => {
-    // llm_call_events has a UNIQUE index on (generation_id, call_index) and the
+    // llm_call_events has a UNIQUE index on (run_id, call_index) and the
     // engine owns 0..N. A colliding index is dropped by ON CONFLICT DO NOTHING,
     // which would turn a reporting gap into one that also looks fixed.
     const r = new SideCallRecorder(ctx);
@@ -43,7 +43,7 @@ describe('SideCallRecorder', () => {
   // THE BUG. One generation gets TWO recorders: the pipeline's (vision pre-pass,
   // image/media planners, post-gen summary) and the end-of-stream one that logs
   // the project TITLE call. Both started at -1. The second one's rows therefore
-  // hit the (generation_id, call_index) unique index and were dropped by ON
+  // hit the (run_id, call_index) unique index and were dropped by ON
   // CONFLICT DO NOTHING — silently, because a dropped row is not an error.
   //
   // Verified in production: for generations d2c13c7d and 5dfc2d2f the title
@@ -163,8 +163,8 @@ describe('SideCallRecorder', () => {
     const r = new SideCallRecorder({ ...ctx, isRefinement: true });
     r.record('questions_gate', usage);
     expect(r.drain()[0]).toMatchObject({
-      generation_id: 'gen-1',
-      project_id: 'proj-1',
+      run_id: 'gen-1',
+      workspace_id: 'proj-1',
       user_id: 'user-1',
       is_refinement: true,
     });

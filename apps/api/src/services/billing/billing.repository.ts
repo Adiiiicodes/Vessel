@@ -1010,7 +1010,7 @@ export class BillingRepository {
     const id = randomUUID();
     const result = await exec.query<UsageEventRecord>(
       `INSERT INTO usage_events (
-         id, user_id, app_id, project_id, generation_id, action_type,
+         id, user_id, app_id, workspace_id, run_id, action_type,
          revision_number, base_credits, payg_multiplier_applied,
          credits_charged, billed_via,
          llm_main_cost_cents, llm_summary_cost_cents, llm_classifier_cost_cents,
@@ -1020,7 +1020,7 @@ export class BillingRepository {
        )
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
                $11, $12, $13, $14, $15, $16, $17, $18, NOW())
-       RETURNING id, user_id, app_id, project_id, generation_id, action_type,
+       RETURNING id, user_id, app_id, workspace_id, run_id, action_type,
                  revision_number, base_credits, payg_multiplier_applied,
                  credits_charged, billed_via,
                  llm_main_cost_cents, llm_summary_cost_cents, llm_classifier_cost_cents,
@@ -1073,7 +1073,7 @@ export class BillingRepository {
     client: PoolClient,
   ): Promise<UsageEventRecord | null> {
     const result = await client.query<UsageEventRecord>(
-      `SELECT id, user_id, app_id, project_id, generation_id, action_type,
+      `SELECT id, user_id, app_id, workspace_id, run_id, action_type,
               revision_number, base_credits, payg_multiplier_applied,
               credits_charged, billed_via,
               llm_main_cost_cents, llm_summary_cost_cents, llm_classifier_cost_cents,
@@ -1081,7 +1081,7 @@ export class BillingRepository {
               estimate_cents, estimate_source,
               created_at
        FROM usage_events
-       WHERE user_id = $1 AND generation_id = $2 AND action_type = $3
+       WHERE user_id = $1 AND run_id = $2 AND action_type = $3
        ORDER BY created_at ASC
        LIMIT 1`,
       [userId, generationId, actionType],
@@ -1140,7 +1140,7 @@ export class BillingRepository {
        FROM (
          SELECT llm_main_cost_cents
          FROM usage_events
-         WHERE project_id = $1
+         WHERE workspace_id = $1
            AND llm_main_cost_cents IS NOT NULL
          ORDER BY created_at DESC
          LIMIT $2
@@ -1179,7 +1179,7 @@ export class BillingRepository {
        FROM (
          SELECT llm_main_cost_cents
          FROM usage_events
-         WHERE project_id = $1
+         WHERE workspace_id = $1
            AND llm_main_cost_cents IS NOT NULL
          ORDER BY created_at DESC
          LIMIT $2

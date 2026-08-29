@@ -418,9 +418,9 @@ export class PartialGenService {
         let prepared: Awaited<ReturnType<SandboxPipelineService['prepareForGeneration']>>;
         try {
             prepared = await this.deps.pipeline.prepareForGeneration({
-                projectId: session.project_id,
+                projectId: session.workspace_id,
                 userId,
-                generationId,
+                runId: generationId,
                 partial: {
                     repoFullName,
                     branch,
@@ -441,7 +441,7 @@ export class PartialGenService {
         // Cooperative cancel: the clone holds a warm container now, so a cancel
         // arriving here tears it down (it is registered) before the expensive
         // introspection run.
-        await this.cancelGate(abortSignal, session.project_id);
+        await this.cancelGate(abortSignal, session.workspace_id);
 
         onPhase('detecting');
         onPhase('mapping');
@@ -457,7 +457,7 @@ export class PartialGenService {
 
         // Cancel gate before the runtime introspection (install → boot → probe),
         // the longest leg of analyze — skip it entirely once aborted.
-        await this.cancelGate(abortSignal, session.project_id);
+        await this.cancelGate(abortSignal, session.workspace_id);
 
         // B-M2-05 — runtime augmentation: while the analyze container is still
         // warm and holds the cloned /app, RUN the repo to confirm reality
@@ -498,7 +498,7 @@ export class PartialGenService {
             // cannot construct this itself.
             const sideCalls = new SideCallRecorder({
                 generationId,
-                projectId: session.project_id,
+                projectId: session.workspace_id,
                 userId,
                 isRefinement: false,
             });
@@ -629,7 +629,7 @@ export class PartialGenService {
             // credit row when the value is > 0, so a summary carrying 0 meant the
             // user was asked to commit without ever being shown a price.
             const base = assembleSpec({ analysis, overrides: input.overrides, gap: input.gap, answers: [] });
-            const check = await this.estimateSpecCredits(userId, session.project_id, base);
+            const check = await this.estimateSpecCredits(userId, session.workspace_id, base);
             const spec = PartialGenService.withEstimate(base, check);
             await this.repo.setConvergedSummary(sessionId, userId, spec.summary);
             return { status: 'interviewing', questions: [], specSummary: spec.summary, done: true };
@@ -711,7 +711,7 @@ export class PartialGenService {
             // Same as the early-exit path: stamp the credit estimate so the confirm
             // view can show a price BEFORE the user commits, not only after.
             const base = assembleSpec({ analysis, overrides, gap, answers: merged });
-            const check = await this.estimateSpecCredits(userId, session.project_id, base);
+            const check = await this.estimateSpecCredits(userId, session.workspace_id, base);
             const spec = PartialGenService.withEstimate(base, check);
             await this.repo.setConvergedSummary(sessionId, userId, spec.summary);
             return { status: 'interviewing', questions: [], specSummary: spec.summary, done: true };
@@ -809,7 +809,7 @@ export class PartialGenService {
         // with a zero estimate (the wallet lock at deduction is authoritative).
         // A billing outage must not block confirm — a null preflight falls through
         // with a zero estimate; the wallet lock at deduction time is the real gate.
-        const check = await this.estimateSpecCredits(userId, session.project_id, baseSpec);
+        const check = await this.estimateSpecCredits(userId, session.workspace_id, baseSpec);
         if (check && !check.has_enough_balance) {
             throw new AppError('Insufficient credits to start this generation. Please top up.', {
                 code: 'INSUFFICIENT_CREDITS',
@@ -910,7 +910,7 @@ export class PartialGenService {
             try {
                 check = await this.deps.billing.estimateAndCheckWallet({
                     userId,
-                    projectId: session.project_id,
+                    projectId: session.workspace_id,
                     ...(prompt.length > 0 ? { prompt } : {}),
                 });
             } catch {
@@ -1029,7 +1029,7 @@ export class PartialGenService {
             });
         }
 
-        const generationId = session.generation_id ?? randomUUID();
+        const generationId = session.run_id ?? randomUUID();
         // Shared SSE relay + cancel spread for both modes.
         const cbSpread = {
             ...(cb.onChunk ? { onChunk: cb.onChunk } : {}),
@@ -1047,9 +1047,9 @@ export class PartialGenService {
                 // promptNeedsDatabase picks web vs web-db). The source clone is not
                 // needed at generate time — the ConversionSpec carries everything.
                 result = await pipeline.runGenerationInWarmContainer({
-                    projectId: session.project_id,
+                    projectId: session.workspace_id,
                     userId,
-                    generationId,
+                    runId: generationId,
                     platform: convertGen.platform,
                     prompt: convertGen.prompt + (cb.promptSuffix ?? ''),
                     llmEnv: cb.llmEnv,
@@ -1078,9 +1078,9 @@ export class PartialGenService {
                 }
                 const installationToken = token;
                 result = await pipeline.runGenerationInWarmContainer({
-                    projectId: session.project_id,
+                    projectId: session.workspace_id,
                     userId,
-                    generationId,
+                    runId: generationId,
                     prompt: buildGenPrompt(ctx.confirmedSpec),
                     llmEnv: cb.llmEnv,
                     // D1 — a backend gap (pairing A `web_backend` / pairing C
@@ -1103,11 +1103,11 @@ export class PartialGenService {
                 });
             }
         } catch (err) {
-            await this.failGeneration(sessionId, userId, session.project_id, err);
+            await this.failGeneration(sessionId, userId, session.workspace_id, err);
             throw err;
         }
 
-        return this.finalizeGenerateResult(sessionId, userId, session.project_id, generationId, result);
+        return this.finalizeGenerateResult(sessionId, userId, session.workspace_id, generationId, result);
     }
 
     /**
@@ -1298,7 +1298,7 @@ export class PartialGenService {
                     ? {
                           log: this.deps.log.child({
                               sessionId,
-                              projectId: session.project_id,
+                              projectId: session.workspace_id,
                               mode: 'partial',
                           }),
                       }
@@ -1320,7 +1320,7 @@ export class PartialGenService {
 
             const pushed = await github.pushToBranch({
                 userId,
-                projectId: session.project_id,
+                projectId: session.workspace_id,
                 baseSha,
                 gap: spec.partial_scope,
                 slug,
@@ -1331,7 +1331,7 @@ export class PartialGenService {
 
             const delivery = await github.openPullRequest({
                 userId,
-                projectId: session.project_id,
+                projectId: session.workspace_id,
                 head: pushed.branch,
                 base: session.source_branch ?? 'main',
                 title,
@@ -1404,7 +1404,7 @@ export class PartialGenService {
                 this.deps.log?.info(
                     {
                         sessionId,
-                        projectId: session.project_id,
+                        projectId: session.workspace_id,
                         mode: 'convert',
                         count: droppedPlatform.length,
                         byRule: droppedByRule,
@@ -1431,7 +1431,7 @@ export class PartialGenService {
             // Create the target repo (createRepository links it to the project — for
             // a convert session it is the ONLY repo linked, since the route skips the
             // source-repo link, so the subsequent pushCode resolves it unambiguously).
-            const repo = await github.createRepository(userId, session.project_id, {
+            const repo = await github.createRepository(userId, session.workspace_id, {
                 name: `${sourceName}-${targetSuffix}`,
                 description,
                 isPrivate: true,
@@ -1440,7 +1440,7 @@ export class PartialGenService {
 
             const pushed = await github.pushCode(
                 userId,
-                session.project_id,
+                session.workspace_id,
                 fileMap,
                 `Initial commit — converted from ${sourceLabel}`,
             );

@@ -20,17 +20,17 @@ import {
 
 async function createProject(pool: Pool, userId: string): Promise<string> {
   const { rows } = await pool.query<{ id: string }>(
-    `INSERT INTO projects (user_id, title, status) VALUES ($1, 'usage test', 'ready') RETURNING id`,
+    `INSERT INTO workspaces (user_id, title, status) VALUES ($1, 'usage test', 'ready') RETURNING id`,
     [userId],
   );
   return rows[0]!.id;
 }
 
 function callRow(
-  over: Partial<LlmCallRow> & { generation_id: string; call_index: number },
+  over: Partial<LlmCallRow> & { run_id: string; call_index: number },
 ): LlmCallRow {
   return {
-    project_id: null,
+    workspace_id: null,
     user_id: null,
     is_refinement: false,
     agent: null,
@@ -86,9 +86,9 @@ describe.skipIf(!TEST_DB_URL)('LlmUsageRepository', () => {
       // reveals drift if summed as JS floats instead of Postgres NUMERIC.
       const rows: LlmCallRow[] = Array.from({ length: 37 }, (_, i) =>
         callRow({
-          generation_id: genId,
+          run_id: genId,
           call_index: i,
-          project_id: projectId,
+          workspace_id: projectId,
           user_id: userId,
           cost_usd: '0.000003',
           prompt_tokens: 10,
@@ -112,9 +112,9 @@ describe.skipIf(!TEST_DB_URL)('LlmUsageRepository', () => {
       const otherUserId = await createTestUser(pool);
       await repo.insertCallEvents([
         callRow({
-          generation_id: genId,
+          run_id: genId,
           call_index: 0,
-          project_id: projectId,
+          workspace_id: projectId,
           user_id: userId,
           is_refinement: true,
           cost_usd: '0.05',
@@ -143,23 +143,23 @@ describe.skipIf(!TEST_DB_URL)('LlmUsageRepository', () => {
       const genId = randomUUID();
       await repo.insertCallEvents([
         callRow({
-          generation_id: genId,
+          run_id: genId,
           call_index: -1,
-          project_id: projectId,
+          workspace_id: projectId,
           user_id: userId,
           is_refinement: false,
         }),
         callRow({
-          generation_id: genId,
+          run_id: genId,
           call_index: 0,
-          project_id: projectId,
+          workspace_id: projectId,
           user_id: userId,
           is_refinement: false,
         }),
         callRow({
-          generation_id: genId,
+          run_id: genId,
           call_index: 25,
-          project_id: projectId,
+          workspace_id: projectId,
           user_id: userId,
           is_refinement: true,
         }),
@@ -181,23 +181,23 @@ describe.skipIf(!TEST_DB_URL)('LlmUsageRepository', () => {
       const genId = randomUUID();
       await repo.insertCallEvents([
         callRow({
-          generation_id: genId,
+          run_id: genId,
           call_index: -1,
-          project_id: projectId,
+          workspace_id: projectId,
           user_id: userId,
           is_refinement: false,
         }),
         callRow({
-          generation_id: genId,
+          run_id: genId,
           call_index: 0,
-          project_id: projectId,
+          workspace_id: projectId,
           user_id: userId,
           is_refinement: true,
         }),
         callRow({
-          generation_id: genId,
+          run_id: genId,
           call_index: 6,
-          project_id: projectId,
+          workspace_id: projectId,
           user_id: userId,
           is_refinement: true,
         }),
@@ -214,16 +214,16 @@ describe.skipIf(!TEST_DB_URL)('LlmUsageRepository', () => {
       const genId = randomUUID();
       await repo.insertCallEvents([
         callRow({
-          generation_id: genId,
+          run_id: genId,
           call_index: -2,
-          project_id: projectId,
+          workspace_id: projectId,
           user_id: userId,
           is_refinement: true,
         }),
         callRow({
-          generation_id: genId,
+          run_id: genId,
           call_index: -1,
-          project_id: projectId,
+          workspace_id: projectId,
           user_id: userId,
           is_refinement: true,
         }),
@@ -238,8 +238,8 @@ describe.skipIf(!TEST_DB_URL)('LlmUsageRepository', () => {
     it('groups untagged (NULL stage) rows together', async () => {
       const genId = randomUUID();
       await repo.insertCallEvents([
-        callRow({ generation_id: genId, call_index: 0, project_id: projectId, cost_usd: '0.01' }),
-        callRow({ generation_id: genId, call_index: 1, project_id: projectId, cost_usd: '0.02' }),
+        callRow({ run_id: genId, call_index: 0, workspace_id: projectId, cost_usd: '0.01' }),
+        callRow({ run_id: genId, call_index: 1, workspace_id: projectId, cost_usd: '0.02' }),
       ]);
       const byStage = await repo.getStageBreakdownByGeneration(genId);
       expect(byStage).toHaveLength(1);
@@ -254,7 +254,7 @@ describe.skipIf(!TEST_DB_URL)('LlmUsageRepository', () => {
       const genId = randomUUID();
       await repo.insertCallEvents([
         callRow({
-          generation_id: genId,
+          run_id: genId,
           call_index: 0,
           model: 'model-a',
           cost_usd: '0.10',
@@ -263,7 +263,7 @@ describe.skipIf(!TEST_DB_URL)('LlmUsageRepository', () => {
           total_tokens: 120,
         }),
         callRow({
-          generation_id: genId,
+          run_id: genId,
           call_index: 1,
           model: 'model-a',
           cost_usd: '0.05',
@@ -272,7 +272,7 @@ describe.skipIf(!TEST_DB_URL)('LlmUsageRepository', () => {
           total_tokens: 60,
         }),
         callRow({
-          generation_id: genId,
+          run_id: genId,
           call_index: 2,
           model: 'model-b',
           cost_usd: '0.20',
@@ -300,17 +300,17 @@ describe.skipIf(!TEST_DB_URL)('LlmUsageRepository', () => {
       const gen2 = randomUUID();
       await repo.insertCallEvents([
         callRow({
-          generation_id: gen1,
+          run_id: gen1,
           call_index: 0,
-          project_id: projectId,
+          workspace_id: projectId,
           user_id: userId,
           is_refinement: false,
           cost_usd: '1.000000',
         }),
         callRow({
-          generation_id: gen2,
+          run_id: gen2,
           call_index: 0,
-          project_id: projectId,
+          workspace_id: projectId,
           user_id: userId,
           is_refinement: true,
           cost_usd: '0.250000',
@@ -343,7 +343,7 @@ describe.skipIf(!TEST_DB_URL)('LlmUsageRepository', () => {
     }): Promise<string> {
       const { rows } = await pool.query<{ id: string }>(
         `INSERT INTO usage_events
-           (id, user_id, project_id, action_type, base_credits, credits_charged, billed_via, created_at)
+           (id, user_id, workspace_id, action_type, base_credits, credits_charged, billed_via, created_at)
          VALUES (uuid_generate_v4(), $1, $2, $3, $4, $4, 'monthly', $5)
          RETURNING id`,
         [userId, projectId, over.actionType, over.creditsCharged, over.createdAt],

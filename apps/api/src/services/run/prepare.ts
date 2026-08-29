@@ -35,7 +35,7 @@ import { runPhase } from './pipeline.js';
 import type { RunContext } from './run-context.js';
 
 /**
- * TTL for the gen:<generationId>:project Redis binding written at prepare
+ * TTL for the gen:<runId>:project Redis binding written at prepare
  * time. The /internal/figma/* routes require this binding, so it must outlive
  * the longest possible generation (workflow execution timeout is 30 min) with
  * a comfortable margin.
@@ -89,7 +89,7 @@ export type PrepareDeps = Pick<
 export interface PrepareSpec {
   projectId: string;
   userId: string;
-  generationId: string;
+  runId: string;
   figmaFileKey?: string | undefined;
   figmaNodeId?: string | undefined;
   /** Resolved image attachments to stage (optional — absent → zero behavior change). */
@@ -183,33 +183,33 @@ export async function runPreparePhase(
 ): Promise<PrepareResult> {
   const spec = input.spec;
   const out = await runPhase(input.ctx, 'prepare', async (): Promise<PrepareResult> => {
-    const { projectId, userId, generationId } = spec;
+    const { projectId, userId, runId } = spec;
     if (!deps.warmPool) {
       throw new Error('prepareForGeneration: warm pool not configured');
     }
 
     // Bind the generation to its project. The /internal/figma/* routes verify
     // this binding so a compromised container can't pass an arbitrary
-    // projectId+generationId pair to read another project's design data.
+    // projectId+runId pair to read another project's design data.
     // Best-effort write: a Redis hiccup degrades figma tool calls (401) but
     // must not fail the generation itself.
     await deps.redis
-      .setex(`gen:${generationId}:project`, GENERATION_PROJECT_BINDING_TTL_SECONDS, projectId)
+      .setex(`gen:${runId}:project`, GENERATION_PROJECT_BINDING_TTL_SECONDS, projectId)
       .catch((err: unknown) => {
-        deps.log.warn({ err, projectId, generationId }, 'generation_project_binding_write_failed');
+        deps.log.warn({ err, projectId, runId }, 'generation_project_binding_write_failed');
       });
 
     // Inverse binding (project → currently-active generation) so a cancel keyed
-    // by projectId (POST /projects/:id/cancel) can resolve the generationId it
-    // needs to cancel — the frontend doesn't always hold the generationId (e.g.
+    // by projectId (POST /projects/:id/cancel) can resolve the runId it
+    // needs to cancel — the frontend doesn't always hold the runId (e.g.
     // a first-generation handed off from the home page). A new generation for
     // the same project overwrites this; the shared TTL bounds staleness, and a
     // terminal cancel clears it (see cancelGeneration). Best-effort, same as
     // above.
     await deps.redis
-      .setex(`project:${projectId}:active_gen`, GENERATION_PROJECT_BINDING_TTL_SECONDS, generationId)
+      .setex(`project:${projectId}:active_gen`, GENERATION_PROJECT_BINDING_TTL_SECONDS, runId)
       .catch((err: unknown) => {
-        deps.log.warn({ err, projectId, generationId }, 'project_active_gen_binding_write_failed');
+        deps.log.warn({ err, projectId, runId }, 'project_active_gen_binding_write_failed');
       });
 
     const claimed = await deps.warmPool.claimContainer(projectId);
@@ -225,12 +225,12 @@ export async function runPreparePhase(
     const bridgeIp = endpoints?.host ?? null;
     const enginePorts = endpoints?.ports ?? { agent: deps.config.agent.opencodePort };
     deps.log.info(
-      { projectId, generationId, userId, containerId, previewPort, bridgeIp, enginePorts },
+      { projectId, runId, userId, containerId, previewPort, bridgeIp, enginePorts },
       'warm_container_claimed',
     );
     await deps.container.setState(projectId, {
       projectId,
-      generationId,
+      generationId: runId,
       userId,
       status: 'running',
       containerId,
@@ -276,7 +276,7 @@ export async function runPreparePhase(
     // must not see a previous generation's context, and a figma generation
     // must not accumulate old assets under the fresh staging.
     await deps.makeExec(containerId)('rm -rf /app/.figma').catch((err: unknown) => {
-      deps.log.warn({ err, projectId, generationId, containerId }, 'stale_figma_cleanup_failed');
+      deps.log.warn({ err, projectId, runId, containerId }, 'stale_figma_cleanup_failed');
     });
 
     // ── Partial App Generation: clone the user's repo into /app + analyze it ──
@@ -380,7 +380,7 @@ export async function runPreparePhase(
       deps.log.info(
         {
           projectId,
-          generationId,
+          runId,
           repo: spec.partial.repoFullName,
           branch: spec.partial.branch,
           baseSha: cloneResult.baseCommitSha,
@@ -412,7 +412,7 @@ export async function runPreparePhase(
         // ingest so the real content assets are (re)staged into public/ every
         // generation and the LLM's responsive page has working images.
         deps.log.info(
-          { projectId, generationId, containerId, fileKey: spec.figmaFileKey, nodeId: spec.figmaNodeId },
+          { projectId, runId, containerId, fileKey: spec.figmaFileKey, nodeId: spec.figmaNodeId },
           'figma_stage_skipped_faithful_cache',
         );
         // Inline the faithful design brief from the local cache (no Figma fetch).
@@ -421,7 +421,7 @@ export async function runPreparePhase(
       } else if (!deps.figma) {
         figmaWarning = 'Figma service is not wired on this worker — continuing without the design.';
         deps.log.warn(
-          { projectId, generationId, containerId },
+          { projectId, runId, containerId },
           'figma_stage_skipped_service_missing',
         );
       } else {
@@ -443,7 +443,7 @@ export async function runPreparePhase(
           figmaWarning =
             'Figma design could not be loaded right now — continuing the generation without it.';
           deps.log.warn(
-            { err, projectId, generationId, containerId, fileKey: spec.figmaFileKey, nodeId: spec.figmaNodeId },
+            { err, projectId, runId, containerId, fileKey: spec.figmaFileKey, nodeId: spec.figmaNodeId },
             'figma_stage_failed_continuing_without_design',
           );
         }
@@ -460,7 +460,7 @@ export async function runPreparePhase(
       if (!deps.attachmentService) {
         attachmentWarning = 'Attachment staging is not wired on this worker — continuing without the images.';
         deps.log.warn(
-          { projectId, generationId, containerId },
+          { projectId, runId, containerId },
           'attachment_stage_skipped_service_missing',
         );
       } else {
@@ -469,7 +469,7 @@ export async function runPreparePhase(
             deps.attachmentService.stageIntoContainer(
               containerId,
               projectId,
-              generationId,
+              runId,
               spec.attachments,
             ),
             ATTACHMENT_STAGE_DEADLINE_MS,
@@ -479,7 +479,7 @@ export async function runPreparePhase(
           attachmentWarning =
             'Attached images could not be loaded right now — continuing the generation without them.';
           deps.log.warn(
-            { err, projectId, generationId, containerId, count: spec.attachments.length },
+            { err, projectId, runId, containerId, count: spec.attachments.length },
             'attachment_stage_failed_continuing_without_images',
           );
         }

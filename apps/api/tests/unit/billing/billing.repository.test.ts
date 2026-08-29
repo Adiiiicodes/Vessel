@@ -341,7 +341,7 @@ describe('BillingRepository.insertUsageEvent()', () => {
 
     expect(bound['user_id']).toBe('user-99');
     expect(bound['app_id']).toBe('app-99');
-    expect(bound['project_id']).toBe('proj-99');
+    expect(bound['workspace_id']).toBe('proj-99');
     expect(bound['action_type']).toBe('revision');
     expect(bound['revision_number']).toBe(2);
     expect(bound['base_credits']).toBe(3);

@@ -28,12 +28,13 @@ const chatCompletionsMock = chatCompletions as unknown as ReturnType<typeof vi.f
 function makeMessage(role: 'user' | 'assistant', content: string): ProjectMessageRow {
     return {
         id: 'm1',
-        project_id: 'p1',
+        thread_id: 't1',
+        workspace_id: 'p1',
         role,
         content,
         stream_events: [],
     attachments: null,
-        generation_id: 'g1',
+        run_id: 'g1',
         created_at: new Date(),
     };
 }

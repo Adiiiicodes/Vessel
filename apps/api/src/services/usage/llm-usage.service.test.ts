@@ -157,23 +157,23 @@ describe('LlmUsageService.getBilledCreditsForGenerations (batch)', () => {
       source: 'correlation',
     });
     expect(result.get('gen2')).toMatchObject({ matched: false });
-    // A FIXED number of queries for the whole page — the exact generation_id
+    // A FIXED number of queries for the whole page — the exact run_id
     // lookup plus the correlation fallback — never one per generation. Two
     // generations here; the count must not scale with that.
     expect(pool.query).toHaveBeenCalledTimes(2);
   });
 
-  it('takes the exact generation_id row and never falls back to correlating it', async () => {
+  it('takes the exact run_id row and never falls back to correlating it', async () => {
     // The exact lookup answers for gen1, so the correlation must not be asked
     // about it — this is the whole point of migration 058. gen2 has no exact
     // row and no window, so it stays unmatched.
     const pool = {
       query: vi.fn(async (sql: string) =>
-        /generation_id = ANY/.test(sql)
+        /run_id = ANY/.test(sql)
           ? {
               rows: [
                 {
-                  generation_id: 'gen1',
+                  run_id: 'gen1',
                   id: 'ue-exact',
                   action_type: 'full_web_app',
                   credits_charged: 2,
@@ -216,7 +216,7 @@ describe('LlmUsageService.getBilledCreditsForGenerations (batch)', () => {
 
   it('still looks for exact rows when no generation has a call window', async () => {
     // A generation with no ledger window used to be unanswerable. Its billing
-    // row is now findable by generation_id alone.
+    // row is now findable by run_id alone.
     const pool = {
       query: vi.fn(async (_sql: string, _params?: unknown[]) => ({ rows: [], rowCount: 0 })),
     };
@@ -228,12 +228,12 @@ describe('LlmUsageService.getBilledCreditsForGenerations (batch)', () => {
     // The exact lookup, and ONLY the exact lookup — there is no window to
     // correlate against, so the second query must not be issued.
     expect(pool.query).toHaveBeenCalledTimes(1);
-    expect(pool.query.mock.calls[0]![0]).toMatch(/generation_id = ANY/);
+    expect(pool.query.mock.calls[0]![0]).toMatch(/run_id = ANY/);
   });
 });
 
 describe('LlmUsageService.getBilledCreditsForGeneration (exact)', () => {
-  it('returns the generation_id row without running the correlation query', async () => {
+  it('returns the run_id row without running the correlation query', async () => {
     const pool = {
       query: vi.fn(async (_sql: string, _params?: unknown[]) => ({
         rows: [
@@ -268,15 +268,15 @@ describe('LlmUsageService.getBilledCreditsForGeneration (exact)', () => {
       source: 'generation_id',
     });
     expect(pool.query).toHaveBeenCalledTimes(1);
-    expect(pool.query.mock.calls[0]![0]).toMatch(/WHERE generation_id = \$1/);
+    expect(pool.query.mock.calls[0]![0]).toMatch(/WHERE run_id = \$1/);
   });
 
   it('falls back to the time-window correlation for a pre-058 row', async () => {
-    // No generation_id on the row (billed before the column existed) ⇒ the
+    // No run_id on the row (billed before the column existed) ⇒ the
     // exact lookup finds nothing and the old heuristic still answers.
     const pool = {
       query: vi.fn(async (sql: string) =>
-        /WHERE generation_id = \$1/.test(sql)
+        /WHERE run_id = \$1/.test(sql)
           ? { rows: [], rowCount: 0 }
           : {
               rows: [

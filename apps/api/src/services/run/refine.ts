@@ -128,7 +128,7 @@ export async function runRefinementAstra(
     previewPort?: number | undefined;
     platform: AstraPlatform;
     projectId: string;
-    generationId: string;
+    runId: string;
     userId: string;
     prompt: string;
     /**
@@ -158,12 +158,12 @@ export async function runRefinementAstra(
       attachmentPaths = await deps.attachmentService.stageIntoContainer(
         spec.containerId,
         spec.projectId,
-        spec.generationId,
+        spec.runId,
         spec.attachments,
       );
     } catch (err) {
       deps.log.warn(
-        { err, projectId: spec.projectId, generationId: spec.generationId },
+        { err, projectId: spec.projectId, runId: spec.runId },
         'refine_attachment_stage_failed_continuing',
       );
     }
@@ -177,7 +177,7 @@ export async function runRefinementAstra(
       });
     } catch (err) {
       deps.log.warn(
-        { err, projectId: spec.projectId, generationId: spec.generationId },
+        { err, projectId: spec.projectId, runId: spec.runId },
         'refine_attachment_describe_failed_continuing',
       );
     }
@@ -205,7 +205,7 @@ export async function runRefinementAstra(
       );
     } catch (err) {
       deps.log.warn(
-        { err, projectId: spec.projectId, generationId: spec.generationId },
+        { err, projectId: spec.projectId, runId: spec.runId },
         'refine_attachment_verbatim_stage_failed_continuing',
       );
     }
@@ -219,7 +219,7 @@ export async function runRefinementAstra(
         ...(((): { onUsage?: (u: RecordedUsage) => void } => {
           const sink = deps.sideCallSink(
             {
-              generationId: spec.generationId,
+              runId: spec.runId,
               projectId: spec.projectId,
               userId: spec.userId,
               // This is the REFINE path, so its side calls belong to a
@@ -247,7 +247,7 @@ export async function runRefinementAstra(
       });
     } catch (err) {
       deps.log.warn(
-        { err, projectId: spec.projectId, generationId: spec.generationId },
+        { err, projectId: spec.projectId, runId: spec.runId },
         'refine_image_assets_failed_continuing',
       );
     }
@@ -286,13 +286,13 @@ export async function runRefinementAstra(
       if (promoted.promoted) {
         motionLevel = promoted.motionLevel;
         deps.log.info(
-          { projectId: spec.projectId, generationId: spec.generationId, match: promoted.match },
+          { projectId: spec.projectId, runId: spec.runId, match: promoted.match },
           'refine_three_d_intent_promoted_from_prompt',
         );
       }
     } catch (err) {
       deps.log.warn(
-        { err, projectId: spec.projectId, generationId: spec.generationId },
+        { err, projectId: spec.projectId, runId: spec.runId },
         'refine_motion_level_probe_failed_continuing',
       );
     }
@@ -321,7 +321,7 @@ export async function runRefinementAstra(
     if (!sceneMatchIsFallback(match)) {
       sceneMatchBlock = renderSceneMatchPrompt(match);
       deps.log.info(
-        { projectId: spec.projectId, generationId: spec.generationId, scene: match.scene },
+        { projectId: spec.projectId, runId: spec.runId, scene: match.scene },
         'refine_scene_match_injected',
       );
     }
@@ -348,7 +348,7 @@ export async function runRefinementAstra(
   const refineLayout = await deps.detectResumeLayout(spec.containerId, spec.projectId).catch(
     (err: unknown) => {
       deps.log.warn(
-        { err, projectId: spec.projectId, generationId: spec.generationId },
+        { err, projectId: spec.projectId, runId: spec.runId },
         'refine_layout_probe_failed_assuming_single',
       );
       return null;
@@ -374,7 +374,7 @@ export async function runRefinementAstra(
   deps.log.info(
     {
       projectId: spec.projectId,
-      generationId: spec.generationId,
+      runId: spec.runId,
       reason: reuse.reason,
       warmStart: !!reuse.resumeSessionId,
       primerChars: projectContext.length,
@@ -426,7 +426,7 @@ export async function runRefinementAstra(
       // "what did the user's edit request itself cost" had no answer.
       stage: 'astra_refine',
       projectId: spec.projectId,
-      generationId: spec.generationId,
+      runId: spec.runId,
       userId: spec.userId,
       prompt,
       outputDir: '/app',
@@ -448,7 +448,7 @@ export async function runRefinementAstra(
   // is worse than never having claimed a warm start. Rebuild cold and retry.
   if (res.resumeUnavailable) {
     deps.log.warn(
-      { projectId: spec.projectId, generationId: spec.generationId },
+      { projectId: spec.projectId, runId: spec.runId },
       'refine_warm_session_vanished_retrying_cold',
     );
     const coldContext = await buildProjectContextPrimer({
@@ -498,7 +498,7 @@ export async function runRefinementAstra(
       // still the right default (a needless restart costs every ordinary
       // refinement), but the uncertainty belongs in the log rather than nowhere.
       deps.log.warn(
-        { projectId: spec.projectId, generationId: spec.generationId },
+        { projectId: spec.projectId, runId: spec.runId },
         'refine_restart_decision_on_truncated_change_set',
       );
     }
@@ -507,7 +507,7 @@ export async function runRefinementAstra(
       deps.log.info(
         {
           projectId: spec.projectId,
-          generationId: spec.generationId,
+          runId: spec.runId,
           reason: decision.reason,
           targets: decision.targets,
           workDir: refineWebDir,
@@ -537,7 +537,7 @@ export async function runRefinementAstra(
         true,
       ).catch((err: unknown) =>
         deps.log.warn(
-          { err, projectId: spec.projectId, generationId: spec.generationId },
+          { err, projectId: spec.projectId, runId: spec.runId },
           'refine_backend_restart_failed',
         ),
       );
@@ -561,7 +561,7 @@ export async function runRefinementAstra(
           deps.log.warn(
             {
               projectId: spec.projectId,
-              generationId: spec.generationId,
+              runId: spec.runId,
               backendPort,
               backendLog: tail.slice(-1500),
             },
@@ -611,7 +611,7 @@ export async function runRefinementAstra(
         );
       } else {
         deps.log.warn(
-          { projectId: spec.projectId, generationId: spec.generationId },
+          { projectId: spec.projectId, runId: spec.runId },
           'refine_dev_server_restart_unhealthy_no_reload',
         );
         spec.onChunk?.('[preview] the dev server did not come back cleanly — reload manually\n');
@@ -636,7 +636,7 @@ export async function runRefinementAstra(
   let refineTruncationPending = res.truncated;
   if (refineTruncationPending) {
     deps.log.warn(
-      { projectId: spec.projectId, generationId: spec.generationId },
+      { projectId: spec.projectId, runId: spec.runId },
       'astra_refine_turn_truncated_routing_to_repair',
     );
   }
@@ -655,7 +655,7 @@ export async function runRefinementAstra(
       bridgeIp: spec.bridgeIp,
       port: spec.port,
       projectId: spec.projectId,
-      generationId: spec.generationId,
+      runId: spec.runId,
       userId: spec.userId,
       platform: spec.platform,
       engine: 'web',
@@ -680,7 +680,7 @@ export async function runRefinementAstra(
       abortSignal: spec.abortSignal,
     }).catch((err: unknown) => {
       deps.log.warn(
-        { err, projectId: spec.projectId, generationId: spec.generationId },
+        { err, projectId: spec.projectId, runId: spec.runId },
         'clean_build_gate_failed_continuing',
       );
       return null;
@@ -718,7 +718,7 @@ export async function runRefinementAstra(
   // into a recorder nobody drained: the spend was invisible AND the map leaked
   // one entry per refinement, so a long-lived process accumulated them for the
   // life of every project it touched.
-  await deps.flushPipelineSideCalls(spec.generationId, spec.projectId);
+  await deps.flushPipelineSideCalls(spec.runId, spec.projectId);
 
   // THE AUTHORITATIVE COST FRAME — for a REFINEMENT.
   //
@@ -739,7 +739,7 @@ export async function runRefinementAstra(
   let refineTotal: { llmUsd: number; tokens: RunTokenTotals } | undefined;
   if (deps.llmUsage) {
     try {
-      const totals = await deps.llmUsage.getGenerationTotals(spec.generationId);
+      const totals = await deps.llmUsage.getGenerationTotals(spec.runId);
       if (totals.hasData) {
         const engine = spec.platform === 'mobile' ? 'mobile' : 'web';
         const tokens: RunTokenTotals = {
@@ -774,7 +774,7 @@ export async function runRefinementAstra(
       }
     } catch (err) {
       deps.log.warn(
-        { err, projectId: spec.projectId, generationId: spec.generationId },
+        { err, projectId: spec.projectId, runId: spec.runId },
         'refine_cost_total_failed',
       );
     }
@@ -782,7 +782,7 @@ export async function runRefinementAstra(
 
   deps.logGenerationTerminal({
     projectId: spec.projectId,
-    generationId: spec.generationId,
+    runId: spec.runId,
     userId: spec.userId,
     reason: outcome === 'completed' ? 'completed' : outcome === 'cancelled' ? 'cancelled' : 'failed',
     startedAt: refineStartedAt,

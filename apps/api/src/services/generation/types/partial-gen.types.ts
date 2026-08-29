@@ -269,7 +269,7 @@ export interface SessionError {
 export interface PartialGenSessionRow {
     id: string;
     user_id: string;
-    project_id: string;
+    workspace_id: string;
     // 'extend' (default) or 'convert' — see SessionMode. Migration 037.
     mode: SessionMode;
     source_repo_full_name: string | null;
@@ -289,7 +289,7 @@ export interface PartialGenSessionRow {
     confirmed_spec: ConfirmedSpec | null;
     delivery: Delivery | null;
     error: SessionError | null;
-    generation_id: string | null;
+    run_id: string | null;
     // Set the moment the interview converges (questions:[] with a real spec
     // summary), cleared if the interview reopens for another round. Lets a
     // resumed 'interviewing' session distinguish "converged, awaiting confirm"

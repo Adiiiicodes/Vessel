@@ -27,7 +27,7 @@ export class ApkBuildRepository {
   async createBuild(projectId: string, userId: string): Promise<ApkBuildRow> {
     try {
       const { rows } = await this.db.query<ApkBuildRow>(
-        `INSERT INTO apk_builds (project_id, user_id, status)
+        `INSERT INTO apk_builds (workspace_id, user_id, status)
          VALUES ($1, $2, 'queued')
          RETURNING *`,
         [projectId, userId],
@@ -101,7 +101,7 @@ export class ApkBuildRepository {
   /** Latest build for a project (any status), newest first. */
   async getLatestForProject(projectId: string): Promise<ApkBuildRow | null> {
     const { rows } = await this.db.query<ApkBuildRow>(
-      `SELECT * FROM apk_builds WHERE project_id = $1 ORDER BY created_at DESC LIMIT 1`,
+      `SELECT * FROM apk_builds WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 1`,
       [projectId],
     );
     return rows[0] ?? null;

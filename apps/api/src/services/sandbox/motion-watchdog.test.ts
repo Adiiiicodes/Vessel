@@ -74,7 +74,7 @@ async function driveTurn(motionLevel: MotionLevel | undefined): Promise<DrivenGu
     platform: 'web',
     motionLevel,
     projectId: 'p1',
-    generationId: 'g1',
+    runId: 'g1',
     userId: 'u1',
     prompt: 'a landing page for a running shoe brand',
     outputDir: '/app',

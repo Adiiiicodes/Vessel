@@ -93,7 +93,7 @@ describe('ensureGenerationTerminal', () => {
 
     await h.svc.ensureGenerationTerminal({
       projectId: PROJECT,
-      generationId: GEN,
+      runId: GEN,
       userId: USER,
       reason: 'failed',
       startedAt: Date.now() - 1000,
@@ -101,7 +101,7 @@ describe('ensureGenerationTerminal', () => {
 
     const lines = h.terminalLines();
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatchObject({ projectId: PROJECT, generationId: GEN, reason: 'failed' });
+    expect(lines[0]).toMatchObject({ projectId: PROJECT, runId: GEN, reason: 'failed' });
   });
 
   it('reports the LEDGER total, not a perEngine sum of zero', async () => {
@@ -118,7 +118,7 @@ describe('ensureGenerationTerminal', () => {
 
     await h.svc.ensureGenerationTerminal({
       projectId: PROJECT,
-      generationId: GEN,
+      runId: GEN,
       userId: USER,
       reason: 'cancelled',
       startedAt: Date.now() - 1000,
@@ -153,13 +153,13 @@ describe('ensureGenerationTerminal', () => {
 
     // Seed a recorder so the flush has rows to write.
     const sink = (
-      svcSink(h.svc)({ generationId: GEN, projectId: PROJECT, userId: USER }, 'image_prepass')
+      svcSink(h.svc)({ runId: GEN, projectId: PROJECT, userId: USER }, 'image_prepass')
     );
     sink?.({ model: 'm', promptTokens: 10, completionTokens: 2, costUsd: 0.01 } as never);
 
     await h.svc.ensureGenerationTerminal({
       projectId: PROJECT,
-      generationId: GEN,
+      runId: GEN,
       userId: USER,
       reason: 'cancelled',
       startedAt: Date.now(),
@@ -176,7 +176,7 @@ describe('ensureGenerationTerminal', () => {
       h.svc as unknown as { logGenerationTerminal(i: Record<string, unknown>): void }
     ).logGenerationTerminal({
       projectId: PROJECT,
-      generationId: GEN,
+      runId: GEN,
       userId: USER,
       reason: 'completed',
       startedAt: Date.now(),
@@ -185,7 +185,7 @@ describe('ensureGenerationTerminal', () => {
 
     await h.svc.ensureGenerationTerminal({
       projectId: PROJECT,
-      generationId: GEN,
+      runId: GEN,
       userId: USER,
       reason: 'failed',
       startedAt: Date.now(),
@@ -202,13 +202,13 @@ describe('ensureGenerationTerminal', () => {
     const h = makeHarness();
 
     await h.svc.ensureGenerationTerminal({
-      projectId: PROJECT, generationId: 'gA', userId: USER, reason: 'failed', startedAt: Date.now(),
+      projectId: PROJECT, runId: 'gA', userId: USER, reason: 'failed', startedAt: Date.now(),
     });
     await h.svc.ensureGenerationTerminal({
-      projectId: PROJECT, generationId: 'gB', userId: USER, reason: 'cancelled', startedAt: Date.now(),
+      projectId: PROJECT, runId: 'gB', userId: USER, reason: 'cancelled', startedAt: Date.now(),
     });
 
-    expect(h.terminalLines().map((l) => l['generationId'])).toEqual(['gA', 'gB']);
+    expect(h.terminalLines().map((l) => l['runId'])).toEqual(['gA', 'gB']);
   });
 
   it('never throws when the ledger read fails — a log line cannot fail a run', async () => {
@@ -217,7 +217,7 @@ describe('ensureGenerationTerminal', () => {
 
     await expect(
       h.svc.ensureGenerationTerminal({
-        projectId: PROJECT, generationId: GEN, userId: USER, reason: 'failed', startedAt: Date.now(),
+        projectId: PROJECT, runId: GEN, userId: USER, reason: 'failed', startedAt: Date.now(),
       }),
     ).resolves.toBeUndefined();
 
@@ -230,13 +230,13 @@ describe('ensureGenerationTerminal', () => {
 function svcSink(
   svc: SandboxPipelineService,
 ): (
-  ctx: { generationId: string; projectId: string; userId: string },
+  ctx: { runId: string; projectId: string; userId: string },
   stage: string,
 ) => ((u: unknown) => void) | undefined {
   return (
     svc as unknown as {
       sideCallSink(
-        ctx: { generationId: string; projectId: string; userId: string },
+        ctx: { runId: string; projectId: string; userId: string },
         stage: string,
       ): ((u: unknown) => void) | undefined;
     }

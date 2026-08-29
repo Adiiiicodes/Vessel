@@ -480,7 +480,7 @@ describe('WalletService.deductCredits', () => {
 
     expect(getMockRepo().insertLedgerTransaction).toHaveBeenCalledWith(
       expect.objectContaining({
-        referenceType: 'generation',
+        referenceType: 'run',
         referenceId: 'gen-uuid-1',
       }),
     );
@@ -506,7 +506,7 @@ describe('WalletService.deductCredits', () => {
 
     expect(getMockRepo().insertLedgerTransaction).toHaveBeenCalledWith(
       expect.objectContaining({
-        referenceType: 'generation',
+        referenceType: 'run',
         referenceId: 'gen-uuid-2',
       }),
     );
@@ -550,7 +550,7 @@ describe('WalletService.deductCredits', () => {
       referenceId: string;
       metadata: Record<string, unknown>;
     };
-    expect(args.referenceType).toBe('generation');
+    expect(args.referenceType).toBe('run');
     expect(args.referenceId).toBe('gen-uuid-3');
     expect(args.metadata.app_id).toBe('app-uuid-1');
   });

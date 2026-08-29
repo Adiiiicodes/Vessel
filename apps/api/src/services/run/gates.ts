@@ -118,7 +118,7 @@ export async function enforceCleanBuild(
     bridgeIp: string | null;
     port: number;
     projectId: string;
-    generationId: string;
+    runId: string;
     userId: string;
     platform: AstraPlatform;
     engine: Lane;
@@ -208,7 +208,7 @@ export async function enforceCleanBuild(
   deps.log.info(
     {
       projectId: spec.projectId,
-      generationId: spec.generationId,
+      runId: spec.runId,
       workDir: spec.workDir,
       stack: detection?.stack ?? 'undetected',
       why: detection?.reason ?? 'the workspace snapshot could not be read',
@@ -310,7 +310,7 @@ export async function enforceCleanBuild(
         deps.log.error(
           {
             projectId: spec.projectId,
-            generationId: spec.generationId,
+            runId: spec.runId,
             containerId: spec.containerId,
             revivals,
           },
@@ -320,7 +320,7 @@ export async function enforceCleanBuild(
       }
       revivals++;
       deps.log.warn(
-        { projectId: spec.projectId, generationId: spec.generationId, revivals },
+        { projectId: spec.projectId, runId: spec.runId, revivals },
         'clean_build_gate_route_unreachable_reviving',
       );
       spec.onChunk?.('[verify] the dev server was not answering — restarting it and re-checking\n');
@@ -352,7 +352,7 @@ export async function enforceCleanBuild(
         deps.log.error(
           {
             projectId: spec.projectId,
-            generationId: spec.generationId,
+            runId: spec.runId,
             containerId: spec.containerId,
             revivals,
           },
@@ -371,7 +371,7 @@ export async function enforceCleanBuild(
     const extra = spec.extraFindings
       ? await spec.extraFindings().catch((err: unknown) => {
           deps.log.warn(
-            { err, projectId: spec.projectId, generationId: spec.generationId },
+            { err, projectId: spec.projectId, runId: spec.runId },
             'clean_build_extra_findings_failed',
           );
           return [] as CleanBuildFinding[];
@@ -393,7 +393,7 @@ export async function enforceCleanBuild(
     deps.log.info(
       {
         projectId: spec.projectId,
-        generationId: spec.generationId,
+        runId: spec.runId,
         attempt,
         clean: result.clean,
         skipped: result.skipped,
@@ -419,7 +419,7 @@ export async function enforceCleanBuild(
         deps.log.error(
           {
             projectId: spec.projectId,
-            generationId: spec.generationId,
+            runId: spec.runId,
             workDir: spec.workDir,
             harnessFailure: result.harnessFailure,
           },
@@ -431,7 +431,7 @@ export async function enforceCleanBuild(
       // exists to remove. Compilation succeeded; rendering is unknown.
       if (result.routeUnreachable) {
         deps.log.warn(
-          { projectId: spec.projectId, generationId: spec.generationId, revivals },
+          { projectId: spec.projectId, runId: spec.runId, revivals },
           'clean_build_gate_routes_unverified',
         );
         spec.onChunk?.(renderUnreachableRouteWarning());
@@ -455,7 +455,7 @@ export async function enforceCleanBuild(
       deps.log.warn(
         {
           projectId: spec.projectId,
-          generationId: spec.generationId,
+          runId: spec.runId,
           findings: result.findings,
         },
         'clean_build_gate_unresolved',
@@ -474,7 +474,7 @@ export async function enforceCleanBuild(
       platform: spec.platform,
       motionLevel: spec.motionLevel,
       projectId: spec.projectId,
-      generationId: spec.generationId,
+      runId: spec.runId,
       userId: spec.userId,
       prompt: renderRepairPrompt(result, attempt + 1, maxRepairs, spec.repairContext),
       stage: 'astra_repair',
@@ -503,7 +503,7 @@ export async function enforceCleanBuild(
       deps.log.warn(
         {
           projectId: spec.projectId,
-          generationId: spec.generationId,
+          runId: spec.runId,
           attempt,
           spendCapped: repair.spendCapped,
         },

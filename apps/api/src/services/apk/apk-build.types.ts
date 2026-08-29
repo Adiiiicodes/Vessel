@@ -30,7 +30,7 @@ export type ApkBuildVariant = 'release' | 'debug';
 /** Row shape of the `apk_builds` table (pg returns BIGINT as string). */
 export interface ApkBuildRow {
   id: string;
-  project_id: string;
+  workspace_id: string;
   user_id: string;
   status: ApkBuildStatus;
   apk_key: string | null;

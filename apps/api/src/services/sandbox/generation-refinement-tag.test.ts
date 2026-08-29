@@ -96,7 +96,7 @@ function drive(
     engine: 'web',
     platform: 'web',
     projectId: 'p1',
-    generationId: 'g1',
+    runId: 'g1',
     userId: 'u1',
     prompt: 'build it',
     outputDir: '/app',
@@ -182,10 +182,10 @@ describe('is_refinement is a property of the generation, not of a turn', () => {
 
   it('the latch is per generation — a later generation is judged on its own', async () => {
     const h = harness(null);
-    await drive(h.svc, { isRefinement: false, generationId: 'gen-1' });
+    await drive(h.svc, { isRefinement: false, runId: 'gen-1' });
     // Same service instance, new generation, and by now the project HAS a
     // session — so this one is genuinely a refinement.
-    await drive(h.svc, { generationId: 'gen-2' });
+    await drive(h.svc, { runId: 'gen-2' });
 
     expect(h.flags()).toEqual([false, true]);
   });

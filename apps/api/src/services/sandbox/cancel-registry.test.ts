@@ -175,7 +175,7 @@ describe('cancelGeneration → engine abort', () => {
     // runAstraOverHttp → client.abort(sessionId) and every gate/repair loop.
     expect(ctl.signal.aborted).toBe(true);
     expect(info).toHaveBeenCalledWith(
-      expect.objectContaining({ generationId: GEN, signalled: true }),
+      expect.objectContaining({ runId: GEN, signalled: true }),
       'cancel_engine_abort_signalled',
     );
     svc.releaseInFlightGeneration(GEN);
@@ -187,7 +187,7 @@ describe('cancelGeneration → engine abort', () => {
     await svc.cancelGeneration(PROJECT, GEN);
 
     expect(info).toHaveBeenCalledWith(
-      expect.objectContaining({ generationId: GEN, signalled: false }),
+      expect.objectContaining({ runId: GEN, signalled: false }),
       'cancel_engine_abort_signalled',
     );
   });

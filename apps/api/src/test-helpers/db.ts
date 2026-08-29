@@ -7,8 +7,14 @@
 //
 // `createTestDbPool` returns a fresh pg.Pool per test. `createTestUser` inserts
 // a unique users row and returns its UUID. `cleanup` truncates all tables
-// touched by the projects domain (and users) and ends the pool, so each test
+// touched by the workspace domain (and users) and ends the pool, so each test
 // starts from an empty state.
+//
+// `workspaces` IS A VIEW'S BASE TABLE NOW, not the view. Since 0007 a VIEW named
+// `projects` sits over it for the hub's benefit, and `TRUNCATE TABLE projects`
+// answers `"projects" is not a table` — so this list names base tables only, and
+// `threads` / `runs` are named explicitly rather than left to CASCADE so a
+// future FK change cannot quietly orphan them.
 //
 // NOTE: `cleanup` does a GLOBAL `TRUNCATE … users CASCADE`, so the DB-backed test
 // FILES are NOT safe to run in parallel against one shared database — one file's
@@ -49,10 +55,10 @@ export async function createTestUser(pool: pg.Pool): Promise<string> {
 }
 
 /**
- * Truncates the projects domain tables (and users) and ends the pool.
+ * Truncates the workspace domain tables (and users) and ends the pool.
  *
  * Uses TRUNCATE ... CASCADE so any FKs from project_containers /
- * project_messages / sessions are also cleared. We deliberately do NOT touch
+ * thread_messages / sessions are also cleared. We deliberately do NOT touch
  * application-managed tables outside this domain (billing, vercel, etc.)
  * because those tests don't share state with us.
  */
@@ -60,9 +66,11 @@ export async function cleanup(pool: pg.Pool): Promise<void> {
     try {
         await pool.query(
             `TRUNCATE TABLE
-                project_messages,
+                thread_messages,
+                runs,
+                threads,
                 project_containers,
-                projects,
+                workspaces,
                 sessions,
                 users
              RESTART IDENTITY CASCADE`,

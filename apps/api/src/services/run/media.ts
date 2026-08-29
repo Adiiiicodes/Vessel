@@ -100,7 +100,7 @@ export async function sourceScrollVideoImage(
   workDir: string,
   spec: {
     projectId: string;
-    generationId: string;
+    runId: string;
     attachments?: AttachmentRecord[] | undefined;
     questionEmitter?: QuestionEmitter | undefined;
     abortSignal?: AbortSignal | undefined;
@@ -115,7 +115,7 @@ export async function sourceScrollVideoImage(
   /** Unsplash credit line for the chosen photo; absent for the other sources. */
   attribution?: string;
 } | null> {
-  const ctx = { projectId: spec.projectId, generationId: spec.generationId };
+  const ctx = { projectId: spec.projectId, runId: spec.runId };
 
   // ── 1. The user's own image ──────────────────────────────────────────────
   // Explicitly image-typed: today every allowed attachment content type is an
@@ -232,7 +232,7 @@ export async function sourceScrollVideoImage(
     // (top-relevance) candidate rather than dropping the feature.
     const picked = await askImageChoice({
       projectId: spec.projectId,
-      generationId: spec.generationId,
+      generationId: spec.runId,
       candidates,
       subject: intent.subject,
       redis: deps.redis,
@@ -281,7 +281,7 @@ export async function produceAndStageScrollVideo(
   deps: MediaDeps,
   spec: {
     projectId: string;
-    generationId: string;
+    runId: string;
     containerId: string;
     webOutputDir: string;
     workDir: string;
@@ -294,7 +294,7 @@ export async function produceAndStageScrollVideo(
     onMediaClipGenerated?: (() => void) | undefined;
     onChunk?: ((text: string) => void) | undefined;
   },
-  ctx: { projectId: string; generationId: string },
+  ctx: { projectId: string; runId: string },
 ): Promise<'staged' | 'skipped' | 'failed'> {
   deps.log.info(
     { ...ctx, kind: 'scroll_video', count: 1, provider: 'fal', model: deps.config.media.falModel },
@@ -418,7 +418,7 @@ export async function runScrollVideoJob(
   deps: MediaDeps,
   spec: {
     projectId: string;
-    generationId: string;
+    runId: string;
     containerId: string;
     webOutputDir: string;
     workDir: string;
@@ -432,7 +432,7 @@ export async function runScrollVideoJob(
     onChunk?: ((text: string) => void) | undefined;
   },
 ): Promise<void> {
-  const ctx = { projectId: spec.projectId, generationId: spec.generationId };
+  const ctx = { projectId: spec.projectId, runId: spec.runId };
   const startedAt = Date.now();
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -480,7 +480,7 @@ export async function prepareScrollVideoHero(
   deps: MediaDeps,
   spec: {
     projectId: string;
-    generationId: string;
+    runId: string;
     containerId: string;
     prompt: string;
     /** `/app` (single) or `/app/website` (dual) — the Next.js app root. */
@@ -505,7 +505,7 @@ export async function prepareScrollVideoHero(
   },
 ): Promise<{ promptBlock: string; job: Promise<void> | null }> {
   const NONE: { promptBlock: string; job: Promise<void> | null } = { promptBlock: '', job: null };
-  const ctx = { projectId: spec.projectId, generationId: spec.generationId };
+  const ctx = { projectId: spec.projectId, runId: spec.runId };
 
   // The cap is enforced HERE, before anything is spent. One call site, one
   // retained promise ⇒ structurally impossible to fire fal twice for one run.
@@ -564,7 +564,7 @@ export async function prepareScrollVideoHero(
           // per-user roll-ups; generation_id + project_id are what the cost
           // panel actually joins on, so an empty string here loses nothing that
           // is read, and inventing a wrong id would be worse than omitting one.
-          { generationId: spec.generationId, projectId: spec.projectId, userId: '' },
+          { runId: spec.runId, projectId: spec.projectId, userId: '' },
           'media_plan',
         );
         return sink ? { onUsage: sink } : {};
@@ -589,7 +589,7 @@ export async function prepareScrollVideoHero(
       return NONE;
     }
 
-    const dir = await mkdtemp(nodePath.join(tmpdir(), `astra-scrollvideo-${spec.generationId}-`));
+    const dir = await mkdtemp(nodePath.join(tmpdir(), `astra-scrollvideo-${spec.runId}-`));
     workDir = dir;
 
     const sourced = await sourceScrollVideoImage(deps, intent, dir, spec);

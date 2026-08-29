@@ -87,7 +87,7 @@ export class PartialGenRepository {
     }): Promise<PartialGenSessionRow> {
         const { rows } = await this.db.query<PartialGenSessionRow>(
             `INSERT INTO partial_gen_sessions
-               (user_id, project_id, source_repo_full_name, source_branch, mode, user_prompt)
+               (user_id, workspace_id, source_repo_full_name, source_branch, mode, user_prompt)
              VALUES ($1, $2, $3, $4, $5, $6)
              RETURNING *`,
             [
@@ -143,7 +143,7 @@ export class PartialGenRepository {
 
     async setGenerationId(id: string, userId: string, generationId: string): Promise<void> {
         await this.db.query(
-            `UPDATE partial_gen_sessions SET generation_id = $1
+            `UPDATE partial_gen_sessions SET run_id = $1
               WHERE id = $2 AND user_id = $3`,
             [generationId, id, userId],
         );

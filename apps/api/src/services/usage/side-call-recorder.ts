@@ -15,7 +15,7 @@
 // engine started.
 //
 // CALL INDEX: NEGATIVE, DESCENDING. `llm_call_events` has a unique index on
-// `(generation_id, call_index)` and the engine owns 0..N. Side calls therefore
+// `(run_id, call_index)` and the engine owns 0..N. Side calls therefore
 // need their own range or they would collide and be silently dropped by the
 // ON CONFLICT DO NOTHING ingest — turning a reporting gap into a reporting gap
 // that also looks like it was fixed. Negatives are used rather than a large
@@ -69,9 +69,9 @@ export type SpendStage =
   // completion should be debounced harder, which is the first thing this data
   // will be asked.
   //
-  // These rows carry `generation_id = 'assist:<requestId>'` rather than a real
+  // These rows carry `run_id = 'assist:<requestId>'` rather than a real
   // generation id: an assistant call belongs to a WORKSPACE and a user, not to
-  // a build, and the prefix keeps it out of the engine's `(generation_id,
+  // a build, and the prefix keeps it out of the engine's `(run_id,
   // call_index)` band where the ON CONFLICT DO NOTHING ingest would silently
   // drop it.
   /** assist/routes — inline completion at the caret. */
@@ -145,7 +145,7 @@ export interface MediaSpend {
 /**
  * Where a recorder's descending call-index band STARTS.
  *
- * The ledger is uniquely indexed on `(generation_id, call_index)` and the insert
+ * The ledger is uniquely indexed on `(run_id, call_index)` and the insert
  * is `ON CONFLICT DO NOTHING`, so two recorders that both start at -1 do not
  * error — the second one's rows are SILENTLY DISCARDED. That happened: the
  * pipeline's recorder wrote `image_plan` at -1, and the end-of-stream recorder
@@ -205,8 +205,8 @@ export class SideCallRecorder {
       const tokensIn = num(usage.tokensIn);
       const tokensOut = num(usage.tokensOut);
       this.rows.push({
-        generation_id: this.ctx.generationId,
-        project_id: this.ctx.projectId,
+        run_id: this.ctx.generationId,
+        workspace_id: this.ctx.projectId,
         user_id: this.ctx.userId,
         is_refinement: this.ctx.isRefinement,
         call_index: this.nextIndex--,
@@ -254,8 +254,8 @@ export class SideCallRecorder {
     if (spend.units <= 0) return;
     try {
       this.rows.push({
-        generation_id: this.ctx.generationId,
-        project_id: this.ctx.projectId,
+        run_id: this.ctx.generationId,
+        workspace_id: this.ctx.projectId,
         user_id: this.ctx.userId,
         is_refinement: this.ctx.isRefinement,
         call_index: this.nextIndex--,

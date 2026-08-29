@@ -935,7 +935,7 @@ describe('Cancel via inFlight — early cancel during provisioning (stream)', ()
     const streamPromise = app.inject({
       method: 'POST',
       url: '/generate/plan/stream',
-      payload: { prompt: VALID_PROMPT, project_id: projectIdInBody, generation_id: generationId },
+      payload: { prompt: VALID_PROMPT, project_id: projectIdInBody, generation_id: generationId }, // wire body, not a column
     });
 
     while (provisionMock.mock.calls.length === 0) {
@@ -1363,22 +1363,22 @@ describe('Generation routes — scroll-video clip metering', () => {
 /** Rows the fake Postgres returns, in stream order. */
 function persistedEventRows() {
   return [
-    { seq: 1, generation_id: 'gen-1', event_name: 'pipeline_start', payload: {}, record: 'id: 1\nevent: pipeline_start\ndata: {}\n\n', created_at: new Date('2026-07-25T10:00:00Z') },
-    { seq: 2, generation_id: 'gen-1', event_name: 'agent_start', payload: { agent_name: 'planner' }, record: 'id: 2\nevent: agent_start\ndata: {"agent_name":"planner"}\n\n', created_at: new Date('2026-07-25T10:00:01Z') },
-    { seq: 3, generation_id: 'gen-1', event_name: 'file_write', payload: { path: 'app/page.tsx' }, record: 'id: 3\nevent: file_write\ndata: {"path":"app/page.tsx"}\n\n', created_at: new Date('2026-07-25T10:00:02Z') },
+    { seq: 1, run_id: 'gen-1', event_name: 'pipeline_start', payload: {}, record: 'id: 1\nevent: pipeline_start\ndata: {}\n\n', created_at: new Date('2026-07-25T10:00:00Z') },
+    { seq: 2, run_id: 'gen-1', event_name: 'agent_start', payload: { agent_name: 'planner' }, record: 'id: 2\nevent: agent_start\ndata: {"agent_name":"planner"}\n\n', created_at: new Date('2026-07-25T10:00:01Z') },
+    { seq: 3, run_id: 'gen-1', event_name: 'file_write', payload: { path: 'app/page.tsx' }, record: 'id: 3\nevent: file_write\ndata: {"path":"app/page.tsx"}\n\n', created_at: new Date('2026-07-25T10:00:02Z') },
   ];
 }
 
 /** Dispatch a generation_events query to the right canned result set. */
 function makeEventStoreDb(rows: ReturnType<typeof persistedEventRows>) {
   return async (sql: string, values?: unknown[]) => {
-    if (sql.includes('SELECT generation_id\n')) {
+    if (sql.includes('SELECT run_id\n')) {
       // latestGenerationId
-      return { rows: rows.length ? [{ generation_id: rows[rows.length - 1]!.generation_id }] : [] };
+      return { rows: rows.length ? [{ run_id: rows[rows.length - 1]!.run_id }] : [] };
     }
     if (sql.includes('COUNT(*)')) {
       return {
-        rows: [{ generation_id: 'gen-1', event_count: String(rows.length), started_at: new Date('2026-07-25T10:00:00Z'), ended_at: new Date('2026-07-25T10:00:02Z') }],
+        rows: [{ run_id: 'gen-1', event_count: String(rows.length), started_at: new Date('2026-07-25T10:00:00Z'), ended_at: new Date('2026-07-25T10:00:02Z') }],
       };
     }
     if (sql.includes('SELECT record')) {
@@ -1386,7 +1386,7 @@ function makeEventStoreDb(rows: ReturnType<typeof persistedEventRows>) {
       const fromSeq = Number(values?.[2] ?? values?.[1] ?? 0);
       return { rows: rows.filter((r) => r.seq > fromSeq).map((r) => ({ record: r.record })) };
     }
-    if (sql.includes('SELECT seq, generation_id')) {
+    if (sql.includes('SELECT seq, run_id')) {
       return { rows };
     }
     return { rows: [] };

@@ -70,7 +70,7 @@ function recorder(opts: { throws?: Error } = {}): {
 
 function ctxFor(opts: { abort?: AbortSignal } = {}): RunContext {
   return createRunContext({
-    ids: { projectId: 'p1', generationId: 'g1', userId: 'u1' },
+    ids: { projectId: 'p1', runId: 'g1', userId: 'u1' },
     logger: fakeLogger(),
     ...(opts.abort ? { abortSignal: opts.abort } : {}),
   });
@@ -96,7 +96,7 @@ describe('the run context', () => {
   it('takes a second cancel source — the registry, or a polled Redis flag', () => {
     let stopped = false;
     const ctx = createRunContext({
-      ids: { projectId: 'p1', generationId: 'g1', userId: 'u1' },
+      ids: { projectId: 'p1', runId: 'g1', userId: 'u1' },
       logger: fakeLogger(),
       isCancelled: () => stopped,
     });
@@ -292,7 +292,7 @@ function stageDeps(exec: (cmd: string) => Promise<string>): StageDeps {
   };
 }
 
-const STAGE_RUN = { projectId: 'p1', generationId: 'g1' };
+const STAGE_RUN = { projectId: 'p1', runId: 'g1' };
 
 describe('the stage phase picks the template the workspace actually needs', () => {
   it('an admin panel gets the database template even on a 3D request, and says so', async () => {
@@ -438,7 +438,7 @@ describe('the prepare phase', () => {
       runPreparePhase(
         {
           ctx,
-          spec: { projectId: 'p1', userId: 'u1', generationId: 'g1' },
+          spec: { projectId: 'p1', userId: 'u1', runId: 'g1' },
           figmaFaithfulHome: false,
         },
         deps,
@@ -547,7 +547,7 @@ describe('the finalize phase always reports, and reports once', () => {
     const { deps, lines } = finalizeDeps(latch);
     await ensureGenerationTerminal(deps, {
       projectId: 'p1',
-      generationId: 'g1',
+      runId: 'g1',
       userId: 'u1',
       reason: 'failed',
       startedAt: Date.now() - 1000,
@@ -560,7 +560,7 @@ describe('the finalize phase always reports, and reports once', () => {
     const { deps, lines, flushed } = finalizeDeps(latch);
     await ensureGenerationTerminal(deps, {
       projectId: 'p1',
-      generationId: 'g1',
+      runId: 'g1',
       userId: 'u1',
       reason: 'failed',
       startedAt: Date.now(),
@@ -584,7 +584,7 @@ describe('the finalize phase always reports, and reports once', () => {
     await expect(
       ensureGenerationTerminal(broken, {
         projectId: 'p1',
-        generationId: 'g9',
+        runId: 'g9',
         userId: 'u1',
         reason: 'failed',
         startedAt: Date.now(),

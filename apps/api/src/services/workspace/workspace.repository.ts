@@ -55,7 +55,7 @@ export class WorkspaceRepository {
       `SELECT p.id, p.title, p.status, p.team_id,
               (p.user_id = $1) AS is_owner,
               p.last_activity_at, p.created_at
-         FROM projects p
+         FROM workspaces p
         WHERE ${workspaceAccessPredicate('p', '$1')}
         ORDER BY p.last_activity_at DESC
         LIMIT ${LIST_CAP}`,

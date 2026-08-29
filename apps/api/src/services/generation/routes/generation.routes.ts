@@ -1466,7 +1466,7 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
             projectId,
             userId,
             ...(operatorEmail ? { userEmail: operatorEmail } : {}),
-            generationId,
+            runId: generationId,
             // Enriched with the "USER PREFERENCES" block when the pre-build
             // questions gate resolved a set above; identical to the original
             // prompt otherwise. The ORIGINAL prompt (request.body.prompt) is what
@@ -1557,7 +1557,7 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
             });
             warmTerminationReason = 'timed_out';
             await projectsRepo
-              .updateOnTermination(projectId, { status: 'failed', termination_reason: 'timed_out' })
+              .updateOnTermination(projectId, { status: 'failed', termination_reason: 'timed_out' }, generationId)
               .catch((e: unknown) => {
                 request.log.error({ err: e, projectId, generationId }, 'warm_project_status_update_failed');
               });
@@ -1566,7 +1566,7 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
             // already flipped to 'cancelled' in onClientCloseGen.
             writeSse('pipeline_cancelled', { engines: resolvedEngines });
             await projectsRepo
-              .updateOnTermination(projectId, { status: 'ready', termination_reason: 'aborted_by_user' })
+              .updateOnTermination(projectId, { status: 'ready', termination_reason: 'aborted_by_user' }, generationId)
               .catch((e: unknown) => {
                 request.log.error({ err: e, projectId, generationId }, 'warm_project_status_update_failed');
               });
@@ -1624,7 +1624,7 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
                       : 'failed',
                 termination_reason: warmTerminationReason,
                 ...(result.ok && result.zipKey ? { artifact_url: result.zipKey } : {}),
-              })
+              }, generationId)
               .catch((e: unknown) => {
                 request.log.error({ err: e, projectId, generationId }, 'warm_project_status_update_failed');
               });
@@ -1649,7 +1649,7 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
           startSse(resolvedEngines.length ? resolvedEngines : ['web'], 'error');
           writeSse('pipeline_error', { error: 'warm_generation_failed', reason });
           await projectsRepo
-            .updateOnTermination(projectId, { status: 'failed', termination_reason: 'failed_pipeline' })
+            .updateOnTermination(projectId, { status: 'failed', termination_reason: 'failed_pipeline' }, generationId)
             .catch((e: unknown) => {
               request.log.error({ err: e, projectId, generationId }, 'warm_project_status_update_failed');
             });
@@ -1678,7 +1678,7 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
           // the project status flipped.
           await fastify.sandboxPipeline.ensureGenerationTerminal({
             projectId,
-            generationId,
+            runId: generationId,
             userId: request.userId ?? null,
             reason: terminalReasonForTermination(warmTerminationReason),
             startedAt: warmRunStartedAt,
@@ -2044,7 +2044,7 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
         })),
         events: history.events.map((e) => ({
           seq: e.seq,
-          generationId: e.generation_id,
+          generationId: e.run_id,
           event: e.event_name,
           payload: e.payload,
           createdAt: e.created_at.toISOString(),

@@ -34,7 +34,7 @@ interface PendingEvent {
 
 export interface GenerationEventRow {
   seq: number;
-  generation_id: string | null;
+  run_id: string | null;
   event_name: string;
   payload: unknown;
   record: string;
@@ -232,7 +232,7 @@ export class GenerationEventStore implements GenerationEventSink {
 
       await this.db.query(
         `INSERT INTO generation_events
-           (project_id, generation_id, seq, event_name, payload, record)
+           (workspace_id, run_id, seq, event_name, payload, record)
          VALUES ${tuples.join(', ')}`,
         values,
       );
@@ -255,15 +255,15 @@ export class GenerationEventStore implements GenerationEventSink {
 
   /** The most recent generation id that produced events for this project. */
   async latestGenerationId(projectId: string): Promise<string | null> {
-    const { rows } = await this.db.query<{ generation_id: string | null }>(
-      `SELECT generation_id
+    const { rows } = await this.db.query<{ run_id: string | null }>(
+      `SELECT run_id
          FROM generation_events
-        WHERE project_id = $1
+        WHERE workspace_id = $1
         ORDER BY seq DESC
         LIMIT 1`,
       [projectId],
     );
-    return rows[0]?.generation_id ?? null;
+    return rows[0]?.run_id ?? null;
   }
 
   /**
@@ -277,14 +277,14 @@ export class GenerationEventStore implements GenerationEventSink {
       ? await this.db.query<{ record: string }>(
           `SELECT record
              FROM generation_events
-            WHERE project_id = $1 AND generation_id = $2 AND seq > $3
+            WHERE workspace_id = $1 AND run_id = $2 AND seq > $3
             ORDER BY seq ASC`,
           [projectId, generationId, fromSeq],
         )
       : await this.db.query<{ record: string }>(
           `SELECT record
              FROM generation_events
-            WHERE project_id = $1 AND generation_id IS NULL AND seq > $2
+            WHERE workspace_id = $1 AND run_id IS NULL AND seq > $2
             ORDER BY seq ASC`,
           [projectId, fromSeq],
         );
@@ -307,17 +307,17 @@ export class GenerationEventStore implements GenerationEventSink {
 
     const { rows } = generationId
       ? await this.db.query<GenerationEventRow>(
-          `SELECT seq, generation_id, event_name, payload, record, created_at
+          `SELECT seq, run_id, event_name, payload, record, created_at
              FROM generation_events
-            WHERE project_id = $1 AND generation_id = $2
+            WHERE workspace_id = $1 AND run_id = $2
             ORDER BY seq ASC
             LIMIT $3`,
           [projectId, generationId, limit + 1],
         )
       : await this.db.query<GenerationEventRow>(
-          `SELECT seq, generation_id, event_name, payload, record, created_at
+          `SELECT seq, run_id, event_name, payload, record, created_at
              FROM generation_events
-            WHERE project_id = $1
+            WHERE workspace_id = $1
             ORDER BY seq ASC
             LIMIT $2`,
           [projectId, limit + 1],
@@ -332,23 +332,23 @@ export class GenerationEventStore implements GenerationEventSink {
     projectId: string,
   ): Promise<Array<{ generationId: string | null; eventCount: number; startedAt: Date; endedAt: Date }>> {
     const { rows } = await this.db.query<{
-      generation_id: string | null;
+      run_id: string | null;
       event_count: string;
       started_at: Date;
       ended_at: Date;
     }>(
-      `SELECT generation_id,
+      `SELECT run_id,
               COUNT(*)      AS event_count,
               MIN(created_at) AS started_at,
               MAX(created_at) AS ended_at
          FROM generation_events
-        WHERE project_id = $1
-        GROUP BY generation_id
+        WHERE workspace_id = $1
+        GROUP BY run_id
         ORDER BY MIN(created_at) DESC`,
       [projectId],
     );
     return rows.map((r) => ({
-      generationId: r.generation_id,
+      generationId: r.run_id,
       eventCount: Number(r.event_count),
       startedAt: r.started_at,
       endedAt: r.ended_at,

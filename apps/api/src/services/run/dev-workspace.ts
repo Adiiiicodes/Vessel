@@ -188,7 +188,7 @@ export async function provisionDevWorkspace(
   if (!deps.warmPool) {
     throw new Error('provisionDevWorkspace: warm pool not configured');
   }
-  const generationId = randomUUID();
+  const runId = randomUUID();
 
   const t0 = Date.now();
   const entry = await deps.warmPool.claimContainer(projectId);
@@ -205,14 +205,14 @@ export async function provisionDevWorkspace(
   await deps.container.provisionContainer({
     projectId,
     userId,
-    generationId,
+    generationId: runId,
     entry,
     bridgeIp: entry.host,
   });
 
   await deps.container.setState(projectId, {
     projectId,
-    generationId,
+    generationId: runId,
     userId,
     status: 'running',
     containerId,
@@ -223,7 +223,7 @@ export async function provisionDevWorkspace(
     containerId,
     'web',
     '/app',
-    { projectId, generationId },
+    { projectId, runId },
     false,
     'standard',
     false,

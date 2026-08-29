@@ -106,9 +106,15 @@ export async function devRoutes(fastify: FastifyInstance): Promise<void> {
       }
 
       const { rows } = await fastify.db.query<{ id: string }>(
-        `INSERT INTO projects (user_id, title, status, engine)
-         VALUES ($1, $2, 'ready', 'web')
-         RETURNING id`,
+        `WITH w AS (
+           INSERT INTO workspaces (user_id, title, status, engine)
+           VALUES ($1, $2, 'ready', 'web')
+           RETURNING *
+         ), t AS (
+           INSERT INTO threads (workspace_id, title, created_by)
+           SELECT w.id, w.title, w.user_id FROM w
+         )
+         SELECT id FROM w`,
         [ownerUserId, body.title ?? 'dev workspace'],
       );
       const projectId = rows[0]?.id;

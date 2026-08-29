@@ -18,7 +18,7 @@ import type { AstraEngineRun, Lane, MotionLevel } from '../sandbox/pipeline.serv
 export interface WarmRunSpec {
   projectId: string;
   userId: string;
-  generationId: string;
+  runId: string;
   /**
    * Explicit platform target (composer website/mobile selector). Optional:
    * when omitted, falls back to the project's persisted Astra platform

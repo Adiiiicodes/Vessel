@@ -324,7 +324,7 @@ export class WalletService {
         // charges wrote NULL into both columns — the ledger recorded that money
         // moved and nothing about why.
         ...(params.generationId !== undefined
-          ? { referenceType: 'generation' as const, referenceId: params.generationId }
+          ? { referenceType: 'run' as const, referenceId: params.generationId }
           : params.appId !== undefined
             ? { referenceType: 'app' as const, referenceId: params.appId }
             : {}),

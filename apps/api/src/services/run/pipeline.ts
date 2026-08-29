@@ -52,7 +52,7 @@ export async function runPhase<T>(
       {
         err,
         projectId: ctx.ids.projectId,
-        generationId: ctx.ids.generationId,
+        runId: ctx.ids.runId,
         phase,
         reason: ctx.failure.reason,
         ms: Date.now() - startedAt,
@@ -109,7 +109,7 @@ export async function routePhaseFailureToFinalize<T>(
         {
           err: finalizeErr,
           projectId: ctx.ids.projectId,
-          generationId: ctx.ids.generationId,
+          runId: ctx.ids.runId,
           phase: failure.phase,
         },
         'run_phase_finalize_routing_failed',

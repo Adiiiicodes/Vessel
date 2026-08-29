@@ -191,7 +191,7 @@ export async function enforceSceneBaseline(
   spec: {
     containerId: string;
     projectId: string;
-    generationId: string;
+    runId: string;
     workDir: string;
     motionLevel?: MotionLevel | undefined;
     onChunk?: ((text: string) => void) | undefined;
@@ -214,7 +214,7 @@ export async function enforceSceneBaseline(
   deps.log.info(
     {
       projectId: spec.projectId,
-      generationId: spec.generationId,
+      runId: spec.runId,
       checked: result.checked,
       clean: result.clean,
       findings: result.totalFindings,
@@ -290,7 +290,7 @@ export async function enforceVisualVerify(
     bridgeIp: string | null;
     port: number;
     projectId: string;
-    generationId: string;
+    runId: string;
     userId: string;
     platform: AstraPlatform;
     engine: Lane;
@@ -348,7 +348,7 @@ export async function enforceVisualVerify(
     deps.log.info(
       {
         projectId: spec.projectId,
-        generationId: spec.generationId,
+        runId: spec.runId,
         attempt,
         verified: result.verified,
         clean: result.clean,
@@ -399,7 +399,7 @@ export async function enforceVisualVerify(
       deps.log.info(
         {
           projectId: spec.projectId,
-          generationId: spec.generationId,
+          runId: spec.runId,
           attempt,
           looksDesigned: verdict.looksDesigned,
           confidence: verdict.confidence,
@@ -423,7 +423,7 @@ export async function enforceVisualVerify(
       deps.log.warn(
         {
           projectId: spec.projectId,
-          generationId: spec.generationId,
+          runId: spec.runId,
           findings: result.findings,
         },
         'visual_verify_unresolved',
@@ -455,7 +455,7 @@ export async function enforceVisualVerify(
       platform: spec.platform,
       motionLevel: spec.motionLevel,
       projectId: spec.projectId,
-      generationId: spec.generationId,
+      runId: spec.runId,
       userId: spec.userId,
       prompt: renderVisualRepairPrompt(result, attempt + 1, maxRepairs, verdict),
       stage: 'astra_repair',
@@ -470,7 +470,7 @@ export async function enforceVisualVerify(
     // the workspace worse than the rendering fault being chased.
     if (repair.spendCapped || repair.spendWinddown) {
       deps.log.warn(
-        { projectId: spec.projectId, generationId: spec.generationId, attempt },
+        { projectId: spec.projectId, runId: spec.runId, attempt },
         'visual_verify_stopping_on_budget',
       );
       return;
@@ -542,7 +542,7 @@ export async function collectMotionGateFindings(
   deps: GateScanDeps,
   containerId: string,
   outputDir: string,
-  ctx: { projectId: string; generationId: string; engine: Lane },
+  ctx: { projectId: string; runId: string; engine: Lane },
 ): Promise<string> {
   // Sentinels let one cheap exec carry many files back; \x01 cannot appear in source.
   const FILE_SEP = '\x01FILE\x01';
@@ -616,7 +616,7 @@ export async function collectPageWiringFinding(
   containerId: string,
   workDir: string,
   template: string,
-  ctx: { projectId: string; generationId: string },
+  ctx: { projectId: string; runId: string },
 ): Promise<CleanBuildFinding | null> {
   try {
     const exec = deps.makeExec(containerId, await deps.detectWorkspaceUser(containerId));
@@ -664,7 +664,7 @@ export async function collectImageUsageFinding(
   workDir: string,
   template: string,
   assets: ImageAsset[],
-  ctx: { projectId: string; generationId: string },
+  ctx: { projectId: string; runId: string },
 ): Promise<CleanBuildFinding | null> {
   try {
     const first = assets[0];

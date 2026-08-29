@@ -202,7 +202,7 @@ export class TeamRepository {
     ownerId: string,
   ): Promise<{ id: string; team_id: string | null } | null> {
     const { rows } = await this.db.query<{ id: string; team_id: string | null }>(
-      `UPDATE projects SET team_id = $1
+      `UPDATE workspaces SET team_id = $1
         WHERE id = $2 AND user_id = $3
         RETURNING id, team_id`,
       [teamId, workspaceId, ownerId],

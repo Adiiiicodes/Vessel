@@ -113,7 +113,7 @@ const DUAL = {
   containerId: CONTAINER,
   projectId: PROJECT,
   userId: 'u1',
-  generationId: 'g1',
+  runId: 'g1',
   previewPort: PREVIEW_PORT,
   single: false,
   ok: true,

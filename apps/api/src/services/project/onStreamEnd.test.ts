@@ -103,6 +103,9 @@ describe('OnStreamEnd', () => {
                 },
             }),
         );
+        // The third argument is the RUN. `updateOnTermination` writes the run
+        // row and the workspace's cache of it in one statement since 0007, and
+        // the generation id IS the run id.
         expect(m.repo.updateOnTermination).toHaveBeenCalledWith(
             'proj-1',
             {
@@ -110,6 +113,7 @@ describe('OnStreamEnd', () => {
                 termination_reason: 'completed',
                 artifact_url: 'u/p/g.zip',
             },
+            'gen-1',
         );
         expect(m.repo.insertMessage).toHaveBeenCalledWith(
             expect.objectContaining({
@@ -135,7 +139,7 @@ describe('OnStreamEnd', () => {
         expect(m.repo.updateOnTermination).toHaveBeenCalledWith('proj-1', {
             status: 'failed',
             termination_reason: 'failed_engine',
-        });
+        }, 'gen-1');
         expect(m.titleGen.generateAndPersist).not.toHaveBeenCalled();
         expect(m.costBuffer.clear).toHaveBeenCalledWith('gen-1');
     });
@@ -150,6 +154,7 @@ describe('OnStreamEnd', () => {
         expect(m.repo.updateOnTermination).toHaveBeenCalledWith(
             'proj-1',
             expect.objectContaining({ status: 'failed', termination_reason: 'failed_pipeline' }),
+            'gen-1',
         );
         expect(m.titleGen.generateAndPersist).not.toHaveBeenCalled();
     });
@@ -165,7 +170,7 @@ describe('OnStreamEnd', () => {
         expect(m.repo.updateOnTermination).toHaveBeenCalledWith('proj-1', {
             status: 'ready',
             termination_reason: 'aborted_by_user',
-        });
+        }, 'gen-1');
         // No title-gen for non-completed termination
         expect(m.titleGen.generateAndPersist).not.toHaveBeenCalled();
     });
@@ -181,7 +186,7 @@ describe('OnStreamEnd', () => {
         expect(m.repo.updateOnTermination).toHaveBeenCalledWith('proj-1', {
             status: 'failed',
             termination_reason: 'aborted_by_user',
-        });
+        }, 'gen-1');
     });
 
     it('on client_disconnect with container: deducts, marks ready', async () => {
@@ -195,6 +200,7 @@ describe('OnStreamEnd', () => {
         expect(m.repo.updateOnTermination).toHaveBeenCalledWith(
             'proj-1',
             expect.objectContaining({ status: 'ready', termination_reason: 'client_disconnect' }),
+            'gen-1',
         );
     });
 
@@ -208,6 +214,7 @@ describe('OnStreamEnd', () => {
         expect(m.repo.updateOnTermination).toHaveBeenCalledWith(
             'proj-1',
             expect.objectContaining({ status: 'failed', termination_reason: 'client_disconnect' }),
+            'gen-1',
         );
     });
 

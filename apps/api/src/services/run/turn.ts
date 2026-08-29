@@ -89,7 +89,7 @@ export const PLAN_AGENT = 'plan';
 /**
  * Call-index band for the plan turn's ledger rows.
  *
- * The ledger is uniquely indexed on (generation_id, call_index) and both the
+ * The ledger is uniquely indexed on (run_id, call_index) and both the
  * plan turn and the build turn number their own calls from 0. Without a band,
  * one set is silently discarded by the ON CONFLICT DO NOTHING ingest — which
  * looks exactly like the planning turn being free.
@@ -259,18 +259,18 @@ export async function probeAstraHealth(bridgeIp: string, port: number, timeoutMs
  */
 export function resolveRefinementTag(
   deps: TurnDeps,
-  generationId: string,
+  runId: string,
   explicit: boolean | undefined,
   resumeSessionId: string | null | undefined,
 ): boolean {
   if (typeof explicit === 'boolean') {
-    deps.generationRefinementTag.set(generationId, explicit);
+    deps.generationRefinementTag.set(runId, explicit);
     return explicit;
   }
-  const latched = deps.generationRefinementTag.get(generationId);
+  const latched = deps.generationRefinementTag.get(runId);
   if (typeof latched === 'boolean') return latched;
   const seeded = !!resumeSessionId;
-  deps.generationRefinementTag.set(generationId, seeded);
+  deps.generationRefinementTag.set(runId, seeded);
   return seeded;
 }
 
@@ -339,7 +339,7 @@ export async function runPlanTurn(
     port: number;
     platform: AstraPlatform;
     projectId: string;
-    generationId: string;
+    runId: string;
     userId: string;
     /** Generation-wide ledger tag — see `runOneEngineAstra`'s `isRefinement`. */
     isRefinement?: boolean | undefined;
@@ -357,7 +357,7 @@ export async function runPlanTurn(
     port: spec.port,
     platform: spec.platform,
     projectId: spec.projectId,
-    generationId: spec.generationId,
+    generationId: spec.runId,
     userId: spec.userId,
     prompt: renderPlanPrompt(spec.prompt),
     directory: spec.outputDir,
@@ -385,18 +385,18 @@ export async function runPlanTurn(
     // Same generation-wide tag the build turn writes — a hardcoded `false`
     // here would mis-label the plan turn of a genuine refinement and put a
     // disagreeing row in a generation that must speak with one voice.
-    const isRefinement = resolveRefinementTag(deps, spec.generationId, spec.isRefinement, null);
+    const isRefinement = resolveRefinementTag(deps, spec.runId, spec.isRefinement, null);
     const planRows = res.calls.map((c) => {
       const promptTokens = c.tokens.input + c.tokens.cache.read;
       const completionTokens = c.tokens.output + c.tokens.reasoning;
       return {
-        generation_id: spec.generationId,
-        project_id: spec.projectId,
+        run_id: spec.runId,
+        workspace_id: spec.projectId,
         user_id: spec.userId,
         is_refinement: isRefinement,
         // OFFSET. The plan turn numbers its calls from 0, and so does the
         // build turn that follows it in the same generation — and the ledger
-        // is uniquely indexed on (generation_id, call_index), so writing them
+        // is uniquely indexed on (run_id, call_index), so writing them
         // raw would make the idempotent ingest silently drop one set of rows.
         // Lane build turns own 0..N, side calls own the negatives, and the
         // plan turn owns this band.
@@ -436,7 +436,7 @@ export async function runPlanTurn(
       .insertCallEvents(planRows)
       .catch((err: unknown) =>
         deps.log.warn(
-          { err, projectId: spec.projectId, generationId: spec.generationId },
+          { err, projectId: spec.projectId, runId: spec.runId },
           'plan_turn_ledger_write_failed',
         ),
       );
@@ -454,7 +454,7 @@ export async function runPlanTurn(
   deps.log.info(
     {
       projectId: spec.projectId,
-      generationId: spec.generationId,
+      runId: spec.runId,
       sessionId: res.sessionId,
       planChars: parsed.plan.length,
       hadSummary: parsed.summary !== null,
@@ -492,7 +492,7 @@ export async function runOneEngineAstra(
      */
     motionLevel?: MotionLevel | undefined;
     projectId: string;
-    generationId: string;
+    runId: string;
     userId: string;
     prompt: string;
     /**
@@ -661,7 +661,7 @@ export async function runOneEngineAstra(
   ) {
     const planned = await runPlanTurn(deps, planBridgeIp, spec, budgets).catch((err: unknown) => {
       deps.log.warn(
-        { err, projectId: spec.projectId, generationId: spec.generationId },
+        { err, projectId: spec.projectId, runId: spec.runId },
         'astra_plan_turn_failed_continuing',
       );
       return null;
@@ -677,7 +677,7 @@ export async function runOneEngineAstra(
     port: spec.port,
     platform: spec.platform,
     projectId: spec.projectId,
-    generationId: spec.generationId,
+    generationId: spec.runId,
     userId: spec.userId,
     prompt: buildPrompt,
     directory: spec.outputDir,
@@ -735,7 +735,7 @@ export async function runOneEngineAstra(
     deps.log.info(
       {
         projectId: spec.projectId,
-        generationId: spec.generationId,
+        runId: spec.runId,
         engine: spec.engine,
         motionLevel: spec.motionLevel,
         model: res.calls[0]?.model ?? null,
@@ -748,11 +748,11 @@ export async function runOneEngineAstra(
 
   // Persist the per-call token/cost ledger to llm_call_events (the Tokens
   // tab). Best-effort — a failure here must never fail the generation.
-  // Idempotent on (generation_id, call_index) so a replay is safe.
+  // Idempotent on (run_id, call_index) so a replay is safe.
   if (deps.llmUsage && res.calls.length > 0) {
     const isRefinement = resolveRefinementTag(
       deps,
-      spec.generationId,
+      spec.runId,
       spec.isRefinement,
       resumeSessionId,
     );
@@ -760,8 +760,8 @@ export async function runOneEngineAstra(
       const promptTokens = c.tokens.input + c.tokens.cache.read;
       const completionTokens = c.tokens.output + c.tokens.reasoning;
       return {
-        generation_id: spec.generationId,
-        project_id: spec.projectId,
+        run_id: spec.runId,
+        workspace_id: spec.projectId,
         user_id: spec.userId,
         is_refinement: isRefinement,
         call_index: c.callIndex,
@@ -797,7 +797,7 @@ export async function runOneEngineAstra(
     });
     await deps.llmUsage.insertCallEvents(rows).catch((err: unknown) => {
       deps.log.warn(
-        { err, projectId: spec.projectId, generationId: spec.generationId },
+        { err, projectId: spec.projectId, runId: spec.runId },
         'llm_call_events_persist_failed',
       );
     });
@@ -817,7 +817,7 @@ export async function runOneEngineAstra(
     deps.log.warn(
       {
         projectId: spec.projectId,
-        generationId: spec.generationId,
+        runId: spec.runId,
         engine: spec.engine,
         stage: spec.stage ?? 'astra_build',
         isRefinement: spec.isRefinement === true,
@@ -861,7 +861,7 @@ export async function runOneEngineAstra(
     deps.log.warn(
       {
         projectId: spec.projectId,
-        generationId: spec.generationId,
+        runId: spec.runId,
         sessionId: res.sessionId,
         denials: res.permissionDenials,
       },

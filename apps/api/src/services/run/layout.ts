@@ -149,7 +149,7 @@ export async function restructureExistingEngineDir(
   deps: LayoutDeps,
   containerId: string,
   plan: RestructurePlan,
-  log: { projectId: string; generationId: string },
+  log: { projectId: string; runId: string },
 ): Promise<void> {
   const subdir = plan.kind === 'whole' ? plan.subdir : 'website';
   // ALREADY DONE? The marker is written only after a verified move, so its

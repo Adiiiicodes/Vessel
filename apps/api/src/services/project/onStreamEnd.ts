@@ -281,8 +281,11 @@ export class OnStreamEnd {
             projectStatus = hasContainer ? 'ready' : 'failed';
         }
 
-        // 4. Update the projects row. artifact_url is only written on clean
-        //    completion (a refinement that completes will overwrite below).
+        // 4. Update the workspace row AND close the run. artifact_url is only
+        //    written on clean completion (a refinement that completes will
+        //    overwrite below). The generation id IS the run id — 0007's backfill
+        //    reused the existing uuids so every telemetry row already keyed by
+        //    one still points at the right run.
         const update: {
             status: ProjectStatus;
             termination_reason: TerminationReason;
@@ -295,7 +298,7 @@ export class OnStreamEnd {
             update.artifact_url = ctx.artifactUrl;
         }
         try {
-            await repo.updateOnTermination(ctx.projectId, update);
+            await repo.updateOnTermination(ctx.projectId, update, ctx.generationId);
         } catch (err) {
             log.error({ err, ...logCtx }, 'on_stream_end_update_project_failed');
         }

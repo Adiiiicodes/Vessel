@@ -312,8 +312,8 @@ describe.skipIf(!TEST_DB_URL)('ProjectsRepository', () => {
             });
             expect(m.role).toBe('user');
             expect(m.content).toBe('hi');
-            expect(m.project_id).toBe(projectId);
-            expect(m.generation_id).toBeNull();
+            expect(m.workspace_id).toBe(projectId);
+            expect(m.run_id).toBeNull();
             expect(m.stream_events).toEqual([]);
         });
 
@@ -332,7 +332,7 @@ describe.skipIf(!TEST_DB_URL)('ProjectsRepository', () => {
             const reread = await repo.findMessages(projectId);
             expect(reread).toHaveLength(1);
             expect(reread[0]?.stream_events).toEqual(events);
-            expect(reread[0]?.generation_id).toBe(
+            expect(reread[0]?.run_id).toBe(
                 '00000000-0000-0000-0000-000000000001',
             );
         });
@@ -665,7 +665,7 @@ describe.skipIf(!TEST_DB_URL)('ProjectsRepository', () => {
         it('returns only generating projects older than the threshold', async () => {
             // Insert an old generating project directly so we can fix created_at.
             const oldId = (await pool.query<{ id: string }>(
-                `INSERT INTO projects (user_id, title, status, created_at)
+                `INSERT INTO workspaces (user_id, title, status, created_at)
                  VALUES ($1, 'old', 'generating', NOW() - INTERVAL '10 minutes')
                  RETURNING id`,
                 [userId],
@@ -678,7 +678,7 @@ describe.skipIf(!TEST_DB_URL)('ProjectsRepository', () => {
             // A ready project that is old — should be excluded (wrong status).
             const ready = await repo.createProject({ userId, title: 'ready-old' });
             await pool.query(
-                `UPDATE projects SET status = 'ready', termination_reason = 'completed',
+                `UPDATE workspaces SET status = 'ready', termination_reason = 'completed',
                                      created_at = NOW() - INTERVAL '10 minutes'
                   WHERE id = $1`,
                 [ready.id],
@@ -744,7 +744,7 @@ describe('ProjectsRepository Astra sessions (mocked pool)', () => {
     it('falls back to the scalar-only update when the platform is unknown', async () => {
         const { repo, query } = makeRepo();
         await repo.setAstraSession('p1', 'ses_x');
-        expect(sql(query)).toBe('UPDATE projects SET astra_session_id = $2 WHERE id = $1');
+        expect(sql(query)).toBe('UPDATE workspaces SET astra_session_id = $2 WHERE id = $1');
     });
 
     it('exposes the per-platform map alongside the pre-existing scalar fields', async () => {

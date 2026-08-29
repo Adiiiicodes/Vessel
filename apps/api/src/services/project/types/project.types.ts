@@ -82,13 +82,19 @@ export interface MessageAttachment {
 
 export interface ProjectMessageRow {
     id: string;
-    project_id: string;
+    /**
+     * The conversation this message belongs to (0007). NOT NULL in the table —
+     * a message with no thread has nowhere to be rendered — and resolved by the
+     * INSERT itself rather than passed in, so no caller can forget it.
+     */
+    thread_id: string;
+    workspace_id: string;
     role: MessageRole;
     content: string;
     stream_events: StreamEvent[];
     /** Null on every row written before migration 049, and on messages with no images. */
     attachments: MessageAttachment[] | null;
-    generation_id: string | null;
+    run_id: string | null;
     created_at: Date;
 }
 

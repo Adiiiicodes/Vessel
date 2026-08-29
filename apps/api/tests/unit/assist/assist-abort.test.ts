@@ -266,8 +266,8 @@ describe('/internal/assist/* — a client that hangs up mid-stream', () => {
     // attributed to the same workspace and actor a completed one would be, and
     // it is findable as an abort.
     expect(rows[0]).toMatchObject({
-      generation_id: `assist:${REQUEST_ID}`,
-      project_id: WORKSPACE_ID,
+      run_id: `assist:${REQUEST_ID}`,
+      workspace_id: WORKSPACE_ID,
       user_id: USER_ID,
       stage: 'assist_explain',
       finish_reason: 'client_abort',
@@ -367,10 +367,10 @@ describe('/internal/assist/* — the ledger row an aborted call writes', () => {
     // That restores the exact reporting gap metering exists to close: nobody
     // can then ask what cancellation is costing.
     const row = await abortedRow();
-    expect(row.project_id).toBe(WORKSPACE_ID);
+    expect(row.workspace_id).toBe(WORKSPACE_ID);
     expect(row.user_id).toBe(USER_ID);
     expect(row.stage).toBe('assist_complete');
-    expect(row.generation_id).toBe(`assist:${REQUEST_ID}`);
+    expect(row.run_id).toBe(`assist:${REQUEST_ID}`);
   });
 });
 

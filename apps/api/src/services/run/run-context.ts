@@ -23,7 +23,7 @@ import type { Lane, MotionLevel } from '../sandbox/pipeline.service.js';
 
 /** The three ids every log line, ledger row and event on this run is keyed by. */
 export interface RunIds {
-  readonly generationId: string;
+  readonly runId: string;
   readonly projectId: string;
   readonly userId: string;
 }

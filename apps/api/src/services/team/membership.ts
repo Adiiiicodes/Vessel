@@ -64,7 +64,7 @@ export async function hasWorkspaceAccess(
   userId: string,
 ): Promise<boolean> {
   const { rows } = await db.query<{ one: number }>(
-    `SELECT 1 AS one FROM projects p WHERE p.id = $2 AND ${workspaceAccessPredicate('p', '$1')}`,
+    `SELECT 1 AS one FROM workspaces p WHERE p.id = $2 AND ${workspaceAccessPredicate('p', '$1')}`,
     [userId, workspaceId],
   );
   return rows.length > 0;
