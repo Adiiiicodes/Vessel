@@ -40,7 +40,6 @@ import { create } from 'zustand';
 
 import type {
   RunCancelReason,
-  StreamCostUpdatePayload,
   StreamToolCallPayload,
   StreamToolResultPayload,
   ToolStatus,
@@ -51,11 +50,13 @@ import { StreamEvents } from '@vessel/contract';
 import {
   cancelRun,
   createThread,
+  getRun,
   getThread,
   listThreads,
   runEventsUrl,
   runStatusIsLive,
   startTurn,
+  toTokens,
   type AgentMessage,
   type AgentThread,
   type TurnIntent,
@@ -111,6 +112,89 @@ export type TimelineEntry =
       href: string | null;
     };
 
+/** No tokens, as opposed to no measurement. Used only where a total exists. */
+const EMPTY_TOKENS: TokenUsage = {
+  input: 0,
+  output: 0,
+  reasoning: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+};
+
+/**
+ * The plan turn's answer, as the card renders it.
+ *
+ * The contract's payload is `{engine, summary}` and nothing else, so `steps`
+ * and `files` are read LENIENTLY from whatever the plan turn actually puts
+ * beside the summary (`steps` / `tasks` / `plan`, `files` / `paths`, each of
+ * strings or of objects with a title or a path). A plan is a list of things
+ * about to happen to a person's repository; rendering the list when it is there
+ * costs one reader and showing only a paragraph when it is not is still the
+ * contract's guarantee.
+ */
+export interface RunPlan {
+  summary: string;
+  steps: string[];
+  files: string[];
+}
+
+/**
+ * The turn's spend AS THE STREAM ESTIMATES IT. Not the bill.
+ *
+ * `final` is the frame's own claim to be the run's total rather than one step's
+ * — see the `cost_update` arm, which is where the two orders of magnitude live.
+ */
+export interface RunCost {
+  costUsd: number;
+  tokens: TokenUsage;
+  final: boolean;
+}
+
+/**
+ * What `GET /runs/:id` says the run cost: `runs.cost_usd`, summed from
+ * `llm_call_events` (T096). `costUsd` is the DECIMAL STRING it arrived as.
+ */
+export interface RunLedger {
+  costUsd: string | null;
+  tokens: TokenUsage | null;
+  status: string | null;
+}
+
+export type LedgerState = 'idle' | 'loading' | 'ready' | 'error';
+
+/**
+ * One `file_write`, as something for the editor to do about it.
+ *
+ * A QUEUE RATHER THAN A FLAG, and the `id` is why: two writes to the same path
+ * in one turn are two events, and a consumer that reads `files` (which is a
+ * deduplicated set) could not tell them apart. The pulse hook keeps the last id
+ * it handled and takes everything above it, which also means a consumer that
+ * mounts late — the editor area exists before the panel is ever opened — does
+ * not replay the whole turn's writes at itself.
+ */
+export interface FileWriteSignal {
+  id: number;
+  runId: string;
+  path: string;
+  at: number;
+}
+
+/** An open file the agent rewrote while it had unsaved edits in the browser. */
+export interface StaleFile {
+  runId: string;
+  at: number;
+}
+
+/** How many write signals are kept. A build writes tens of files; the hook
+ *  drains them within a frame, and the cap is only there so an unmounted
+ *  workbench cannot grow the array for the life of the session. */
+const MAX_FILE_WRITES = 100;
+
+/** How long after `done` a ledger that answered nothing is asked once more.
+ *  `runs.cost_usd` is written as the turn finishes and `done` is the last frame
+ *  out; the two are not ordered against each other. */
+const LEDGER_RETRY_MS = 2_000;
+
 export interface RunView {
   runId: string;
   threadId: string;
@@ -124,10 +208,14 @@ export interface RunView {
   timeline: TimelineEntry[];
   /** Every path the turn wrote, in order, deduplicated. */
   files: string[];
-  cost: { costUsd: number; tokens: TokenUsage } | null;
+  /** The stream's running estimate. THE CARD'S FINAL FIGURE IS NOT THIS. */
+  cost: RunCost | null;
+  /** The ledger-derived total, fetched from `GET /runs/:id` when the turn ends. */
+  ledger: RunLedger | null;
+  ledgerState: LedgerState;
   /** The latest `status` phase, for the one-line progress label. */
   phase: string | null;
-  plan: string | null;
+  plan: RunPlan | null;
   previewUrl: string | null;
   error: { code: string; message: string } | null;
   cancelReason: RunCancelReason | null;
@@ -172,6 +260,8 @@ export function emptyRun(
     timeline: [],
     files: [],
     cost: null,
+    ledger: null,
+    ledgerState: 'idle',
     phase: null,
     plan: null,
     previewUrl: null,
@@ -222,6 +312,147 @@ function note(
     ...run.timeline,
     { kind: 'note', key: `n-${run.seq}`, seq: run.seq, tone, text, href },
   ];
+}
+
+/**
+ * WHERE THE WORKSPACE IS MOUNTED INSIDE THE CONTAINER.
+ *
+ * The same `/app` that `code-editor/model-registry.ts` builds its model URIs
+ * from (`file:///app/<path>`), and the reason it has to be named here: the
+ * agent runs INSIDE the container and reports what it wrote in the container's
+ * own terms. Everything on this side of the socket — `openFiles`, the explorer
+ * tree, the hub's `file:read` — is keyed by the WORKSPACE-RELATIVE path.
+ */
+const CONTAINER_ROOT = '/app/';
+
+/**
+ * A `file_write` path, as the rest of the application spells it.
+ *
+ * MEASURED, NOT ASSUMED. `generation_events` for run
+ * `a8327bae-73d5-40ba-8ad2-ec3be74fd706` — a real thread turn through T097's
+ * driver — holds `{"path": "/app/app/layout.tsx", "engine": "astra"}`, and the
+ * file that turn edited is `app/layout.tsx` in every other surface of this
+ * application. Without this, the tab showing it would never refresh (the store
+ * has no key `/app/app/layout.tsx`), the explorer would grow a root-level node
+ * named after an absolute path, and the chip in the timeline would name a file
+ * the user cannot find.
+ *
+ * Only an ABSOLUTE `/app/…` is rewritten. A relative `app/page.tsx` is already
+ * what we want, and a workspace with a real top-level `app` directory must not
+ * have it stripped.
+ */
+export function workspacePath(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === CONTAINER_ROOT.slice(0, -1)) return '';
+  const rooted = trimmed.startsWith(CONTAINER_ROOT)
+    ? trimmed.slice(CONTAINER_ROOT.length)
+    : trimmed;
+  return rooted.replace(/^\.\//, '').replace(/^\/+/, '');
+}
+
+/**
+ * The path a `file_write` names, from either shape it arrives in.
+ *
+ * T097's `stream-map.ts` emits the contract's flat `{engine, path}`; the older
+ * `event-map.ts` — still the mapper behind the generation pipeline, whose runs
+ * are replayable through the same `GET /runs/:id/events` — emits
+ * `{engine, data:{path}}`. Both are in this deployment's `generation_events`
+ * today.
+ */
+function readWritePath(raw: unknown): string {
+  const top = asBag(raw);
+  const candidate = typeof top.path === 'string' ? top.path : asBag(top.data).path;
+  return typeof candidate === 'string' ? workspacePath(candidate) : '';
+}
+
+/** A list of strings, from a list of strings or of objects that name one. */
+function textList(value: unknown, keys: readonly string[]): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const entry of value) {
+    if (typeof entry === 'string') {
+      if (entry.trim()) out.push(entry.trim());
+      continue;
+    }
+    const bag = asBag(entry);
+    for (const key of keys) {
+      const candidate = bag[key];
+      if (typeof candidate === 'string' && candidate.trim()) {
+        out.push(candidate.trim());
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * `plan_ready`'s payload, read for everything it might carry.
+ *
+ * THE CONTRACT AND THE ONLY PRODUCER DISAGREE, and the producer wins because it
+ * is what arrives. `packages/contract/src/events/stream.ts` declares
+ * `{engine, summary}`; `apps/api/src/services/run/turn.ts:450` is the one line
+ * in the API that emits this event and it sends
+ * `{engine:'web', data:{summary}}` — nested, and `web` rather than `astra`.
+ * The single `plan_ready` row in this deployment's `generation_events` is that
+ * shape. A client written strictly to the contract renders no plan at all.
+ *
+ * `steps` and `files` are read from either level for the same reason the cost
+ * frame is: whichever mapper is in front of the panel, the answer is the same.
+ */
+function readPlan(raw: unknown): RunPlan | null {
+  const top = asBag(raw);
+  const inner = asBag(top.data);
+  const summaryOf = (source: Record<string, unknown>): string =>
+    typeof source.summary === 'string' ? source.summary.trim() : '';
+  const summary = summaryOf(inner) || summaryOf(top);
+
+  const listOf = (keys: readonly string[], fields: readonly string[]): string[] => {
+    for (const source of [inner, top]) {
+      for (const key of keys) {
+        const found = textList(source[key], fields);
+        if (found.length) return found;
+      }
+    }
+    return [];
+  };
+
+  const steps = listOf(
+    ['steps', 'tasks', 'plan'],
+    ['title', 'text', 'step', 'description', 'name'],
+  );
+  const files = listOf(['files', 'paths'], ['path', 'file', 'name']);
+  if (!summary && !steps.length && !files.length) return null;
+  return { summary, steps, files };
+}
+
+/**
+ * One `cost_update`, read the way the server reads it.
+ *
+ * TWO SHAPES AND A CLAIM. The contract's payload is flat (`{tokens, costUsd}`);
+ * the engine's own frame nests everything under `data` and calls the money
+ * `cost` — `apps/api/…/sandbox/run-cost.ts` reads both, and the API's
+ * `mapToStreamEvents` records that the mismatch is why no `cost_update` ever
+ * reached `stream_events`. `final` is the frame's claim to be the run's TOTAL
+ * rather than one step's.
+ */
+function readCostFrame(raw: unknown): RunCost | null {
+  const top = asBag(raw);
+  const inner = asBag(top.data);
+  const numberOf = (value: unknown): number | null =>
+    typeof value === 'number' && Number.isFinite(value) ? value : null;
+  const costUsd =
+    numberOf(inner.costUsd) ??
+    numberOf(inner.cost) ??
+    numberOf(top.costUsd) ??
+    numberOf(top.cost);
+  const tokens = toTokens(inner.tokens ?? top.tokens);
+  if (costUsd === null && tokens === null) return null;
+  return {
+    costUsd: costUsd ?? 0,
+    tokens: tokens ?? EMPTY_TOKENS,
+    final: inner.final === true || top.final === true,
+  };
 }
 
 /**
@@ -337,7 +568,7 @@ export function applyFrame(run: RunView, frame: DecodedFrame): RunView {
     }
 
     case StreamEvents.FileWrite: {
-      const path = typeof data.path === 'string' ? data.path : '';
+      const path = readWritePath(frame.data);
       if (!path) return next;
       return {
         ...next,
@@ -350,27 +581,34 @@ export function applyFrame(run: RunView, frame: DecodedFrame): RunView {
     }
 
     case StreamEvents.PlanReady: {
-      const summary = typeof data.summary === 'string' ? data.summary : '';
-      return { ...next, plan: summary, timeline: note(next, 'plan', 'Plan ready') };
+      // NO TIMELINE NOTE. A plan is not a line saying a plan happened; it is
+      // the card at the top of the run, and a "Plan ready" row underneath it
+      // would be the same fact told twice in a 260-pixel panel.
+      const plan = readPlan(frame.data);
+      return plan ? { ...next, plan } : next;
     }
 
     case StreamEvents.CostUpdate: {
-      const payload = frame.data as StreamCostUpdatePayload;
-      // Cumulative, not incremental — the contract says the engine re-sends the
-      // running total, so this REPLACES rather than adds.
-      return {
-        ...next,
-        cost: {
-          costUsd: typeof payload?.costUsd === 'number' ? payload.costUsd : 0,
-          tokens: payload?.tokens ?? {
-            input: 0,
-            output: 0,
-            reasoning: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-          },
-        },
-      };
+      // TWO ORDERS OF MAGNITUDE LIVE IN THIS ARM.
+      //
+      // The contract says `cost_update` is cumulative, so REPLACING rather than
+      // adding is right. What the contract does not say — and what the engine
+      // actually does — is that the stream carries dozens of PER-STEP frames
+      // and exactly one run total, and which of them arrives last is a matter
+      // of ordering luck: `run-cost.ts` calls that out by name, because a
+      // verification turn streams its own step frames AFTER the total. The
+      // repository's own fixture has the two numbers side by side: a step at
+      // `cost: 0.0079` and the run total at `1.0422`. A card showing "the last
+      // one" shows $0.0079 for a run that billed $1.04.
+      //
+      // So `final` — the frame's own claim to be the total — wins, and once a
+      // final frame has been seen a later step frame cannot pull the estimate
+      // back down. This is still only the ESTIMATE; the card's closing figure
+      // is the ledger's, fetched by `refreshLedger`.
+      const estimate = readCostFrame(frame.data);
+      if (!estimate) return next;
+      if (next.cost?.final && !estimate.final) return next;
+      return { ...next, cost: estimate };
     }
 
     case StreamEvents.QuestionAsked: {
@@ -440,18 +678,13 @@ export function applyFrame(run: RunView, frame: DecodedFrame): RunView {
         terminal: true,
         ok: data.ok !== false,
         previewUrl: typeof data.previewUrl === 'string' ? data.previewUrl : next.previewUrl,
+        // `run_complete.costUsd` is the run's own total, so it outranks every
+        // step frame before it — and `final` here is what stops a late
+        // per-step `cost_update` (a replayed tail, a verification turn) pulling
+        // the estimate back down to the price of one call.
         cost:
           typeof data.costUsd === 'number'
-            ? {
-                costUsd: data.costUsd,
-                tokens: next.cost?.tokens ?? {
-                  input: 0,
-                  output: 0,
-                  reasoning: 0,
-                  cacheRead: 0,
-                  cacheWrite: 0,
-                },
-              }
+            ? { costUsd: data.costUsd, tokens: next.cost?.tokens ?? EMPTY_TOKENS, final: true }
             : next.cost,
       };
 
@@ -550,6 +783,22 @@ export interface AgentStore {
 
   stream: { status: StreamStatus; failures: number; lastEventId: number };
 
+  /**
+   * WHAT THE EDITOR HAS TO DO ABOUT `file_write`, as a queue.
+   *
+   * The reducer's job is the timeline; refreshing a tab, restoring its caret
+   * and patching the explorer are I/O against another store, and neither
+   * belongs in a pure function. So the frames land here in arrival order and
+   * `components/agent/file-pulse.tsx` drains them.
+   */
+  fileWrites: FileWriteSignal[];
+  /** Ids handed out to `fileWrites`. Monotonic for the life of the workspace. */
+  writeSeq: number;
+  /** path → the id of the write whose pulse is on its tab right now. */
+  pulses: Record<string, number>;
+  /** Open files the agent rewrote while the browser held unsaved edits. */
+  stale: Record<string, StaleFile>;
+
   draft: string;
   intent: TurnIntent;
   sending: boolean;
@@ -569,6 +818,19 @@ export interface AgentStore {
   stop(): Promise<void>;
   /** Reopen the stream this tab was watching before the page reloaded. */
   resume(): Promise<void>;
+  /**
+   * Re-read the run from `GET /runs/:id`, so the cost card can show the
+   * LEDGER's total rather than the stream's estimate of it.
+   */
+  refreshLedger(runId: string, attempt?: number): Promise<void>;
+  /** Start / end a tab's pulse. The id is the write it belongs to, so a second
+   *  write's pulse is not cancelled by the first one's timer. */
+  notePulse(path: string, id: number): void;
+  clearPulse(path: string, id: number): void;
+  /** The agent rewrote a file the browser has unsaved edits in. */
+  markStale(path: string, runId: string): void;
+  clearStale(path: string): void;
+
   /** Stop listening. Never cancels. Called on unmount. */
   detach(): void;
   focusComposer(): void;
@@ -601,6 +863,10 @@ const initial = {
   runs: {} as Record<string, RunView>,
   activeRunId: null,
   stream: { status: 'idle' as StreamStatus, failures: 0, lastEventId: 0 },
+  fileWrites: [] as FileWriteSignal[],
+  writeSeq: 0,
+  pulses: {} as Record<string, number>,
+  stale: {} as Record<string, StaleFile>,
   draft: '',
   intent: 'build' as TurnIntent,
   sending: false,
@@ -624,6 +890,23 @@ export const useAgentStore = create<AgentStore>()((set, get) => {
 
     const after = applyFrame(before, frame);
     const patch: Partial<AgentStore> = { runs: { ...state.runs, [runId]: after } };
+
+    // A FILE ON DISK CHANGED UNDER AN OPEN EDITOR. Queued rather than acted on:
+    // see `fileWrites`. A replayed frame raises the signal again, and that is
+    // correct rather than tolerated — a tab that has just been reloaded has no
+    // idea what is on disk either, so re-reading it is exactly what it needs.
+    if (frame.event === StreamEvents.FileWrite) {
+      // The SAME reader the reducer used, so the chip in the timeline and the
+      // tab that refreshes are talking about one file.
+      const path = readWritePath(frame.data);
+      if (path) {
+        const id = state.writeSeq + 1;
+        patch.writeSeq = id;
+        patch.fileWrites = [...state.fileWrites, { id, runId, path, at: Date.now() }].slice(
+          -MAX_FILE_WRITES,
+        );
+      }
+    }
 
     // The turn ended: its prose becomes an assistant message, once. Written on
     // the TERMINAL event rather than on `done`, because `done` also arrives on
@@ -650,6 +933,11 @@ export const useAgentStore = create<AgentStore>()((set, get) => {
     }
 
     set(patch);
+
+    // THE CARD'S CLOSING FIGURE IS NOT ON THIS STREAM. `done` is the last frame
+    // on every path (§ 5.3), which makes it the one moment the run row is
+    // final and worth asking for.
+    if (after.done && !before.done) void get().refreshLedger(runId);
   }
 
   /**
@@ -888,6 +1176,94 @@ export const useAgentStore = create<AgentStore>()((set, get) => {
       await get().selectThread(threadId);
     },
 
+    /**
+     * THE NUMBER ON THE CARD COMES FROM THE LEDGER, NOT FROM THE STREAM.
+     *
+     * `cost_update` is an estimate the engine narrates, and the arm that reads
+     * it explains how far wrong "the last one" can be. `runs.cost_usd` is
+     * `sum(llm_call_events.cost_usd)` for the run (T096) — the same number the
+     * spend cap is enforced against and the same one a bill is made of — and it
+     * arrives as a decimal string, kept as text all the way to the screen.
+     *
+     * ONE RETRY, and only when the answer was nothing. The row is written as
+     * the turn finishes and `done` is the last frame out of the stream; the two
+     * are not ordered against each other, so a first read can legitimately land
+     * on a run whose cost has not been summed yet. A second read two seconds
+     * later settles it. Anything beyond that is a poll, and a poll for a number
+     * that is already on the screen as an estimate is not worth the request.
+     */
+    refreshLedger: async (runId, attempt = 0) => {
+      if (!get().runs[runId]) return;
+      set((state) => {
+        const run = state.runs[runId];
+        return run
+          ? { runs: { ...state.runs, [runId]: { ...run, ledgerState: 'loading' } } }
+          : state;
+      });
+
+      try {
+        const summary = await getRun(runId);
+        const ledger: RunLedger = {
+          costUsd: summary?.costUsd ?? null,
+          tokens: summary?.tokens ?? null,
+          status: summary?.status ?? null,
+        };
+        set((state) => {
+          const run = state.runs[runId];
+          if (!run) return state;
+          return {
+            runs: { ...state.runs, [runId]: { ...run, ledger, ledgerState: 'ready' } },
+          };
+        });
+
+        // "The row exists and has no money in it" — tested as TEXT, because
+        // parsing it here would be the one place in this feature that parses
+        // money, and a habit is easier to keep than an exception.
+        const silent = ledger.costUsd === null || /^[-+]?0*(\.0*)?$/.test(ledger.costUsd);
+        const estimated = (get().runs[runId]?.cost?.costUsd ?? 0) > 0;
+        if (silent && estimated && attempt < 1) {
+          setTimeout(() => void get().refreshLedger(runId, attempt + 1), LEDGER_RETRY_MS);
+        }
+      } catch (error) {
+        // NOT a user-visible error. The turn worked; the receipt is late. The
+        // card falls back to the estimate and says which one it is showing.
+        // AND NO RETRY. The one retry above is for a race that resolves
+        // itself; a route that refused is a route that will refuse again, and
+        // a second request buys a second failure. The card falls back to the
+        // estimate and says which number it is showing.
+        set((state) => {
+          const run = state.runs[runId];
+          if (!run) return state;
+          return { runs: { ...state.runs, [runId]: { ...run, ledgerState: 'error' } } };
+        });
+        void error;
+      }
+    },
+
+    notePulse: (path, id) => set((state) => ({ pulses: { ...state.pulses, [path]: id } })),
+
+    clearPulse: (path, id) =>
+      set((state) => {
+        // Only the write that started this pulse may end it: a second write
+        // landing inside the first one's two seconds owns the tab now, and its
+        // predecessor's timer must not cut the new pulse short.
+        if (state.pulses[path] !== id) return state;
+        const pulses = { ...state.pulses };
+        delete pulses[path];
+        return { pulses };
+      }),
+
+    markStale: (path, runId) =>
+      set((state) => ({ stale: { ...state.stale, [path]: { runId, at: Date.now() } } })),
+
+    clearStale: (path) =>
+      set((state) => {
+        if (!state.stale[path]) return state;
+        const stale = { ...state.stale };
+        delete stale[path];
+        return { stale };
+      }),
+
     detach: () => {
       closeLive();
       set({ stream: { status: 'idle', failures: 0, lastEventId: 0 } });
@@ -913,6 +1289,10 @@ export const selectMessages = (s: AgentStore) => s.messages;
 export const selectStream = (s: AgentStore) => s.stream;
 export const selectDraft = (s: AgentStore) => s.draft;
 export const selectIntent = (s: AgentStore) => s.intent;
+
+export const selectFileWrites = (s: AgentStore) => s.fileWrites;
+export const selectPulses = (s: AgentStore) => s.pulses;
+export const selectStale = (s: AgentStore) => s.stale;
 
 export const selectActiveRun = (s: AgentStore): RunView | null =>
   s.activeRunId ? (s.runs[s.activeRunId] ?? null) : null;

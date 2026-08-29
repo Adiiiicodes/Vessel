@@ -2,13 +2,23 @@
  * THE AGENT PANEL, IN A BROWSER — AND THE ONE PLACE THIS SUITE STUBS ANYTHING.
  *
  * `support.ts` opens with "NOTHING HERE STUBS ANYTHING", and that is still true
- * of every other spec in this directory. This one is different and the reason
- * is not a shortcut: `POST /threads/:id/turns`, `GET /runs/:id/events` and
- * `POST /runs/:id/cancel` DO NOT EXIST YET. T097 owns them. What exists is the
- * contract they will answer — `docs/specs/stream-contract.md` for the SSE
- * framing and replay semantics, `packages/contract/src/events/stream.ts` for
- * the nineteen events — so this spec puts a fake of that contract in the page
- * and drives the real panel against it.
+ * of every other spec in this directory. This one is different, and the reason
+ * changed under it during T103: when it was written, `POST /threads/:id/turns`,
+ * `GET /runs/:id/events` and `POST /runs/:id/cancel` DID NOT EXIST. They do
+ * now — T097 landed — and the fake stays anyway, for two reasons that are not
+ * "the server is missing":
+ *
+ *   A REAL TURN IS NOT A FIXTURE. It costs money, it takes minutes, and what it
+ *   writes is whatever a language model decided. Nothing below could assert a
+ *   frame count, a file path or a step in a plan against it.
+ *
+ *   AND THE LEDGER ASSERTION NEEDS THE TWO NUMBERS TO DISAGREE BY CONSTRUCTION.
+ *   The cost card's whole claim is that it shows `runs.cost_usd` — the ledger's
+ *   sum — rather than the stream's `cost_update`. On a real run the two agree,
+ *   so a test against one cannot tell you it read the other. Here the fake's
+ *   `GET /runs/:id` answers $0.041234 while its stream narrates $0.0123, and
+ *   the card is required to show the first. The live comparison against
+ *   `sum(llm_call_events.cost_usd)` is in `.agent/logs.md` under T103.
  *
  * WHAT THAT DOES AND DOES NOT PROVE. It proves the client half: that frames
  * render as they arrive, that a reload mid-run reconnects with `Last-Event-ID`
@@ -35,10 +45,15 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 
 import {
+  clickIntoEditor,
   closeParty,
+  ensureAwake,
+  modelText,
   openParty,
   openWorkspace,
   readState,
+  treeRows,
+  waitForTree,
   type Party,
 } from './support';
 import { API_BASE, type E2eState } from './state';
@@ -58,10 +73,50 @@ const FRAME_MS = 500;
  *  outlives the tab — which is the whole of the tab-close assertion. */
 const CALL_LOG = 'vessel-e2e-agent-calls';
 
+/** Where a test tells the fake which OPEN file the turn should claim to write. */
+const OPEN_KEY = 'vessel-e2e-agent-open-path';
+
+/** A path the turn writes that no tab has open and the tree has never listed.
+ *  Nothing puts it on the container's disk — the writer here is a fake — so the
+ *  claim it supports is precisely the client's: the explorer PATCHED its tree. */
+const CREATED_PATH = 'agent-created.md';
+
+/**
+ * What the fake's `GET /runs/:id` says the run cost.
+ *
+ * Not 0.0041 and not 0.0123, which are the two numbers its stream narrates.
+ * Six decimal places, as a string, because that is what `runs.cost_usd` is.
+ */
+const LEDGER_USD = '0.041234';
+
+/** The same figure as the card renders it: four places, rounded, never parsed. */
+const LEDGER_SHOWN = '$0.0412';
+
+/**
+ * A file this spec makes, opens and dirties.
+ *
+ * `zz-` FIRST, and unique per run. `collab.spec.ts` picks "the first file at the
+ * root" to drive two browsers against, and a leftover named `agent-…` sorts
+ * ahead of `AGENTS.md` and quietly becomes the file that spec is about. The
+ * timestamp is so a second run does not trip over the first one's leftovers.
+ */
+const SCRATCH = `zz-agent-pulse-${Date.now()}.txt`;
+const TYPED = 'MINE, UNSAVED';
+
 interface FakeConfig {
   apiBase: string;
   frameMs: number;
   callLog: string;
+  /** The `localStorage` key a test writes to say which OPEN file the turn
+   *  should claim to have written. */
+  openKey: string;
+  /** What it writes when no test has said. */
+  defaultOpenPath: string;
+  /** A path that is NOT open, and is not in the tree either. */
+  createdPath: string;
+  /** What `GET /runs/:id` says the run cost. Deliberately not any number the
+   *  stream ever mentions. */
+  ledgerUsd: string;
 }
 
 /**
@@ -90,14 +145,41 @@ function installFakeAgentApi(config: FakeConfig): void {
     cancelledAt: number | null;
   }
 
-  const SCRIPT: Frame[] = [
+  /** Which file the turn claims to have rewritten under the user's editor. A
+   *  test that has opened one says so here; the rest get a path that is
+   *  already in the tree and open in nobody's tab. */
+  const openPath = (): string => {
+    try {
+      return localStorage.getItem(config.openKey) || config.defaultOpenPath;
+    } catch {
+      return config.defaultOpenPath;
+    }
+  };
+
+  /**
+   * The turn, as frames. A FUNCTION rather than a constant so `openPath` is
+   * read at the moment a frame is due — the file the test opened does not exist
+   * when this script is installed.
+   *
+   * THE COST FRAMES ARE THE POINT OF THE ORDERING. There are two of them and
+   * neither is the bill: the first is one step, the second is a bigger step,
+   * and `GET /runs/:id` answers with a number that is neither. That is the
+   * shape of the real thing — `apps/api/…/sandbox/run-cost.ts` records that a
+   * stream carries dozens of per-step frames and exactly one total, and that
+   * which arrives last is ordering luck.
+   */
+  const script = (): Frame[] => [
     { event: 'run_start', data: { runId: 'RUN', workspaceId: 'W', engine: 'astra', agent: 'build' } },
     { event: 'status', data: { phase: 'planning', text: 'Reading the workspace' } },
     { event: 'thinking', data: { engine: 'astra', text: 'The page has no footer yet.' } },
+    { event: 'plan_ready', data: { engine: 'astra', summary: 'Add a footer with the current year to every page.', steps: ['Read the layout', 'Write the footer component'], files: ['app/footer.tsx'] } },
     { event: 'tool_call', data: { engine: 'astra', callId: 'c1', name: 'read', status: 'running', input: { path: 'app/page.tsx' } } },
     { event: 'tool_result', data: { engine: 'astra', callId: 'c1', name: 'read', status: 'completed', durationMs: 120 } },
     { event: 'log', data: { engine: 'astra', text: 'Adding a footer with the current year.' } },
+    { event: 'cost_update', data: { engine: 'astra', tokens: { input: 400, output: 90, reasoning: 0, cacheRead: 0, cacheWrite: 0 }, costUsd: 0.0041 } },
     { event: 'tool_call', data: { engine: 'astra', callId: 'c2', name: 'edit', status: 'running', input: { path: 'app/footer.tsx' } } },
+    { event: 'file_write', data: { engine: 'astra', path: openPath() } },
+    { event: 'file_write', data: { engine: 'astra', path: config.createdPath } },
     { event: 'file_write', data: { engine: 'astra', path: 'app/footer.tsx' } },
     { event: 'tool_result', data: { engine: 'astra', callId: 'c2', name: 'edit', status: 'completed', durationMs: 430 } },
     { event: 'cost_update', data: { engine: 'astra', tokens: { input: 1200, output: 300, reasoning: 0, cacheRead: 0, cacheWrite: 0 }, costUsd: 0.0123 } },
@@ -137,9 +219,10 @@ function installFakeAgentApi(config: FakeConfig): void {
    * appended, so every later connection replays the same history.
    */
   const framesNow = (run: RunState): Array<Frame & { id: number }> => {
-    const due = Math.min(SCRIPT.length, Math.floor((Date.now() - run.startedAt) / config.frameMs));
+    const all = script();
+    const due = Math.min(all.length, Math.floor((Date.now() - run.startedAt) / config.frameMs));
     const cut = run.cancelledAt === null ? due : Math.min(run.cancelledAt, due);
-    const frames = SCRIPT.slice(0, cut).map((frame, index) => ({ id: index + 1, ...frame }));
+    const frames = all.slice(0, cut).map((frame, index) => ({ id: index + 1, ...frame }));
     if (run.cancelledAt !== null) {
       // `cancelledAt` is the frame count at the instant the cancel arrived, and
       // a pump can only ever have sent frames due BEFORE that instant — so
@@ -275,7 +358,7 @@ function installFakeAgentApi(config: FakeConfig): void {
       const current = readRun();
       if (current && current.runId === cancel[1] && current.cancelledAt === null) {
         const due = Math.min(
-          SCRIPT.length,
+          script().length,
           Math.floor((Date.now() - current.startedAt) / config.frameMs),
         );
         writeRun({ ...current, cancelledAt: due });
@@ -285,7 +368,27 @@ function installFakeAgentApi(config: FakeConfig): void {
 
     if (run && method === 'GET') {
       const current = readRun();
-      return json({ run: current ? { id: current.runId, status: 'running' } : null });
+      // THE LEDGER, AND IT DOES NOT AGREE WITH THE STREAM — on purpose. The
+      // panel is required to show THIS number once the turn is done, and the
+      // only way a test can prove which of the two it read is to make them
+      // different. `costUsd` is a decimal string with six places, as § 5.4
+      // specifies, so the card is also being asked not to parse it.
+      return json({
+        run: current
+          ? {
+              id: current.runId,
+              status: 'succeeded',
+              intent: { kind: 'build', source: 'thread_turn' },
+              costUsd: config.ledgerUsd,
+              tokens: {
+                input: 15446,
+                output: 2197,
+                reasoning: 0,
+                cache: { read: 2179928, write: 0 },
+              },
+            }
+          : null,
+      });
     }
 
     return json({}, 404);
@@ -309,6 +412,12 @@ async function installFake(target: BrowserContext): Promise<void> {
     apiBase: API_BASE,
     frameMs: FRAME_MS,
     callLog: CALL_LOG,
+    openKey: OPEN_KEY,
+    // Already in the tree and open in nobody's tab, so the four tests that do
+    // not care about the editor take the "not open" path and patch nothing.
+    defaultOpenPath: 'app/page.tsx',
+    createdPath: CREATED_PATH,
+    ledgerUsd: LEDGER_USD,
   });
 }
 
@@ -438,7 +547,13 @@ test('a turn streams: thinking, tool rows that update in place, a file chip, a c
     timeout: 30_000,
   });
   await expect(page.getByTestId('agent-tool-row')).toHaveCount(2);
-  await expect(page.getByTestId('agent-cost').last()).toContainText('$0.0123');
+  // THE LEDGER'S FIGURE, NOT THE STREAM'S. The turn narrated $0.0041 and then
+  // $0.0123; `GET /runs/:id` says $0.041234, and that is what a finished run
+  // shows. `data-source` is the card saying which of the two it is rendering.
+  const finalCost = page.getByTestId('agent-cost').last();
+  await expect(finalCost).toHaveAttribute('data-source', 'ledger', { timeout: 30_000 });
+  await expect(finalCost).toContainText(LEDGER_SHOWN);
+  await expect(finalCost).not.toContainText('$0.0123');
   await expect(
     page.getByTestId('agent-message').filter({ hasText: 'Adding a footer with the current year' }),
   ).toBeVisible();
@@ -546,6 +661,101 @@ test('closing the tab cancels NOTHING', async () => {
   // It did open the stream, so this is a real "watched then abandoned" run and
   // not a turn that never started.
   expect(after.filter((c) => c.url.includes('/events')).length).toBeGreaterThan(0);
+});
+
+/** Is the plan card ABOVE the first tool row, inside the newest run block? */
+async function planPrecedesTheTools(target: Page): Promise<boolean> {
+  return target.evaluate(() => {
+    const runs = document.querySelectorAll('[data-testid="agent-run"]');
+    const run = runs[runs.length - 1];
+    const plan = run?.querySelector('[data-testid="agent-plan"]');
+    const tool = run?.querySelector('[data-testid="agent-tool-row"]');
+    if (!plan || !tool) return false;
+    return (
+      (plan.compareDocumentPosition(tool) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    );
+  });
+}
+
+test('a plan card, a file that changed under a dirty tab, and the ledger total', async () => {
+  // THE ONE TEST IN THIS FILE THAT NEEDS THE CONTAINER. It opens a real file
+  // through the real explorer and types into it, because "the agent must not
+  // overwrite unsaved work" is a claim about a real Monaco model with real
+  // unsaved text in it. The other four need only the workbench, which is why
+  // `beforeAll` still wakes nothing.
+  await ensureAwake(state);
+
+  await page.getByTestId('activity-explorer').click();
+  await waitForTree(page);
+
+  // A file of this spec's own — nothing else in the suite reads it.
+  await page.getByTestId('tree-new-file').click();
+  await page.getByTestId('tree-create-input').fill(SCRATCH);
+  await page.keyboard.press('Enter');
+  await expect
+    .poll(async () => (await treeRows(page)).some((row) => row.path === SCRATCH), {
+      timeout: 60_000,
+    })
+    .toBe(true);
+
+  await page.getByTestId(`tree-row-${SCRATCH}`).click();
+  await expect(page.getByTestId(`tab-${SCRATCH}`)).toBeVisible({ timeout: 60_000 });
+  await clickIntoEditor(page, SCRATCH);
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type(TYPED);
+  await expect(page.getByTestId(`tab-dirty-${SCRATCH}`).first()).toBeVisible();
+
+  // Now the turn writes THAT path.
+  await page.evaluate(
+    ([key, path]: [string, string]) => localStorage.setItem(key, path),
+    [OPEN_KEY, SCRATCH] as [string, string],
+  );
+
+  await openAgentView(page);
+  await clearCalls(page);
+  await freshThread(page);
+  await sendPrompt(page, 'plan, then write two files');
+
+  // ── 1. the plan, and it is above the work rather than buried in it ──
+  await expect(page.getByTestId('agent-plan').last()).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('agent-plan-summary').last()).toContainText('footer');
+  await expect(page.getByTestId('agent-plan-step')).toHaveCount(2);
+  await expect
+    .poll(async () => planPrecedesTheTools(page), { timeout: 30_000 })
+    .toBe(true);
+
+  // ── 2. the dirty tab is NOT overwritten; it is told ──
+  //
+  // The banner is the whole assertion: it means no `file:read` was sent, so no
+  // `file:content` arrived, so `setFileContent` never cleared the dirty flag,
+  // so the editor's content-sync effect never replaced the model. The typed
+  // text is the proof that the chain held.
+  await expect(page.getByTestId('agent-file-stale')).toBeVisible({ timeout: 40_000 });
+  await expect(page.getByTestId('agent-file-stale')).toHaveAttribute('data-path', SCRATCH);
+  expect(await modelText(page, SCRATCH)).toContain(TYPED);
+  await expect(page.getByTestId(`tab-dirty-${SCRATCH}`).first()).toBeVisible();
+
+  // ── 3. the ledger's number, not the stream's ──
+  await expect(page.locator('[data-testid="agent-run"][data-terminal="true"]').last()).toBeVisible({
+    timeout: 60_000,
+  });
+  const cost = page.getByTestId('agent-cost').last();
+  await expect(cost).toHaveAttribute('data-source', 'ledger', { timeout: 30_000 });
+  await expect(cost).toContainText(LEDGER_SHOWN);
+  await expect(cost).not.toContainText('$0.0123');
+  await expect(cost).not.toContainText('$0.0041');
+  // The decimal string, unrounded and unparsed, exactly as the route sent it.
+  await expect(cost).toHaveAttribute('data-usd', LEDGER_USD);
+  // And it asked the run route for it — once the turn was over, not before.
+  expect((await calls(page)).filter((c) => /\/runs\/[^/]+$/.test(c.url)).length).toBeGreaterThan(0);
+
+  // ── 4. the file nobody had open is in the explorer ──
+  await page.getByTestId('activity-explorer').click();
+  await expect(page.getByTestId(`tree-row-${CREATED_PATH}`)).toBeVisible({ timeout: 30_000 });
+
+  // Put the panel back for whatever runs next.
+  await page.getByTestId('agent-file-dismiss').click();
+  await openAgentView(page);
 });
 
 test('the palette drives the panel: New Thread, Focus Agent Composer, Stop Run', async () => {

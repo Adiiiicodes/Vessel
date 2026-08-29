@@ -22,6 +22,8 @@
  * is `runs_status_check` from migration 0007, recorded in `.agent/memory.md`.
  */
 
+import type { TokenUsage } from '@vessel/contract';
+
 import { api } from './api-client';
 import { API_BASE_URL } from './constants';
 
@@ -75,7 +77,19 @@ export interface AgentRunSummary {
   id: string;
   status: RunStatus | string;
   intent: TurnIntent | string | null;
-  costUsd: number | null;
+  /**
+   * THE LEDGER'S FIGURE, AS THE DECIMAL STRING THE API SENT. Never a number.
+   *
+   * `runs.cost_usd` is `NUMERIC`, summed from `llm_call_events` (T096), and
+   * `docs/specs/stream-contract.md` § 5.4 says it in as many words: "a DECIMAL
+   * STRING — do not parseFloat it for display maths". A `Number('0.041234')` is
+   * not `0.041234`, and a bill that disagrees with the ledger it was summed
+   * from in the fourth place is a bill nobody can reconcile. It is carried,
+   * compared and formatted as text; `formatUsd` never sees a float.
+   */
+  costUsd: string | null;
+  /** Prompt / completion / cached, when the run route reports them. */
+  tokens: TokenUsage | null;
   error: string | null;
 }
 
@@ -107,9 +121,10 @@ function num(source: Bag, ...keys: string[]): number | null {
   for (const key of keys) {
     const value = source[key];
     if (typeof value === 'number' && Number.isFinite(value)) return value;
-    // `cost_usd` is `NUMERIC` and node-postgres hands a NUMERIC across as a
-    // string so the decimal survives the trip. Reading only `number` here would
-    // silently show every run as costing nothing.
+    // A count can arrive as a string — node-postgres hands `BIGINT` and
+    // `NUMERIC` across as text so the value survives the trip — and a count is
+    // a thing there is no harm in parsing. MONEY IS NOT READ HERE: see
+    // `decimal` below, and the note on `AgentRunSummary.costUsd`.
     if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) {
       return Number(value);
     }
@@ -123,6 +138,119 @@ function list(source: Bag, ...keys: string[]): unknown[] {
     if (Array.isArray(value)) return value;
   }
   return [];
+}
+
+/**
+ * A decimal AS TEXT — unrounded, unparsed, exactly as it arrived.
+ *
+ * The one reader in this file that must not go through `Number`. A JSON number
+ * is already lossy by the time it gets here, so it is stringified rather than
+ * refused; a string is handed back untouched.
+ */
+function decimal(source: Bag, ...keys: string[]): string | null {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === 'string' && value.trim() !== '') return value.trim();
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  }
+  return null;
+}
+
+/**
+ * A token usage block, from either shape it arrives in.
+ *
+ * The contract's is flat — `{input, output, reasoning, cacheRead, cacheWrite}`.
+ * The engine's own `cost_update` nests the cache pair — `{…, cache:{read,write}}`
+ * — which is what `apps/api/src/services/sandbox/run-cost.ts` reads, and the
+ * run route's `tokens` is whatever the driver last stored. One reader, both
+ * shapes, so no caller has to know which side it is talking to.
+ *
+ * Null when there is nothing there at all: a run with no usage recorded and a
+ * run that used no tokens are different facts, and a zeroed block would say the
+ * second when it means the first.
+ */
+export function toTokens(raw: unknown): TokenUsage | null {
+  const source = bag(raw);
+  const cache = bag(source.cache);
+  const input = num(source, 'input', 'prompt', 'promptTokens', 'inputTokens');
+  const output = num(source, 'output', 'completion', 'completionTokens', 'outputTokens');
+  const reasoning = num(source, 'reasoning', 'reasoningTokens');
+  const cacheRead = num(source, 'cacheRead', 'cache_read') ?? num(cache, 'read');
+  const cacheWrite = num(source, 'cacheWrite', 'cache_write') ?? num(cache, 'write');
+  if (
+    input === null &&
+    output === null &&
+    reasoning === null &&
+    cacheRead === null &&
+    cacheWrite === null
+  ) {
+    return null;
+  }
+  return {
+    input: input ?? 0,
+    output: output ?? 0,
+    reasoning: reasoning ?? 0,
+    cacheRead: cacheRead ?? 0,
+    cacheWrite: cacheWrite ?? 0,
+  };
+}
+
+/**
+ * Money as text, rounded to `digits` places WITHOUT a float in the middle.
+ *
+ * `Number('0.041234').toFixed(4)` is right today and is right by luck: the
+ * parse is where the value stops being the ledger's and starts being the
+ * nearest double to it. Everything here is string arithmetic — pad the
+ * fraction, look at the first dropped digit, carry by hand — so the number on
+ * the screen is a function of the characters the API sent and of nothing else.
+ *
+ * Anything that is not plain decimal notation (an exponent, a symbol, the
+ * string "null") answers `null`. A wrong number is worse than no number.
+ */
+export function formatUsd(
+  value: string | number | null | undefined,
+  digits = 4,
+): string | null {
+  if (value === null || value === undefined) return null;
+  const raw =
+    typeof value === 'number'
+      ? Number.isFinite(value)
+        ? value.toFixed(Math.max(digits + 2, 8))
+        : ''
+      : value.trim();
+  const parts = /^([+-]?)(\d*)(?:\.(\d*))?$/.exec(raw);
+  if (!parts || (!parts[2] && !parts[3])) return null;
+
+  const sign = parts[1] === '-' ? '-' : '';
+  const whole = parts[2] || '0';
+  const padded = `${parts[3] ?? ''}${'0'.repeat(digits + 1)}`;
+  const kept = padded.slice(0, digits);
+  const dropped = padded.charCodeAt(digits) - 48;
+
+  let all = `${whole}${kept}`;
+  if (dropped >= 5) all = carry(all);
+
+  // `carry` can grow the integer part by a digit, so the split is measured
+  // from the RIGHT — the fraction is always the last `digits` characters.
+  const cut = all.length - digits;
+  const integer = (all.slice(0, cut) || '0').replace(/^0+(?=\d)/, '');
+  const fraction = all.slice(cut);
+  const grouped = integer.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${sign}$${grouped}${digits > 0 ? `.${fraction}` : ''}`;
+}
+
+/** Add one to a string of digits. Grows by a character on all-nines. */
+function carry(digitsOnly: string): string {
+  const out = digitsOnly.split('');
+  for (let i = out.length - 1; i >= 0; i -= 1) {
+    if (out[i] === '9') {
+      out[i] = '0';
+      continue;
+    }
+    out[i] = String(Number(out[i]) + 1);
+    return out.join('');
+  }
+  return `1${out.join('')}`;
 }
 
 export function toThread(raw: unknown): AgentThread {
@@ -155,9 +283,16 @@ export function toRun(raw: unknown): AgentRunSummary | null {
   return {
     id,
     status: str(source, 'status', 'state') ?? 'running',
-    intent: str(source, 'intent', 'agent', 'kind'),
-    costUsd: num(source, 'costUsd', 'cost_usd'),
-    error: str(source, 'error', 'errorMessage', 'message'),
+    // § 5.4 sends `intent` as an OBJECT — `{kind:'build', source:'thread_turn'}`
+    // — while `POST /threads/:id/turns` echoes it as a bare string. Reading
+    // only the string form gets `null` from the route that actually describes
+    // a run, and a resumed turn would come back with the composer's intent
+    // rather than its own.
+    intent:
+      str(source, 'intent', 'agent', 'kind') ?? str(bag(source.intent), 'kind', 'intent'),
+    costUsd: decimal(source, 'costUsd', 'cost_usd'),
+    tokens: toTokens(source.tokens ?? source.usage),
+    error: str(source, 'error', 'errorMessage', 'message') ?? str(bag(source.error), 'message'),
   };
 }
 

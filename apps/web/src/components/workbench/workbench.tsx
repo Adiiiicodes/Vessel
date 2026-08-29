@@ -18,6 +18,7 @@
 
 import { useEffect } from 'react';
 
+import { AgentFilePulse } from '@/components/agent/file-pulse';
 import { cn } from '@/lib/utils';
 import { useRenderCount } from '@/hooks/use-render-count';
 import {
@@ -107,6 +108,12 @@ export function Workbench({ workspaceId }: { workspaceId: string }) {
           the command table and installs the application's single keydown
           listener — see its header. */}
       <CommandPalette />
+
+      {/* THE AGENT'S FILE WRITES REACH THE EDITOR FROM HERE, and this position
+          is load-bearing three ways over — it outlives the Agent panel, its
+          effects run after the editor's, and it renders nothing so a keystroke
+          does not re-render the shell. Its header has the full argument. */}
+      <AgentFilePulse />
     </main>
   );
 }

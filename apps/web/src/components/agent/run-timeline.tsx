@@ -41,9 +41,11 @@ import {
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
-import type { RunView, TimelineEntry } from '@/stores/agent';
+import { workspacePath, type RunView, type TimelineEntry } from '@/stores/agent';
 
+import { CostCard } from './cost-card';
 import { Markdown } from './markdown';
+import { PlanCard } from './plan-card';
 
 function lastLine(text: string): string {
   const lines = text.trimEnd().split('\n');
@@ -111,7 +113,13 @@ function ToolIcon({ status }: { status: string }) {
 /** The one thing a tool's arguments are worth on a 260-pixel panel: a path. */
 function toolSubject(input: Record<string, unknown> | null): string | null {
   if (!input) return null;
-  for (const key of ['path', 'file', 'filePath', 'filename', 'command', 'query', 'pattern']) {
+  for (const key of ['path', 'file', 'filePath', 'filename']) {
+    const value = input[key];
+    // The agent runs in the container and says `/app/app/layout.tsx`; the
+    // explorer, the tabs and the chips all say `app/layout.tsx`. One spelling.
+    if (typeof value === 'string' && value.trim()) return workspacePath(value);
+  }
+  for (const key of ['command', 'query', 'pattern']) {
     const value = input[key];
     if (typeof value === 'string' && value.trim()) return value;
   }
@@ -206,26 +214,23 @@ export function Timeline({ entries }: { entries: TimelineEntry[] }) {
   );
 }
 
-function costLabel(run: RunView): string | null {
-  if (!run.cost) return null;
-  const { costUsd, tokens } = run.cost;
-  const total = tokens.input + tokens.output + tokens.reasoning;
-  return `$${costUsd.toFixed(4)} · ${total.toLocaleString()} tokens`;
-}
-
 /**
  * A turn's working surface. `live` decides two things and nothing else: whether
  * the prose is shown here (while it streams) or by the assistant message that
  * replaced it (once the turn ended), and whether the footer animates.
  */
 export function RunDetail({ run, live }: { run: RunView; live: boolean }) {
-  const cost = costLabel(run);
-
-  // A turn stopped in its first second has no thinking, no tools and no cost.
-  // The wrapper would then be an empty box under the message that already says
-  // "Stopped." — so it is not rendered at all.
+  // A turn stopped in its first second has no thinking, no tools, no plan and
+  // no cost. The wrapper would then be an empty box under the message that
+  // already says "Stopped." — so it is not rendered at all.
   const empty =
-    !live && !run.resumed && !run.thinking && run.timeline.length === 0 && !cost;
+    !live &&
+    !run.resumed &&
+    !run.thinking &&
+    run.timeline.length === 0 &&
+    !run.plan &&
+    !run.cost &&
+    !run.ledger;
   if (empty) return null;
 
   return (
@@ -245,27 +250,33 @@ export function RunDetail({ run, live }: { run: RunView; live: boolean }) {
       )}
 
       <ThinkingStrip text={run.thinking} live={live} />
+
+      {/* ABOVE THE TIMELINE, ALWAYS. `plan_ready` arrives before the build
+          turn's tool calls do, and the card is the last moment at which a
+          person can still say "not that file". Under forty tool rows it would
+          be a record of a decision rather than a chance to make one. */}
+      <PlanCard plan={run.plan} />
+
       <Timeline entries={run.timeline} />
 
       {live && run.prose && <Markdown text={run.prose} />}
 
-      {(live || cost) && (
+      {live && (
         <div className="flex items-center gap-1.5 px-0.5 text-[10px] text-vessel-muted/70">
-          {live && (
-            <Loader2 className="size-3 shrink-0 animate-spin text-vessel-accent" aria-hidden="true" />
-          )}
-          {live && (
-            <span className="min-w-0 flex-1 truncate" data-testid="agent-phase">
-              {run.phase ?? 'working'}
-            </span>
-          )}
-          {cost && (
-            <span className="shrink-0 tabular-nums" data-testid="agent-cost">
-              {cost}
-            </span>
-          )}
+          <Loader2
+            className="size-3 shrink-0 animate-spin text-vessel-accent"
+            aria-hidden="true"
+          />
+          <span className="min-w-0 flex-1 truncate" data-testid="agent-phase">
+            {run.phase ?? 'working'}
+          </span>
         </div>
       )}
+
+      {/* THE COST IS ITS OWN CARD BECAUSE THERE ARE TWO NUMBERS. What used to
+          be here was `$${run.cost.costUsd}` — the last `cost_update` frame,
+          which is one STEP of the turn rather than the turn. See the card. */}
+      <CostCard run={run} live={live} />
     </div>
   );
 }

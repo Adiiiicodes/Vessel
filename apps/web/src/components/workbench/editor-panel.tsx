@@ -22,6 +22,7 @@ import { useCallback, useRef } from 'react';
 import type { Monaco } from '@monaco-editor/react';
 import type * as monaco from 'monaco-editor';
 
+import { AgentChangeBanner } from '@/components/agent/file-pulse';
 import { CodeEditor } from '@/components/code-editor';
 import { FileLockedBanner } from '@/components/code-editor/components/file-locked-banner';
 import { EditorTabs } from '@/components/workbench/editor-tabs';
@@ -108,6 +109,10 @@ function EditorGroupView({ groupId }: { groupId: GroupId }) {
           lockedByUsername={lockedBy.username}
         />
       )}
+      {/* The agent rewrote this file while the browser held unsaved edits. A
+          CLEAN file is refreshed in place and says nothing; a dirty one is
+          never overwritten without a click. See `components/agent/file-pulse`. */}
+      <AgentChangeBanner path={activePath} />
       <div className="min-h-0 flex-1">
         <CodeEditor
           groupId={groupId}

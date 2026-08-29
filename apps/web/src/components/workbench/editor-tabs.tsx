@@ -32,6 +32,7 @@ import { basename } from '@/lib/language';
 import { cn } from '@/lib/utils';
 import { useFileLocks } from '@/hooks/use-file-locks';
 import { useRenderCount } from '@/hooks/use-render-count';
+import { selectPulses, useAgentStore } from '@/stores/agent';
 import {
   selectActiveGroupId,
   selectOpenFiles,
@@ -68,6 +69,10 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
   const openFiles = useWorkspaceStore(selectOpenFiles);
   const activeGroupId = useWorkspaceStore(selectActiveGroupId);
   const splitAvailable = useWorkspaceStore((s) => s.groupOrder.length === 1);
+  // ONE SUBSCRIPTION FOR THE WHOLE BAR, not one per tab: a hook cannot be
+  // called inside the map, and the record is reference-stable between writes so
+  // a tab bar in a workspace with no agent activity never re-renders for this.
+  const pulses = useAgentStore(selectPulses);
   const { closeFile } = useFileLocks();
 
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
@@ -203,6 +208,7 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
               data-testid={`tab-${path}`}
               data-group={groupId}
               data-dirty={file.dirty ? 'true' : 'false'}
+              data-agent-pulse={pulses[path] === undefined ? undefined : 'true'}
               title={path}
               tabIndex={active ? 0 : -1}
               draggable
@@ -258,6 +264,17 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
               )}
               {file.lockedBy && (
                 <span className="sr-only">locked by {file.lockedBy.username}, read only</span>
+              )}
+              {/* The agent just wrote this file. Two seconds, in the corner —
+                  a file that changed under a tab you are not looking at is
+                  still a thing that happened to your workspace. */}
+              {pulses[path] !== undefined && (
+                <span
+                  data-testid={`tab-agent-pulse-${path}`}
+                  data-group={groupId}
+                  aria-label="Changed by the agent"
+                  className="size-1.5 shrink-0 animate-ping rounded-full bg-vessel-accent"
+                />
               )}
               <span className="truncate">{basename(path)}</span>
 
