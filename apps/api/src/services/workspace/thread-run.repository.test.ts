@@ -169,6 +169,11 @@ describe('threads / runs SQL (mocked pool)', () => {
         expect(sql).toContain('(thread_id, workspace_id, role, content, stream_events, run_id)');
         expect(sql).toContain('SELECT target_thread.id, $1, $2, $3, $4::jsonb, $5');
         expect(sql).toContain('UPDATE threads SET last_message_at = NOW()');
+        // A message that names a run OPENS it — `thread_messages.run_id` has an
+        // FK and the user's message is written long before anything closes the
+        // run it names.
+        expect(sql).toContain('INSERT INTO runs (id, thread_id, workspace_id, status)');
+        expect(sql).toContain('ON CONFLICT (id) DO NOTHING');
         // content stays at index 2 — the reasoning-strip test reads it there.
         expect(calls[0]!.params[2]).toBe('hi');
     });
@@ -224,6 +229,32 @@ describe.skipIf(!TEST_DB_URL)('threads / runs (DB-backed)', () => {
 
     it('ensureDefault answers null for a workspace that does not exist', async () => {
         expect(await threads.ensureDefault('00000000-0000-0000-0000-000000000000')).toBeNull();
+    });
+
+    // The FK on `thread_messages.run_id` points at a row nothing had created
+     // yet: the user's message is written at the START of a turn and the run was
+     // only closed at the end of one.
+    it('a message that names a run opens it, and a second one does not reopen it', async () => {
+        const w = await projects.createProject({ userId, title: 'X' });
+        const runId = '66666666-6666-4666-8666-666666666666';
+        const first = await projects.insertMessage({
+            projectId: w.id, role: 'user', content: 'go', streamEvents: [], generationId: runId,
+        });
+        expect(first.run_id).toBe(runId);
+        const opened = await runs.findById(runId);
+        expect(opened?.status).toBe('running');
+        expect(opened?.finished_at).toBeNull();
+
+        await projects.updateOnTermination(
+            w.id, { status: 'ready', termination_reason: 'completed' }, runId,
+        );
+        await projects.insertMessage({
+            projectId: w.id, role: 'assistant', content: 'done', streamEvents: [], generationId: runId,
+        });
+        // The assistant message arrives AFTER the run was closed; it must not
+        // drag it back to `running`.
+        expect((await runs.findById(runId))?.status).toBe('succeeded');
+        expect(await runs.listForWorkspace(w.id)).toHaveLength(1);
     });
 
     it('a message lands on the workspace default thread and moves its clock', async () => {

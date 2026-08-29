@@ -566,6 +566,17 @@ export class ProjectsRepository {
      *
      * `user` rows are passed through untouched: that content is the human's own
      * words, and rewriting what somebody typed is never this layer's business.
+     *
+     * A MESSAGE THAT NAMES A RUN OPENS IT. `thread_messages.run_id` has a
+     * foreign key, and the write order is backwards from what that implies: the
+     * user's message is inserted with a freshly minted run id at the START of a
+     * turn, while nothing creates a `runs` row until `updateOnTermination` at
+     * the END of it. Without the `ensured_run` CTE below, the first statement of
+     * every generation and every refinement fails the FK. `ON CONFLICT DO
+     * NOTHING` is what makes the assistant message — written after the run has
+     * already been closed — leave the terminal row alone. The referential
+     * integrity check fires after the whole statement, so the child sees the
+     * parent the same statement inserted.
      */
     async insertMessage(args: {
         projectId: string;
@@ -580,6 +591,13 @@ export class ProjectsRepository {
                 : (stripReasoningBlocks(args.content) || args.content);
         const { rows } = await this.db.query<ProjectMessageRow>(
             `WITH ${DEFAULT_THREAD_CTE},
+             ensured_run AS (
+                 INSERT INTO runs (id, thread_id, workspace_id, status)
+                 SELECT $5::uuid, target_thread.id, $1::uuid, 'running'
+                   FROM target_thread
+                  WHERE $5::uuid IS NOT NULL
+                 ON CONFLICT (id) DO NOTHING
+             ),
              touched AS (
                  UPDATE threads SET last_message_at = NOW()
                   WHERE id = (SELECT id FROM target_thread)
