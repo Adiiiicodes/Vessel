@@ -33,6 +33,14 @@
  *      this panel; the stream is module state in the store and keeps running,
  *      so coming back shows the turn where it got to rather than replaying it.
  *      It is closed when the workspace changes, or when the turn ends.
+ *   4. A RUN THAT STARTS AFTER THIS PANEL MOUNTED IS ADOPTED. The panel used
+ *      to attach exactly once, on the mount that first selected a thread —
+ *      and a brief's first run starts at the END of provisioning, minutes
+ *      later (T111 measured 209 s), so the obvious thing to do while waiting
+ *      was to open this panel and watch it show nothing until a reload.
+ *      `watchForRun` polls the active thread and `adoptActiveRun` attaches to
+ *      whatever it finds running; both are in `stores/agent.ts`, where the
+ *      reasoning is written out.
  *
  * WHERE THE EXPLAIN PANEL WENT. This view used to BE `AIDocPanel` — right-click
  * → Explain Selection. That flow still works and still lands here: when a
@@ -228,9 +236,12 @@ export function AgentView({ workspaceId }: { workspaceId: string }) {
     if (store.threadsState === 'idle' || store.threadsState === 'error') {
       void store.refreshThreads();
     }
-    // NO CLEANUP THAT CLOSES THE STREAM. Unmounting this component happens
-    // every time somebody clicks Explorer, and a run must not lose its reader
-    // for that. See rule 3 in the header.
+    // THE CLEANUP STOPS THE POLL AND NOTHING ELSE. Unmounting happens every
+    // time somebody clicks Explorer, and a run must not lose its reader for
+    // that (rule 3) — `stopWatch` clears an interval and never touches the
+    // stream. A remount starts a fresh one, and the store keeps exactly one
+    // however many times it is asked.
+    return store.watchForRun();
   }, [workspaceId, setWorkspace]);
 
   return (

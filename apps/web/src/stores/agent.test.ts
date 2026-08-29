@@ -27,6 +27,7 @@ import {
 import { StreamEvents } from '@vessel/contract';
 
 import {
+  ADOPT_POLL_MS,
   applyFrame,
   emptyRun,
   PINNED_EVENT_NAMES,
@@ -870,5 +871,164 @@ describe('applyFrame — an undone run', () => {
       frame(2, 'run_restored', { runId: 'r1', files: [], additions: 2, deletions: 0 }),
     );
     expect(back.revertState).toBe('idle');
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// T112 — a run that starts AFTER the panel mounted
+//
+// The defect T111's exit run found, in one sentence: `refreshThreads` called
+// `selectThread` only `if (!activeThreadId)`, and `selectThread` was the one
+// place that attached to a live run — so a panel opened while a workspace was
+// still provisioning selected its thread before the run existed and never
+// looked again. The turn was invisible until a reload, and a brief's first run
+// starts 209 seconds after the browser lands on the page.
+//
+// The API is faked here rather than the transport alone, because the claim is
+// about what the store DOES with an answer that changes between two reads.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const threadRow = (id: string) => ({
+  id,
+  title: 'a recipe box',
+  updatedAt: null,
+  createdAt: null,
+  messageCount: null,
+});
+
+const liveRun = (id: string) => ({
+  id,
+  status: 'running',
+  intent: 'build',
+  costUsd: null,
+  tokens: null,
+  error: null,
+});
+
+describe('adopting a run that started after the panel mounted', () => {
+  it('attaches when a POLL finds one, on a thread that is already selected', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(listThreads).mockResolvedValue([threadRow('t1')]);
+      // The mount. The workspace is still provisioning: a thread exists (the
+      // migration writes one with the workspace) and no run does.
+      vi.mocked(getThread).mockResolvedValue({
+        thread: threadRow('t1'),
+        messages: [],
+        run: null,
+      });
+
+      useAgentStore.getState().setWorkspace('w1');
+      await useAgentStore.getState().refreshThreads();
+
+      expect(useAgentStore.getState().activeThreadId).toBe('t1');
+      expect(Fake.opened).toEqual([]);
+
+      // 209 seconds later, `POST /workspaces` hands the brief to
+      // `POST /threads/:id/turns` and the first run begins.
+      vi.mocked(getThread).mockResolvedValue({
+        thread: threadRow('t1'),
+        messages: [
+          { id: 'm1', role: 'user' as const, content: 'a recipe box', createdAt: null, runId: 'run-9' },
+        ],
+        run: liveRun('run-9'),
+      });
+
+      const stop = useAgentStore.getState().watchForRun();
+      await vi.advanceTimersByTimeAsync(ADOPT_POLL_MS);
+      stop();
+
+      expect(Fake.opened).toEqual(['run-9']);
+      expect(useAgentStore.getState().activeRunId).toBe('run-9');
+      // FROM THE START. This panel holds none of this run's frames, so a cursor
+      // would be a claim it cannot make — the same rule a reload follows.
+      expect(Fake.last?.options.lastEventId).toBe(0);
+      // The run's own user message came with it: nothing in this tab typed it.
+      expect(useAgentStore.getState().messages.map((m) => m.content)).toEqual(['a recipe box']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps ONE timer however many times the view mounts', async () => {
+    vi.useFakeTimers();
+    try {
+      useAgentStore.setState({ workspaceId: 'w1', activeThreadId: 't1', messagesState: 'ready' });
+      vi.mocked(getThread).mockResolvedValue({
+        thread: threadRow('t1'),
+        messages: [],
+        run: null,
+      });
+
+      // Three mounts — what clicking Explorer and back twice does.
+      const stop = useAgentStore.getState().watchForRun();
+      useAgentStore.getState().watchForRun();
+      useAgentStore.getState().watchForRun();
+
+      await vi.advanceTimersByTimeAsync(ADOPT_POLL_MS);
+      expect(vi.mocked(getThread)).toHaveBeenCalledTimes(1);
+      stop();
+
+      // And the stop really stops: no request after it.
+      await vi.advanceTimersByTimeAsync(ADOPT_POLL_MS * 3);
+      expect(vi.mocked(getThread)).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('Refresh adopts, where it used to re-read the thread LIST and nothing else', async () => {
+    vi.mocked(listThreads).mockResolvedValue([threadRow('t1')]);
+    vi.mocked(getThread).mockResolvedValue({
+      thread: threadRow('t1'),
+      messages: [],
+      run: liveRun('run-7'),
+    });
+    useAgentStore.setState({ workspaceId: 'w1', activeThreadId: 't1', messagesState: 'ready' });
+
+    await useAgentStore.getState().refreshThreads();
+
+    expect(Fake.opened).toEqual(['run-7']);
+  });
+
+  it('does NOT open a second stream on the run it is already watching', async () => {
+    useAgentStore.setState({ workspaceId: 'w1', activeThreadId: 't1', draft: 'go', messagesState: 'ready' });
+    await useAgentStore.getState().send();
+    expect(Fake.opened).toEqual(['run-1']);
+
+    vi.mocked(getThread).mockResolvedValue({
+      thread: threadRow('t1'),
+      messages: [],
+      run: liveRun('run-1'),
+    });
+    expect(await useAgentStore.getState().adoptActiveRun()).toBe(false);
+
+    // A second `attach` would tear the working connection down and replay it.
+    expect(Fake.opened).toEqual(['run-1']);
+  });
+
+  it('does NOT attach to a run that has already finished', async () => {
+    useAgentStore.setState({ workspaceId: 'w1', activeThreadId: 't1', messagesState: 'ready' });
+    vi.mocked(getThread).mockResolvedValue({
+      thread: threadRow('t1'),
+      messages: [],
+      // `getThread` reports the thread's NEWEST run, live or not — reopening a
+      // stream for one that has sent `done` can only answer with a synthetic one.
+      run: { ...liveRun('run-old'), status: 'succeeded' },
+    });
+
+    expect(await useAgentStore.getState().adoptActiveRun()).toBe(false);
+    expect(Fake.opened).toEqual([]);
+  });
+
+  it('a poll that fails is not an error on the screen', async () => {
+    useAgentStore.setState({ workspaceId: 'w1', activeThreadId: 't1', messagesState: 'ready' });
+    vi.mocked(getThread).mockRejectedValue(new Error('network'));
+
+    expect(await useAgentStore.getState().adoptActiveRun()).toBe(false);
+    // `error` is where a send failure and a refused reply go. A background tick
+    // that lost a request is not something to apologise for.
+    expect(useAgentStore.getState().error).toBeNull();
+    expect(useAgentStore.getState().messagesState).toBe('ready');
   });
 });

@@ -1312,6 +1312,18 @@ export interface AgentStore {
   /** Reopen the stream this tab was watching before the page reloaded. */
   resume(): Promise<void>;
   /**
+   * Attach to a run that started AFTER this panel last looked.
+   *
+   * Answers true when it opened a stream. See the implementation for why a
+   * failed read here is not an error on the screen.
+   */
+  adoptActiveRun(): Promise<boolean>;
+  /**
+   * Poll the active thread for a run to adopt. Returns the stop function; one
+   * timer exists however many times this is called.
+   */
+  watchForRun(): () => void;
+  /**
    * Re-read the run from `GET /runs/:id`, so the cost card can show the
    * LEDGER's total rather than the stream's estimate of it.
    */
@@ -1364,6 +1376,39 @@ let live: RunStream | null = null;
 function closeLive(): void {
   live?.close();
   live = null;
+}
+
+/**
+ * Is a stream open on a run that has not ended?
+ *
+ * `done`, `error` and `closed` are the three states in which the handle is a
+ * record of a connection rather than a connection. Everything else — `idle`
+ * included, because `start()` is asynchronous and the status moves off `idle`
+ * inside it — is a reader this store must not tear down and must not duplicate.
+ */
+function streamIsOpen(runId?: string): boolean {
+  if (!live) return false;
+  if (runId !== undefined && live.runId !== runId) return false;
+  return live.state !== 'done' && live.state !== 'error' && live.state !== 'closed';
+}
+
+/**
+ * HOW OFTEN THE PANEL ASKS WHETHER A TURN HAS STARTED.
+ *
+ * `GET /threads/:id` is a project row, its messages and its newest run; asking
+ * for it every five seconds while nothing is running is the same order of
+ * request as the preview pane's own status poll (2.5 s while it waits), and it
+ * stops the moment there is a run to watch.
+ */
+export const ADOPT_POLL_MS = 5_000;
+
+/** The interval `watchForRun` owns. Module state, exactly as `live` is. */
+let watch: ReturnType<typeof setInterval> | null = null;
+
+function stopWatch(): void {
+  if (watch === null) return;
+  clearInterval(watch);
+  watch = null;
 }
 
 const initial = {
@@ -1604,12 +1649,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => {
     // Already watching this exact run. Remounting the view — which happens
     // every time the side bar switches away and back — must not tear down a
     // working connection and replay everything it already has.
-    const watching =
-      live?.runId === runId &&
-      live.state !== 'done' &&
-      live.state !== 'error' &&
-      live.state !== 'closed';
-    if (watching) return;
+    if (streamIsOpen(runId)) return;
 
     closeLive();
 
@@ -1654,6 +1694,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => {
     setWorkspace: (workspaceId) => {
       if (get().workspaceId === workspaceId) return;
       closeLive();
+      stopWatch();
       set({ ...initial, workspaceId });
     },
 
@@ -1669,6 +1710,11 @@ export const useAgentStore = create<AgentStore>()((set, get) => {
         // about this deployment rather than a state to paper over.
         if (!get().activeThreadId && threads.length) {
           await get().selectThread(threads[0].id);
+        } else {
+          // A THREAD IS ALREADY SELECTED, AND A RUN MAY HAVE STARTED SINCE.
+          // Refresh used to re-read the thread LIST and nothing else, so the
+          // header's one manual control could not recover the case below.
+          await get().adoptActiveRun();
         }
       } catch (error) {
         set({ threadsState: 'error', error: messageOf(error) });
@@ -1806,6 +1852,76 @@ export const useAgentStore = create<AgentStore>()((set, get) => {
       // and the transcript behind it is not going anywhere.
       attach(runId, threadId, intent, { resume: true });
       await get().selectThread(threadId);
+    },
+
+    /**
+     * A RUN THAT STARTS AFTER THIS PANEL MOUNTED IS STILL THIS PANEL'S RUN.
+     *
+     * `selectThread` is the one place that attaches to a live turn, and until
+     * now it was reached exactly once per workspace: `refreshThreads` called it
+     * only `if (!activeThreadId)`. That is fine when the run predates the panel
+     * and wrong for the case the product is built around — a brief creates a
+     * workspace and its first run starts at the END of provisioning, 209 s
+     * after the browser lands on `/project/<id>` (T111). Somebody who opens the
+     * Agent panel while waiting, which is the obvious thing to do since waiting
+     * is all there is to do, selected the thread before the run existed; the
+     * header's Refresh re-read the thread LIST, and nothing ever re-read the
+     * thread. The turn was invisible until a reload.
+     *
+     * So the adoption is its own action, it is re-runnable, and it is driven by
+     * a poll rather than by a mount.
+     */
+    adoptActiveRun: async () => {
+      const threadId = get().activeThreadId;
+      // Nothing to adopt onto, or this tab is already reading a turn.
+      if (!threadId || streamIsOpen()) return false;
+      // A turn this tab is starting attaches itself the moment the 202 lands;
+      // adopting underneath it would open a second stream on the same run.
+      if (get().sending) return false;
+
+      // A POLL, NOT SOMETHING THE USER ASKED FOR. A failed background read is
+      // not a line to put on the screen — `error` is where a send failure and a
+      // refused reply go, and filling it from a tick would make the panel
+      // apologise for a network blip nobody noticed.
+      const detail = await getThread(threadId).catch(() => null);
+      if (!detail) return false;
+
+      // The thread can be switched, and a turn can be started from the
+      // composer, while the read is in flight.
+      if (get().activeThreadId !== threadId || streamIsOpen()) return false;
+
+      const run = detail.run;
+      if (!run || !runStatusIsLive(run.status)) return false;
+
+      // The transcript is rewritten only WITH an adoption. The run's own user
+      // message is the thing this tab is missing — a brief's first prompt was
+      // written by `POST /workspaces` and a teammate's turn by their browser —
+      // and a poll that rewrote the messages on every tick would fight the
+      // optimistic entry `send` puts there.
+      set((state) => ({
+        messages: detail.messages.map(fromMessage),
+        messagesState: 'ready',
+        threads: state.threads.some((t) => t.id === detail.thread.id)
+          ? state.threads.map((t) => (t.id === detail.thread.id ? detail.thread : t))
+          : [detail.thread, ...state.threads],
+      }));
+      // `resume: true` is the honest word for it — the turn is under way and
+      // this panel has none of it — and `attach`'s own rule then replays from
+      // frame 1, because a cursor is a claim to already hold those frames.
+      attach(run.id, threadId, (run.intent ?? get().intent) as TurnIntent, { resume: true });
+      return true;
+    },
+
+    watchForRun: () => {
+      // ONE TIMER, whoever asks. This view is unmounted and remounted every
+      // time the activity bar switches away and back, and an interval per mount
+      // would multiply the polling for the life of the page.
+      if (watch === null) {
+        watch = setInterval(() => {
+          void get().adoptActiveRun();
+        }, ADOPT_POLL_MS);
+      }
+      return stopWatch;
     },
 
     /**
@@ -2010,6 +2126,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => {
 
     reset: () => {
       closeLive();
+      stopWatch();
       forgetCursor();
       set({ ...initial });
     },
