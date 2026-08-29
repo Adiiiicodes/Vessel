@@ -45,6 +45,13 @@ describe('permission-responder decoding', () => {
       sessionId: 'ses_test',
       action: 'read',
       resources: ['app/.env.local'],
+      // T098 additions. `callId` pairs the dialog with the `tool_call` frame it
+      // is blocking; `always` is what a user would be committing to by answering
+      // "always" — approving every read for the session, not this one file — and
+      // a user cannot consent to that without being shown it. `metadata` is
+      // absent because this ask's was `{}`; a `read` ask carries none.
+      callId: 'call_1',
+      always: ['*'],
     });
   });
 

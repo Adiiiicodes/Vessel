@@ -49,6 +49,7 @@
 
 import type { AstraEvent } from './types.js';
 import { WRITE_TOOLS, extractPath } from './event-map.js';
+import { buildFilePatch } from './file-patch.js';
 
 /**
  * The contract's event names, spelled here rather than imported.
@@ -66,6 +67,7 @@ export const STREAM_LOG = 'log';
 export const STREAM_TOOL_CALL = 'tool_call';
 export const STREAM_TOOL_RESULT = 'tool_result';
 export const STREAM_FILE_WRITE = 'file_write';
+export const STREAM_FILE_PATCH = 'file_patch';
 export const STREAM_COST_UPDATE = 'cost_update';
 export const STREAM_PLAN_READY = 'plan_ready';
 export const STREAM_RUN_START = 'run_start';
@@ -86,6 +88,29 @@ export interface StreamFrame {
 
 function str(v: unknown): string | undefined {
   return typeof v === 'string' ? v : undefined;
+}
+
+/** The in-container worktree every path on this lane is reported relative to. */
+export const DEFAULT_WORKSPACE_ROOT = '/app';
+
+/**
+ * A path as the WORKSPACE sees it, not as the container does.
+ *
+ * opencode reports absolute in-container paths (`/app/app/layout.tsx`) because
+ * that is what it opened. Every other surface a client pairs this with is
+ * workspace-relative — the file API, the editor's tab ids, and the agent's own
+ * session diff, which returns `app/layout.tsx` — so a panel receiving the
+ * container form had to strip `/app/` itself and the two halves of an undo
+ * disagreed about what a file was called. One form on this lane, chosen to be
+ * the one everything else already uses.
+ *
+ * A path outside the worktree is returned UNCHANGED and still absolute, which
+ * is the honest answer: it is not a file in this workspace, and making it look
+ * like one would point an editor at something that does not exist.
+ */
+export function toWorkspacePath(path: string, root: string = DEFAULT_WORKSPACE_ROOT): string {
+  const prefix = root.endsWith('/') ? root : `${root}/`;
+  return path.startsWith(prefix) ? path.slice(prefix.length) : path;
 }
 
 function num(v: unknown): number | undefined {
@@ -160,13 +185,19 @@ function toolDurationMs(state: Record<string, unknown>): number | undefined {
 /**
  * A tool part → its contract frames.
  *
- * A completed WRITE yields two: the `tool_result` that closes the call, and the
- * `file_write` that tells a code panel to refresh. They are separate events
- * because they answer different questions — one is about the agent's step, the
- * other is about the workspace — and a panel that only cares about files should
- * not have to know which tool names write.
+ * A completed WRITE yields up to three: the `tool_result` that closes the call,
+ * the `file_write` that tells a code panel to refresh, and — new in T099 — the
+ * `file_patch` carrying what actually changed. They are separate events because
+ * they answer different questions: one is about the agent's step, one is about
+ * which file in the workspace moved, and one is about the content of the move.
+ *
+ * `file_write` DID NOT CHANGE SHAPE, and that is load-bearing rather than
+ * conservative. The agent panel consumes it today, its author's task is running
+ * concurrently with this one, and a field added to a payload two clients parse
+ * is a coordination problem where a new event beside it is not. A client that
+ * never learns `file_patch` exists sees exactly the stream it saw before.
  */
-function toolFrames(part: Record<string, unknown>): StreamFrame[] {
+function toolFrames(part: Record<string, unknown>, root: string): StreamFrame[] {
   const name = str(part['tool']) ?? 'tool';
   const callId = toolCallId(part);
   const state = (part['state'] ?? {}) as Record<string, unknown>;
@@ -211,12 +242,25 @@ function toolFrames(part: Record<string, unknown>): StreamFrame[] {
 
   if (!isError && WRITE_TOOLS.has(name)) {
     const input = (state['input'] ?? {}) as Record<string, unknown>;
-    const path = extractPath(input) ?? extractPath(state) ?? extractPath(part);
+    const raw = extractPath(input) ?? extractPath(state) ?? extractPath(part);
+    const path = raw ? toWorkspacePath(raw, root) : undefined;
     if (path) {
       frames.push({
         event: STREAM_FILE_WRITE,
         data: { engine: STREAM_ENGINE, path },
       });
+      // The patch is built from the SAME arguments, so it costs no I/O and
+      // cannot disagree with the `file_write` beside it. Null for a tool whose
+      // arguments do not describe a change we can reconstruct (a `patch` call
+      // applies edits against content we never saw) — that file still gets its
+      // `file_write`, because a missing patch must not cost a refresh.
+      const patch = buildFilePatch(name, input, path);
+      if (patch) {
+        frames.push({
+          event: STREAM_FILE_PATCH,
+          data: { engine: STREAM_ENGINE, ...patch, callId, source: 'tool' },
+        });
+      }
     }
   }
   return frames;
@@ -230,7 +274,10 @@ function toolFrames(part: Record<string, unknown>): StreamFrame[] {
  * expresses through the driver's own terminals, plus `message.part.delta`,
  * which is the same text the `message.part.updated` snapshot already carries.
  */
-export function mapAgentEventToStream(ev: AstraEvent): StreamFrame[] {
+export function mapAgentEventToStream(
+  ev: AstraEvent,
+  root: string = DEFAULT_WORKSPACE_ROOT,
+): StreamFrame[] {
   const p = ev.properties;
   switch (ev.type) {
     case 'message.part.updated': {
@@ -247,7 +294,7 @@ export function mapAgentEventToStream(ev: AstraEvent): StreamFrame[] {
           return [{ event: STREAM_LOG, data: { engine: STREAM_ENGINE, text } }];
         }
         case 'tool':
-          return toolFrames(part);
+          return toolFrames(part, root);
         case 'patch': {
           // A patch part names every file it touched. The write tools cover the
           // ordinary edit path; this covers the one that applies several at once.
@@ -257,7 +304,10 @@ export function mapAgentEventToStream(ev: AstraEvent): StreamFrame[] {
           for (const f of files) {
             const path = str(f);
             if (path) {
-              frames.push({ event: STREAM_FILE_WRITE, data: { engine: STREAM_ENGINE, path } });
+              frames.push({
+                event: STREAM_FILE_WRITE,
+                data: { engine: STREAM_ENGINE, path: toWorkspacePath(path, root) },
+              });
             }
           }
           return frames;
@@ -271,7 +321,12 @@ export function mapAgentEventToStream(ev: AstraEvent): StreamFrame[] {
     case 'file.edited': {
       const path = extractPath(p);
       if (!path) return [];
-      return [{ event: STREAM_FILE_WRITE, data: { engine: STREAM_ENGINE, path } }];
+      return [
+        {
+          event: STREAM_FILE_WRITE,
+          data: { engine: STREAM_ENGINE, path: toWorkspacePath(path, root) },
+        },
+      ];
     }
     default:
       return [];

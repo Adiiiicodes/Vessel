@@ -44,14 +44,17 @@
 //    records the consequence: "no cost_update entry has ever reached
 //    stream_events". The contract names the field once, at the top level.
 //
-// 4. `permission_asked` / `permission_resolved` ARE NOT EMITTED TODAY. The host
-//    answers opencode's permission asks itself inside the container
-//    (controller/permission-responder.ts) and only logs
-//    `astra_permission_ask` / `astra_permission_ask_unanswered`; refusals reach
-//    the caller as `AstraRunResult.permissionDenials` after the turn is over.
-//    They are defined here because a user-facing IDE has to be able to show the
-//    ask and take the answer, and because a name added later is a version bump
-//    while a name reserved now is free. Nothing emits them yet — see the log.
+// 4. `permission_asked` / `permission_resolved` ARE EMITTED NOW (T098), and
+//    `question_asked` / `question_resolved` carry the AGENT's questions as well
+//    as the generation pipeline's (T099). Both pairs were reserved names with
+//    no producer, because the host answered opencode's asks itself inside the
+//    container and a rejection reached the caller only as
+//    `AstraRunResult.permissionDenials`, after the turn was over. A thread turn
+//    driven from the IDE now surfaces the ask and takes the answer on
+//    `POST /runs/:id/permissions/:permissionId` and
+//    `POST /runs/:id/questions/:questionId`. The automatic responder stays as
+//    the fallback for HEADLESS runs, where nobody is watching and the only
+//    alternatives are refuse and wait forever.
 //
 // Events dropped rather than renamed: `project`, `routing`, `summary`,
 // `triage_complete`, `checkpoint_created`, `artifacts_ready`,
@@ -109,6 +112,18 @@ export const StreamToolResult = 'tool_result';
 /** A file the turn wrote. Engine: `file_write` / `file_generated` / `file_changed`. */
 export const StreamFileWrite = 'file_write';
 
+/**
+ * The CONTENT of a change, as a patch — the companion to `file_write`.
+ *
+ * Two events rather than one because they answer different questions and have
+ * wildly different sizes. `file_write` is a name a code panel refreshes on; it
+ * is small, it is emitted for every write, and clients already consume it. A
+ * patch carries the before and after and is bounded but large, so a client that
+ * only wants to know "which file changed" must not be made to receive it.
+ * `file_write` therefore keeps its exact shape and this arrives beside it.
+ */
+export const StreamFilePatch = 'file_patch';
+
 /** The plan turn's summary, ready to render. Engine: `plan_ready`. */
 export const StreamPlanReady = 'plan_ready';
 
@@ -122,11 +137,10 @@ export const StreamQuestionAsked = 'question_asked';
  *  name: `astra_question_resolved`. */
 export const StreamQuestionResolved = 'question_resolved';
 
-/** The agent wants permission for something the sandbox cannot decide alone.
- *  NOT EMITTED YET — see note 4 above. */
+/** The agent wants permission for something the sandbox cannot decide alone. */
 export const StreamPermissionAsked = 'permission_asked';
 
-/** That permission was granted, refused or timed out. NOT EMITTED YET. */
+/** That permission was granted, refused or timed out. */
 export const StreamPermissionResolved = 'permission_resolved';
 
 /** A preview URL is live and serving. Engine: `preview { url }`. */
@@ -156,6 +170,14 @@ export const StreamRunError = 'run_error';
  *  put a permanent red chip in the chat history. */
 export const StreamRunCancelled = 'run_cancelled';
 
+/** The agent undid a run's edits — `POST /runs/:id/undo`. The `file_patch`
+ *  frames that follow carry the restored content, so an open editor refreshes
+ *  from the stream rather than by polling. */
+export const StreamRunReverted = 'run_reverted';
+
+/** Those edits were put back — `POST /runs/:id/redo`. */
+export const StreamRunRestored = 'run_restored';
+
 /** Terminal. Always last, on every path including cancellation and replay. */
 export const StreamDone = 'done';
 
@@ -165,6 +187,7 @@ export const StreamEvents = {
   ToolCall: StreamToolCall,
   ToolResult: StreamToolResult,
   FileWrite: StreamFileWrite,
+  FilePatch: StreamFilePatch,
   PlanReady: StreamPlanReady,
   CostUpdate: StreamCostUpdate,
   QuestionAsked: StreamQuestionAsked,
@@ -178,6 +201,8 @@ export const StreamEvents = {
   RunComplete: StreamRunComplete,
   RunError: StreamRunError,
   RunCancelled: StreamRunCancelled,
+  RunReverted: StreamRunReverted,
+  RunRestored: StreamRunRestored,
   Done: StreamDone,
 } as const;
 
@@ -202,6 +227,19 @@ export interface TokenUsage {
 
 export type ToolStatus = 'pending' | 'running' | 'completed' | 'error';
 
+/**
+ * One choice.
+ *
+ * `id` IS THE LABEL on the agent lane, and that is a decision rather than an
+ * accident. opencode's `question` tool gives its options no identity at all —
+ * `{ label, description }` — and its reply route takes the SELECTED LABEL
+ * STRINGS back (`POST /question/:id/reply { answers: string[][] }`). Minting
+ * synthetic ids here would mean something has to hold the id→label table
+ * between the ask and the answer, which is a per-run map on a worker that may
+ * not be the worker taking the reply. Making them the same string removes the
+ * table: a client echoes the id it was given, the route forwards it verbatim,
+ * and a free-typed answer is just an id the ask did not offer.
+ */
 export interface QuestionOption {
   id: string;
   label: string;
@@ -214,16 +252,32 @@ export interface QuestionOption {
   alt?: string;
 }
 
+/** `id` is the question's INDEX in the set, as a string, on the agent lane —
+ *  opencode's answers are positional, so the position is the identity. */
 export interface Question {
   id: string;
   text: string;
   options: QuestionOption[];
   multiSelect: boolean;
+  /** Short label (opencode's `header`), when the asker gave one. */
+  header?: string;
+  /** May the user type an answer that is not on the list? Absent ⇒ yes. */
+  allowCustom?: boolean;
 }
 
-export type QuestionPhase = 'pre_build' | 'mid_build';
+/** `agent_turn` is a question opencode's own `question` tool raised inside a
+ *  thread turn; the other two are the generation pipeline's own gate. */
+export type QuestionPhase = 'pre_build' | 'mid_build' | 'agent_turn';
 
-export type QuestionResolutionSource = 'user' | 'recommended_button' | 'timeout';
+/** `host` — the automatic responder answered for a headless run. `declined` —
+ *  it dismissed the question instead, which opencode reports to the model as a
+ *  rejected tool call rather than as an answer. */
+export type QuestionResolutionSource =
+  | 'user'
+  | 'recommended_button'
+  | 'timeout'
+  | 'host'
+  | 'declined';
 
 export interface AnswerEntry {
   questionId: string;
@@ -278,9 +332,42 @@ export interface StreamToolResultPayload {
   error?: string;
 }
 
+/**
+ * UNCHANGED BY T099, deliberately. The agent panel consumes this today and the
+ * patch fields went into their own event rather than in here, so a client that
+ * never learns about `file_patch` is byte-identical to before.
+ */
 export interface StreamFileWritePayload {
   engine: StreamEngine;
   path: string;
+}
+
+/**
+ * What actually changed in one file.
+ *
+ * `unifiedDiff` is always present and is the field to render; `oldContent` and
+ * `newContent` are present only when both were known and small enough to carry
+ * (an `edit` gives both, a whole-file `write` gives only the new one, and a
+ * revert reads both back from the agent's own snapshot diff). `truncated` says
+ * the diff was cut at the size ceiling, so a client shows what it has and
+ * fetches the file rather than believing it has the whole change.
+ */
+export interface StreamFilePatchPayload {
+  engine: StreamEngine;
+  path: string;
+  unifiedDiff: string;
+  oldContent?: string;
+  newContent?: string;
+  additions?: number;
+  deletions?: number;
+  /** `created` · `modified` · `deleted`. */
+  change?: 'created' | 'modified' | 'deleted';
+  truncated?: boolean;
+  /** Which tool call produced it, when it came from one — pairs with `tool_call`. */
+  callId?: string;
+  /** `tool` — synthesised from the edit's own arguments as it happened.
+   *  `revert` — read back from the agent after an undo/redo. */
+  source: 'tool' | 'revert';
 }
 
 export interface StreamPlanReadyPayload {
@@ -292,11 +379,19 @@ export interface StreamPlanReadyPayload {
  * Cumulative, not incremental — the engine re-sends the running total on every
  * `step-finish`, so a client that misses a frame is still correct after the
  * next one.
+ *
+ * `final` marks the ONE frame per turn that carries the settled total, written
+ * after the turn has ended. Without it a client showing "the last cost_update"
+ * is showing whichever step happened to be last before the stream went quiet,
+ * which is a fraction of the turn whenever the final step's frame is missed —
+ * and it cannot tell "the turn is still going" from "this is the answer".
+ * Absent is false.
  */
 export interface StreamCostUpdatePayload {
   engine: StreamEngine;
   tokens: TokenUsage;
   costUsd: number;
+  final?: boolean;
 }
 
 export interface StreamQuestionAskedPayload {
@@ -314,19 +409,54 @@ export interface StreamQuestionResolvedPayload {
   answers: AnswerEntry[];
 }
 
-/** `resources` is the concrete list the action names — paths, hosts, commands. */
+/**
+ * `resources` is the concrete list the action names — paths, hosts, commands.
+ *
+ * `deadlineAt` is the HOST's, not the agent's: opencode parks an ask on a
+ * Deferred with no timeout and no default of its own, so the only deadline that
+ * exists is the one the driver's watchdog is counting down. A client that
+ * renders a countdown is rendering the moment the turn gets reaped.
+ *
+ * The optional fields are lifted out of opencode's per-tool `metadata` so a
+ * dialog can say what is being asked WITHOUT knowing the tool vocabulary:
+ * `edit` carries `{ filepath, diff }`, `bash` carries `{ command }`,
+ * `external_directory` carries `{ command, directories }`, `webfetch` carries
+ * `{ url }`. `summary` is the one-line form for a compact list.
+ */
 export interface StreamPermissionAskedPayload {
   permissionId: string;
   action: string;
   resources: string[];
   deadlineAt: string;
+  /** The tool call this ask is blocking — pairs with `tool_call.callId`. */
+  callId?: string;
+  path?: string;
+  command?: string;
+  url?: string;
+  /** The proposed change, when the ask is about an edit. */
+  diff?: string;
+  summary?: string;
+  /** Patterns that a `reply: 'always'` would approve for the rest of the session. */
+  always?: string[];
 }
 
 export interface StreamPermissionResolvedPayload {
   permissionId: string;
   decision: PermissionDecision;
-  /** userId, or `'host'` when the sandbox policy answered on the user's behalf. */
-  decidedBy: string;
+  /**
+   * `'host'` when the automatic responder answered — a headless run, where
+   * nobody is watching. `'user'` when a person did, through
+   * `POST /runs/:id/permissions/:permissionId` or the agent's own UI.
+   *
+   * NOT a userId. The driver learns that an ask was settled from opencode's
+   * `permission.replied` event, which carries the reply and not the replier,
+   * and the driver is the only writer on a run's stream. Attributing a
+   * teammate's answer by name would need a second side channel between the
+   * route and the driver for a string nothing reads yet.
+   */
+  decidedBy: 'host' | 'user';
+  /** opencode's own vocabulary, when the reply came back on the event stream. */
+  reply?: 'once' | 'always' | 'reject';
 }
 
 export interface StreamPreviewReadyPayload {
@@ -375,6 +505,20 @@ export interface StreamRunCancelledPayload {
   reason: RunCancelReason;
 }
 
+/**
+ * A run's file changes were undone (`run_reverted`) or put back
+ * (`run_restored`). `files` is the paths that moved, and a `file_patch` frame
+ * follows for each one carrying the content an open editor should now show.
+ */
+export interface StreamRunRevertedPayload {
+  runId: string;
+  files: string[];
+  additions: number;
+  deletions: number;
+}
+
+export type StreamRunRestoredPayload = StreamRunRevertedPayload;
+
 /** `source` distinguishes a live terminal from one synthesised by the replay
  *  endpoint for a run whose own `done` was never persisted. */
 export interface StreamDonePayload {
@@ -391,6 +535,7 @@ export type StreamPayloads = {
   tool_call: StreamToolCallPayload;
   tool_result: StreamToolResultPayload;
   file_write: StreamFileWritePayload;
+  file_patch: StreamFilePatchPayload;
   plan_ready: StreamPlanReadyPayload;
   cost_update: StreamCostUpdatePayload;
   question_asked: StreamQuestionAskedPayload;
@@ -404,6 +549,8 @@ export type StreamPayloads = {
   run_complete: StreamRunCompletePayload;
   run_error: StreamRunErrorPayload;
   run_cancelled: StreamRunCancelledPayload;
+  run_reverted: StreamRunRevertedPayload;
+  run_restored: StreamRunRestoredPayload;
   done: StreamDonePayload;
 };
 

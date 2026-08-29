@@ -151,6 +151,7 @@ const (
 	StreamToolCall   = "tool_call"
 	StreamToolResult = "tool_result"
 	StreamFileWrite  = "file_write"
+	StreamFilePatch  = "file_patch"
 	StreamPlanReady  = "plan_ready"
 	StreamCostUpdate = "cost_update"
 
@@ -167,6 +168,8 @@ const (
 	StreamRunComplete  = "run_complete"
 	StreamRunError     = "run_error"
 	StreamRunCancelled = "run_cancelled"
+	StreamRunReverted  = "run_reverted"
+	StreamRunRestored  = "run_restored"
 	StreamDone         = "done"
 )
 
@@ -271,6 +274,7 @@ var StreamEvents = []string{
 	StreamToolCall,
 	StreamToolResult,
 	StreamFileWrite,
+	StreamFilePatch,
 	StreamPlanReady,
 	StreamCostUpdate,
 	StreamQuestionAsked,
@@ -284,6 +288,8 @@ var StreamEvents = []string{
 	StreamRunComplete,
 	StreamRunError,
 	StreamRunCancelled,
+	StreamRunReverted,
+	StreamRunRestored,
 	StreamDone,
 }
 

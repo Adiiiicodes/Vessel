@@ -7,7 +7,13 @@
 // tool ceiling was going to end it.
 
 import { describe, it, expect, vi } from 'vitest';
-import { parseQuestionAsk, parseQuestionResolved } from './question-responder.js';
+import {
+  parseQuestionAsk,
+  parseQuestionResolved,
+  parseQuestionAnswers,
+  isQuestionRejection,
+  normaliseQuestionAnswers,
+} from './question-responder.js';
 import { runAstraOverHttp } from './session.js';
 import type { OpencodeClient } from './opencode-client.js';
 import type { AstraEvent, AstraRunSpec } from './types.js';
@@ -30,6 +36,20 @@ describe('parseQuestionAsk', () => {
       id: 'que_01',
       sessionId: 'ses_test',
       headers: ['Go deeper?'],
+      // T099: the ask is SHOWN now, so it is parsed rather than merely counted.
+      // `id: '0'` is the position, which is the identity — opencode's answers are
+      // positional and its questions have no ids of their own.
+      questions: [
+        {
+          id: '0',
+          text: 'Would you like a file-by-file walkthrough?',
+          header: 'Go deeper?',
+          options: [],
+          multiSelect: false,
+          allowCustom: true,
+        },
+      ],
+      callId: 'call_1',
     });
   });
 
@@ -55,6 +75,123 @@ describe('parseQuestionAsk', () => {
     }
     // An ask with no id cannot be rejected, so it is not one we can act on.
     expect(parseQuestionAsk({ type: 'question.v2.asked', properties: {} })).toBeNull();
+  });
+});
+
+describe('parseQuestionAsk — the options a user picks from', () => {
+  const withOptions = (options: unknown, extra: Record<string, unknown> = {}): AstraEvent => ({
+    type: 'question.asked',
+    properties: {
+      id: 'que_opt',
+      sessionID: 'ses_test',
+      questions: [{ question: 'Which fields?', options, ...extra }],
+    },
+  });
+
+  it('carries label and description, and marks the recommended one', () => {
+    const ask = parseQuestionAsk(
+      withOptions([
+        { label: 'Name and email (Recommended)', description: 'The usual minimum' },
+        { label: 'Name, email and phone', description: 'Adds a phone field' },
+      ]),
+    );
+    expect(ask?.questions[0]?.options).toEqual([
+      {
+        label: 'Name and email (Recommended)',
+        description: 'The usual minimum',
+        recommended: true,
+      },
+      { label: 'Name, email and phone', description: 'Adds a phone field' },
+    ]);
+  });
+
+  it('falls back to opencode\'s ordering convention when nothing is marked', () => {
+    // Its tool prompt tells the model to put the recommendation FIRST and to
+    // append "(Recommended)"; the marker is the better signal and the order is
+    // the one that is always there. Neither is a schema field — there is no flag.
+    const ask = parseQuestionAsk(withOptions([{ label: 'Postgres' }, { label: 'SQLite' }]));
+    expect(ask?.questions[0]?.options[0]?.recommended).toBe(true);
+    expect(ask?.questions[0]?.options[1]?.recommended).toBeUndefined();
+  });
+
+  it('recommends NOTHING on a multi-select — the first of several is just first', () => {
+    const ask = parseQuestionAsk(
+      withOptions([{ label: 'Email' }, { label: 'Phone' }], { multiple: true }),
+    );
+    expect(ask?.questions[0]?.multiSelect).toBe(true);
+    expect(ask?.questions[0]?.options.some((o) => o.recommended)).toBe(false);
+  });
+
+  it('treats an ABSENT `custom` as allowed, which is what opencode sends', () => {
+    // The tool passes the schema variant that has no `custom` key at all, so the
+    // opposite reading would silently remove the free-text box from every
+    // question the agent ever asks.
+    expect(parseQuestionAsk(withOptions([]))?.questions[0]?.allowCustom).toBe(true);
+    expect(
+      parseQuestionAsk(withOptions([], { custom: false }))?.questions[0]?.allowCustom,
+    ).toBe(false);
+  });
+});
+
+describe('normaliseQuestionAnswers — three spellings, one wire shape', () => {
+  it('takes the single-answer form a one-question dialog sends', () => {
+    expect(normaliseQuestionAnswers({ answer: 'Name and email' }, 1)).toEqual([
+      ['Name and email'],
+    ]);
+  });
+
+  it('takes the stream contract\'s AnswerEntry list and places it by index', () => {
+    expect(
+      normaliseQuestionAnswers(
+        { answers: [{ questionId: '1', optionIds: ['SQLite'] }] },
+        2,
+      ),
+    ).toEqual([[], ['SQLite']]);
+  });
+
+  it('passes opencode\'s own positional form straight through', () => {
+    expect(normaliseQuestionAnswers({ answers: [['Email', 'Phone']] }, 1)).toEqual([
+      ['Email', 'Phone'],
+    ]);
+  });
+
+  it('PADS to the question count, because opencode zips positionally', () => {
+    // A set of three answered only at index 2 must still send three entries. An
+    // entry that is not there is not "unanswered" — it is an answer that lands
+    // against the wrong question.
+    expect(
+      normaliseQuestionAnswers({ answers: [{ questionId: '2', optionIds: ['Yes'] }] }, 3),
+    ).toEqual([[], [], ['Yes']]);
+  });
+
+  it('accepts free text, because an option id IS its label', () => {
+    expect(normaliseQuestionAnswers({ answer: 'a company logo, actually' }, 1)).toEqual([
+      ['a company logo, actually'],
+    ]);
+  });
+
+  it('yields all-empty for a body that answered nothing, so a route can refuse it', () => {
+    expect(normaliseQuestionAnswers({}, 2)).toEqual([[], []]);
+    expect(normaliseQuestionAnswers({ answers: 'nonsense' }, 1)).toEqual([[]]);
+  });
+});
+
+describe('parseQuestionAnswers / isQuestionRejection', () => {
+  it('reads the answers off a reply, aligned to the questions by index', () => {
+    expect(
+      parseQuestionAnswers({
+        type: 'question.replied',
+        properties: { requestID: 'que_01', answers: [['Name and email'], []] },
+      }),
+    ).toEqual([
+      { questionId: '0', optionIds: ['Name and email'] },
+      { questionId: '1', optionIds: [] },
+    ]);
+  });
+
+  it('tells a dismissal from an answer — the model is told different things', () => {
+    expect(isQuestionRejection({ type: 'question.rejected', properties: {} })).toBe(true);
+    expect(isQuestionRejection({ type: 'question.replied', properties: {} })).toBe(false);
   });
 });
 

@@ -116,14 +116,25 @@ export const agentEnvSchema = {
   // change files (build, repair) — a plan or audit turn writes nothing by
   // design. 0 disables the arm.
   VESSEL_AGENT_NO_WRITE_PROGRESS_TIMEOUT_MS: Type.String({ default: '600000' }),
-  // How long a turn BLOCKED on an unanswered opencode permission ask may sit
-  // before the stall arm kills it. The host answers asks in milliseconds
-  // (controller/permission-responder.ts), so reaching this means the reply never
-  // landed. Deliberately far shorter than the tool ceiling above: a blocked tool
-  // call is reported as `running` and used to inherit that ceiling, which is how
-  // generation 70db5940 sat silent for 12m06s with no breach at all. Clamped to
+  // How long a HEADLESS turn blocked on an unanswered opencode permission ask
+  // may sit before the stall arm kills it. The host answers those asks in
+  // milliseconds (controller/permission-responder.ts), so reaching this means
+  // the reply never landed — a bug, caught fast. Deliberately far shorter than
+  // the tool ceiling above: a blocked tool call is reported as `running` and
+  // used to inherit that ceiling, which is how generation 70db5940 sat silent
+  // for 12m06s with no breach at all. Clamped to
   // VESSEL_AGENT_NO_PROGRESS_TIMEOUT_MS.
   VESSEL_AGENT_PERMISSION_ASK_TIMEOUT_MS: Type.String({ default: '60000' }),
+  // The same fuse for a turn whose asks reach a PERSON — an IDE thread turn,
+  // where the ask goes out as a `permission_asked` frame and the answer comes
+  // back on POST /runs/:id/permissions/:permissionId. Ten minutes, because the
+  // number above is sized for "a reply never arrived" and this one is sized for
+  // someone reading a diff, and three minutes loses that race routinely. NOT
+  // clamped to the no-progress budget (see the clamp in spend-watchdog.ts) —
+  // waiting is the feature here, not a stall. Still a fuse: a turn holds a
+  // container, an open run row and a live agent session, so "the user closed
+  // the laptop" has to end somewhere.
+  VESSEL_AGENT_USER_PERMISSION_ASK_TIMEOUT_MS: Type.String({ default: '600000' }),
   // Blank = rules-only safety gate (no extra model spend); a slug adds a classifier.
   VESSEL_AGENT_SAFETY_CLASSIFIER_MODEL: Type.String({ default: '' }),
   VESSEL_AGENT_OPENCODE_DB: Type.String({ default: '/app/.opencode/opencode.db' }),

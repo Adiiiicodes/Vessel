@@ -59,6 +59,20 @@ export interface TurnArms {
   noWrite: boolean;
   /** Which opencode agent answers. Absent ⇒ the configured default (`build`). */
   agent?: string;
+  /**
+   * Does this turn ASK THE USER when the agent needs permission, or answer for
+   * it?
+   *
+   * True on every intent, and it is in the table anyway rather than hard-coded
+   * at the call site, because it is a per-turn decision that happens to have one
+   * answer today. Every intent here arrives from `POST /threads/:id/turns`,
+   * which is the IDE — there is a person watching by construction. The turns
+   * that must NOT ask are the ones that never reach this table: the generation
+   * pipeline drives `runAstraOverHttp` directly and gets the `auto` default, and
+   * a thread turn explicitly marked `headless` overrides this to `auto` in
+   * `thread-turn.ts`.
+   */
+  asksUser: boolean;
   /** Ledger `stage` for this turn's rows. */
   stage: string;
   /**
@@ -78,11 +92,24 @@ export interface TurnArms {
  * `build` happens to do.
  */
 export const TURN_ARMS: Record<TurnIntent, TurnArms> = {
-  build: { noProgress: true, noWrite: true, stage: 'astra_build', isRefinement: false },
-  refine: { noProgress: true, noWrite: true, stage: 'astra_refine', isRefinement: true },
+  build: {
+    noProgress: true,
+    noWrite: true,
+    asksUser: true,
+    stage: 'astra_build',
+    isRefinement: false,
+  },
+  refine: {
+    noProgress: true,
+    noWrite: true,
+    asksUser: true,
+    stage: 'astra_refine',
+    isRefinement: true,
+  },
   chat: {
     noProgress: true,
     noWrite: false,
+    asksUser: true,
     agent: CHAT_AGENT,
     stage: 'astra_chat',
     isRefinement: true,
@@ -98,6 +125,16 @@ export interface TurnBudgets {
   noWriteProgressMs: number;
   maxSpendUsd: number;
   spendWinddownRatio: number;
+  /**
+   * How long an ask may sit unanswered before the turn is reaped.
+   *
+   * TWO NUMBERS, chosen by who is being asked, because they measure different
+   * things. The headless one is "the reply never landed", which is a bug and
+   * should be caught in a minute. The user one is "somebody is reading a diff",
+   * which is ten. Using one number for both means either a bug hides for ten
+   * minutes or a user loses a race they cannot see.
+   */
+  permissionAskMs: number;
 }
 
 /**
@@ -119,7 +156,11 @@ export function budgetsForIntent(
     | 'noWriteProgressMs'
     | 'maxSpendUsd'
     | 'spendWinddownRatio'
+    | 'permissionAskMs'
+    | 'userPermissionAskMs'
   >,
+  /** False ⇒ this turn is headless, whatever the intent's arms say. */
+  asksUser = true,
 ): TurnBudgets {
   const arms = TURN_ARMS[intent];
   return {
@@ -129,6 +170,8 @@ export function budgetsForIntent(
     noWriteProgressMs: arms.noWrite ? agent.noWriteProgressMs : 0,
     maxSpendUsd: agent.maxSpendUsd,
     spendWinddownRatio: agent.spendWinddownRatio,
+    permissionAskMs:
+      arms.asksUser && asksUser ? agent.userPermissionAskMs : agent.permissionAskMs,
   };
 }
 

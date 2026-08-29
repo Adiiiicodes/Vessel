@@ -55,6 +55,13 @@ async function buildApp(): Promise<{ app: FastifyInstance; authenticate: Mock }>
   app.get('/runs/:id', async () => ({ guarded: true }));
   app.get('/runs/:id/events', async () => ({ guarded: true }));
   app.post('/runs/:id/cancel', async () => ({ guarded: true }));
+  // T098/T099. Same argument, and it applies harder: these four do not merely
+  // READ somebody else's conversation, they act on their workspace — approving a
+  // file write, answering a question in their name, or rewriting their files.
+  app.post('/runs/:id/permissions/:permissionId', async () => ({ guarded: true }));
+  app.post('/runs/:id/questions/:questionId', async () => ({ guarded: true }));
+  app.post('/runs/:id/undo', async () => ({ guarded: true }));
+  app.post('/runs/:id/redo', async () => ({ guarded: true }));
 
   // Public allow-list.
   app.get('/health/live', async () => ({ ok: true }));
@@ -96,10 +103,14 @@ describe('route guard — the default is DENY', () => {
       '/workspaces/p1/threads',
       '/threads/t1/turns',
       '/runs/r1/cancel',
+      '/runs/r1/permissions/per_1',
+      '/runs/r1/questions/que_1',
+      '/runs/r1/undo',
+      '/runs/r1/redo',
     ]) {
       await app.inject({ method: 'POST', url });
     }
-    expect(authenticate).toHaveBeenCalledTimes(15);
+    expect(authenticate).toHaveBeenCalledTimes(19);
     await app.close();
   });
 

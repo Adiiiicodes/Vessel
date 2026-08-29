@@ -78,14 +78,29 @@ export const RUN_STREAM_TERMINAL = 'done';
  * is no path from a reader's socket back to this writer at all.
  */
 export class RunStreamWriter {
-  private seqNo = 0;
+  private seqNo: number;
   private terminated = false;
 
+  /**
+   * `startSeq` CONTINUES an existing run's id space instead of starting at 1.
+   *
+   * The counter is in-process, which is the whole reason a run has exactly one
+   * writer: two of them would both stamp `id: 1` and a client's `Last-Event-ID`
+   * would address two different frames. Undo and redo (T099) are the one case
+   * where a second writer is legitimate, because the turn is OVER — its driver
+   * is gone, nothing else is stamping ids, and the alternative is a change to
+   * the workspace that leaves no trace on the run that caused it. They read the
+   * run's last id first and hand it in here, so the appended frames continue the
+   * sequence rather than colliding with it.
+   */
   constructor(
     private readonly buffer: GenerationReplayBuffer,
     private readonly runId: string,
     private readonly log: FastifyBaseLogger,
-  ) {}
+    startSeq = 0,
+  ) {
+    this.seqNo = Number.isFinite(startSeq) && startSeq > 0 ? Math.floor(startSeq) : 0;
+  }
 
   /** The last id stamped. The client's `Last-Event-ID` cursor space. */
   get seq(): number {
@@ -144,6 +159,37 @@ export async function openRunStream(input: {
   );
   await buffer.begin(input.runId, input.runId);
   return { buffer, writer: new RunStreamWriter(buffer, input.runId, input.log) };
+}
+
+/**
+ * A writer that APPENDS to a run whose turn has already finished.
+ *
+ * Unlike {@link openRunStream} it does NOT call `begin`, and that is the entire
+ * difference: `begin` DELETES the key, which is right when opening a run and
+ * would erase the history of one that already has some.
+ *
+ * > [!note] A client that already consumed this run's `done` will not see these
+ * > frames, because it has stopped reconnecting — which is correct behaviour on
+ * > its part and why `POST /runs/:id/undo` answers with the whole result in its
+ * > HTTP response rather than relying on the stream. What the stream gives is
+ * > the DURABLE record (`generation_events` gets the same rows) and a second tab
+ * > replaying the run from a cursor, which is the case the frames exist for.
+ */
+export function openRunStreamAppender(input: {
+  redis: ConstructorParameters<typeof GenerationReplayBuffer>[0];
+  store: Pick<GenerationEventStore, 'recordFor'>;
+  ttlSeconds: number;
+  workspaceId: string;
+  runId: string;
+  log: FastifyBaseLogger;
+  startSeq: number;
+}): RunStreamWriter {
+  const buffer = new GenerationReplayBuffer(
+    input.redis,
+    input.ttlSeconds,
+    new RunScopedEventSink(input.store, input.workspaceId, input.runId),
+  );
+  return new RunStreamWriter(buffer, input.runId, input.log, input.startSeq);
 }
 
 /** A reader's buffer for a run — no sink, because a reader records nothing. */

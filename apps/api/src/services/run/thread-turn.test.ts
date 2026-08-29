@@ -454,6 +454,55 @@ describe('cancel', () => {
   });
 });
 
+describe('classifyTurn — an unanswered ask is not a stall', () => {
+  const base = {
+    platform: 'web' as const,
+    outcome: 'failed' as const,
+    sessionId: 'ses_1',
+    resumedSession: false,
+    resumeUnavailable: false,
+    cancelled: false,
+    connectFailed: false,
+    timedOut: true,
+    spendCapped: false,
+    spendWinddown: false,
+    text: '',
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    spentUsd: 0,
+    calls: [],
+    sawTerminal: false,
+    truncated: false,
+    continuations: 0,
+    permissionDenials: [],
+    permissionUnanswered: true,
+    promptMessageId: null,
+    errorMessage: null,
+  };
+
+  it('records unanswered_permission, not timed_out', () => {
+    // Both flags are set — `permissionUnanswered` is kept ALONGSIDE `timedOut`
+    // so every existing reader keeps working — and the specific name has to win,
+    // or "the user walked away" lands in the same bucket as "the model stopped
+    // emitting", which is the bucket anyone counting defects counts.
+    expect(classifyTurn(base)).toEqual({
+      status: 'failed',
+      terminationReason: 'unanswered_permission',
+      event: 'run_error',
+      errorCode: 'unanswered_permission',
+    });
+  });
+
+  it('still yields timed_out for every other watchdog arm', () => {
+    expect(classifyTurn({ ...base, permissionUnanswered: false }).terminationReason).toBe(
+      'timed_out',
+    );
+  });
+
+  it('is outranked by a cancel, because a Stop decides whether a run is charged', () => {
+    expect(classifyTurn({ ...base, cancelled: true }).terminationReason).toBe('aborted_by_user');
+  });
+});
+
 describe('classifyTurn', () => {
   const base = {
     outcome: 'completed' as const,

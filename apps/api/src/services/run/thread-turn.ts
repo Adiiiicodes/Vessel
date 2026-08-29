@@ -118,6 +118,19 @@ export interface ThreadTurnInput {
   intent: TurnIntent;
   platform: AstraPlatform;
   writer: TurnFrameWriter;
+  /**
+   * Run this turn with NOBODY WATCHING: the automatic responder answers the
+   * agent's permission asks and declines its questions, exactly as every run did
+   * before T098.
+   *
+   * Absent/false is the IDE case and the reason the flag is phrased this way
+   * round. A thread turn exists because a person typed into a panel, so asking
+   * them is the default and opting out is the thing that has to be stated — by a
+   * scheduled job, a batch replay, or anything else driving a thread with no
+   * screen attached. Stating it wrongly costs a stalled turn that a fuse ends;
+   * defaulting it wrongly would cost every automated caller a ten-minute wait.
+   */
+  headless?: boolean | undefined;
 }
 
 export interface ThreadTurnOutcome {
@@ -304,6 +317,19 @@ export function classifyTurn(res: AstraRunResult): {
       cancelReason: 'spend_cap',
     };
   }
+  if (res.permissionUnanswered) {
+    // ABOVE the generic timeout, because it IS one and the specific name has to
+    // win. A `run_error` rather than a `run_cancelled`: nothing cancelled it, it
+    // ran out of patience — but the code says which kind of timeout it was so a
+    // panel can say "you didn't answer" instead of "the agent timed out", which
+    // would blame the wrong party for the user's own choice.
+    return {
+      status: 'failed',
+      terminationReason: 'unanswered_permission',
+      event: 'run_error',
+      errorCode: 'unanswered_permission',
+    };
+  }
   if (res.timedOut) {
     // Every other watchdog arm — wall clock, tool ceiling, no-progress,
     // no-write — reaches here as `timedOut`. It goes out as `run_error` with
@@ -361,7 +387,8 @@ export async function runThreadTurn(
 ): Promise<ThreadTurnOutcome> {
   const drive = deps.drive ?? runAstraOverHttp;
   const arms = TURN_ARMS[input.intent];
-  const budgets = budgetsForIntent(input.intent, deps.config.agent);
+  const asksUser = arms.asksUser && input.headless !== true;
+  const budgets = budgetsForIntent(input.intent, deps.config.agent, asksUser);
   const startedAt = Date.now();
   const { writer } = input;
 
@@ -455,6 +482,14 @@ export async function runThreadTurn(
       },
       onStream: (event, data) => writer.write(event, data),
       abortSignal: abort.signal,
+      // WHO ANSWERS. The driver defaults both of these to `auto`, so this line is
+      // the only thing that ever makes a turn wait for a human — and it is one
+      // line rather than two policies, because "is somebody watching" is one
+      // fact about a turn and a permission dialog appearing while a question is
+      // silently declined would be incoherent.
+      permissionMode: asksUser ? 'user' : 'auto',
+      questionMode: asksUser ? 'user' : 'auto',
+      permissionAskMs: budgets.permissionAskMs,
       maxSpendUsd: budgets.maxSpendUsd,
       spendWinddownRatio: budgets.spendWinddownRatio,
       noProgressMs: budgets.noProgressMs,
@@ -593,6 +628,14 @@ export async function runThreadTurn(
       costUsd: outcome.costUsd.toFixed(6),
       tokens: res ? (sumTokens(res.calls) as unknown as Record<string, unknown>) : {},
       ...(res?.errorMessage ? { error: { message: res.errorMessage } } : {}),
+      // WHAT UNDO NEEDS, and the only place it can live. `runs.summary` is the
+      // run's own jsonb and was unused; the pair written here is what
+      // `POST /runs/:id/undo` turns into `POST /session/:id/revert`. Written
+      // even on a failed turn, because a turn that edited three files and then
+      // timed out is exactly the one a user wants to undo.
+      ...(res?.promptMessageId && res.sessionId
+        ? { summary: { agentSessionId: res.sessionId, agentMessageId: res.promptMessageId } }
+        : {}),
     })
     .catch((err: unknown) => {
       deps.log.error({ err, runId: input.runId }, 'thread_run_finish_failed');

@@ -39,10 +39,52 @@ vi.mock('../run.repository.js', () => ({
   RunsRepository: vi.fn().mockImplementation(() => runsApi),
 }));
 
+// ── The agent. The four new routes talk to IT, not to the driver. ───────────
+//
+// There is deliberately no path from an HTTP handler back into a running turn
+// (T097 built the seam that way so a closed tab could not cancel a run), so a
+// reply goes to opencode directly and the driver learns the outcome from the
+// event stream it is already reading. This fake is therefore the whole
+// downstream surface these routes have.
+const agentApi = {
+  abort: vi.fn(async () => {}),
+  listPermissions: vi.fn(async (): Promise<Record<string, unknown>[]> => []),
+  listQuestions: vi.fn(async (): Promise<Record<string, unknown>[]> => []),
+  // Parameters spelled out: a `vi.fn` declared with none types `mock.calls` as a
+  // zero-length tuple, and a test that reads the message argument stops
+  // compiling — which is the argument this fake exists to let us make.
+  replyPermission: vi.fn(
+    async (_id: string, _reply: string, _message?: string): Promise<boolean> => true,
+  ),
+  replyQuestion: vi.fn(async (_id: string, _answers: string[][]): Promise<boolean> => true),
+  revert: vi.fn(
+    async (_session: string, _message: string): Promise<{ ok: boolean; status: number }> => ({
+      ok: true,
+      status: 200,
+    }),
+  ),
+  unrevert: vi.fn(
+    async (_session: string): Promise<{ ok: boolean; status: number }> => ({
+      ok: true,
+      status: 200,
+    }),
+  ),
+  sessionDiff: vi.fn(
+    async (_session: string, _message?: string): Promise<Record<string, unknown>[]> => [],
+  ),
+};
+vi.mock('../../controller/opencode-client.js', () => ({
+  OpencodeClient: vi.fn().mockImplementation(() => agentApi),
+}));
+
 // ── The driver. Never actually run — the point of 202 is that it has not. ────
 const runThreadTurnMock = vi.fn(async () => ({}));
 vi.mock('../../run/thread-turn.js', () => ({
   runThreadTurn: (...args: unknown[]) => runThreadTurnMock(...(args as [])),
+  // Not decoration: the four T098/T099 routes import this to scope their agent
+  // client, and a mock that omits an export the module under test imports fails
+  // the ROUTE with a 500 whose reason is only in the response body.
+  THREAD_WORK_DIR: '/app',
 }));
 
 const { threadRoutes } = await import('./thread.routes.js');
@@ -102,6 +144,22 @@ function streamRedis(): Redis {
       return api as unknown as Redis;
     },
     disconnect() {},
+    /**
+     * Every record in a stream, in order.
+     *
+     * NOT reachable through `GET /runs/:id/events`, and that is the point rather
+     * than a shortcut: `GenerationReplayBuffer.replay` tails until it sees the
+     * terminal `done`, so frames APPENDED AFTER a run finished — which is every
+     * frame undo and redo write — can never come back out of the reader. A test
+     * that asked the reader for them would hang, which is precisely what this
+     * one did before it was written this way.
+     */
+    __records(key: string): string[] {
+      return (streams.get(key) ?? []).map(([, fields]) => {
+        const i = fields.indexOf('record');
+        return i >= 0 ? (fields[i + 1] ?? '') : '';
+      });
+    },
   };
   return api as unknown as Redis;
 }
@@ -158,6 +216,13 @@ beforeEach(() => {
   threadsApi.getAgentSessionFor.mockResolvedValue(null);
   runsApi.findById.mockResolvedValue(runRow());
   runsApi.latestForThread.mockResolvedValue(null);
+  agentApi.listPermissions.mockResolvedValue([]);
+  agentApi.listQuestions.mockResolvedValue([]);
+  agentApi.replyPermission.mockResolvedValue(true);
+  agentApi.replyQuestion.mockResolvedValue(true);
+  agentApi.revert.mockResolvedValue({ ok: true, status: 200 });
+  agentApi.unrevert.mockResolvedValue({ ok: true, status: 200 });
+  agentApi.sessionDiff.mockResolvedValue([]);
 });
 
 describe('POST /threads/:id/turns', () => {
@@ -484,6 +549,296 @@ describe('POST /runs/:id/cancel', () => {
     const res = await app.inject({ method: 'POST', url: `/runs/${RUN_ID}/cancel` });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ status: 'succeeded', cancelled: false });
+    await app.close();
+  });
+});
+
+// ─── T098 / T099: answering the agent ────────────────────────────────────────
+//
+// The property these own is the one the driver cannot: a reply reaches the
+// AGENT, from a request that proved membership, without any path back into the
+// running turn. `permission_resolved` is deliberately NOT asserted here — the
+// driver emits it when opencode confirms on the event stream, because that is
+// the only place the outcome of a reply somebody else sent exists.
+
+describe('POST /runs/:id/permissions/:permissionId', () => {
+  beforeEach(() => {
+    threadsApi.getAgentSessionFor.mockResolvedValue('ses_live');
+    agentApi.listPermissions.mockResolvedValue([
+      { id: 'per_1', sessionID: 'ses_live', permission: 'read', patterns: ['app/.env.local'] },
+    ]);
+  });
+
+  it('forwards `once` to the agent and answers 202', async () => {
+    const app = await buildApp(streamRedis());
+    const res = await app.inject({
+      method: 'POST',
+      url: `/runs/${RUN_ID}/permissions/per_1`,
+      payload: { reply: 'once' },
+    });
+    expect(res.statusCode).toBe(202);
+    expect(agentApi.replyPermission).toHaveBeenCalledWith('per_1', 'once', undefined);
+    await app.close();
+  });
+
+  it('tells the model WHY a person refused, in a person\'s vocabulary', async () => {
+    // The automatic responder says "this is an automated build with no operator";
+    // a user's refusal is a decision about this project the model should adapt to
+    // and report on. Same route, different sentence, on purpose.
+    const app = await buildApp(streamRedis());
+    await app.inject({
+      method: 'POST',
+      url: `/runs/${RUN_ID}/permissions/per_1`,
+      payload: { reply: 'reject' },
+    });
+    const [, decision, message] = agentApi.replyPermission.mock.calls[0]!;
+    expect(decision).toBe('reject');
+    expect(message).toMatch(/user declined/i);
+    expect(message).toContain('app/.env.local');
+    await app.close();
+  });
+
+  it('accepts `always`, which the automatic responder never sends', async () => {
+    // A saved approval outliving the tool call is a choice a machine has no
+    // basis for and a user does. The vocabularies differ for that reason alone.
+    const app = await buildApp(streamRedis());
+    const res = await app.inject({
+      method: 'POST',
+      url: `/runs/${RUN_ID}/permissions/per_1`,
+      payload: { reply: 'always' },
+    });
+    expect(res.statusCode).toBe(202);
+    await app.close();
+  });
+
+  it('refuses a reply that is not one of the three', async () => {
+    const app = await buildApp(streamRedis());
+    const res = await app.inject({
+      method: 'POST',
+      url: `/runs/${RUN_ID}/permissions/per_1`,
+      payload: { reply: 'maybe' },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(agentApi.replyPermission).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('404s an id the agent is not actually parked on', async () => {
+    // Membership proves the RUN is the caller's. It says nothing about whether
+    // the permission id they typed belongs to it.
+    agentApi.listPermissions.mockResolvedValue([]);
+    const app = await buildApp(streamRedis());
+    const res = await app.inject({
+      method: 'POST',
+      url: `/runs/${RUN_ID}/permissions/per_someone_elses`,
+      payload: { reply: 'once' },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(agentApi.replyPermission).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('404s a stranger, before it looks at anything', async () => {
+    hasAccessMock.mockResolvedValue(false);
+    const app = await buildApp(streamRedis(), STRANGER_ID);
+    const res = await app.inject({
+      method: 'POST',
+      url: `/runs/${RUN_ID}/permissions/per_1`,
+      payload: { reply: 'once' },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(agentApi.listPermissions).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('409s once the turn is over — there is nothing left parked', async () => {
+    runsApi.findById.mockResolvedValue(
+      runRow({ status: 'succeeded', finished_at: new Date(), termination_reason: 'completed' }),
+    );
+    const app = await buildApp(streamRedis());
+    const res = await app.inject({
+      method: 'POST',
+      url: `/runs/${RUN_ID}/permissions/per_1`,
+      payload: { reply: 'once' },
+    });
+    expect(res.statusCode).toBe(409);
+    await app.close();
+  });
+});
+
+describe('POST /runs/:id/questions/:questionId', () => {
+  beforeEach(() => {
+    threadsApi.getAgentSessionFor.mockResolvedValue('ses_live');
+    agentApi.listQuestions.mockResolvedValue([
+      {
+        id: 'que_1',
+        sessionID: 'ses_live',
+        questions: [{ question: 'Which fields?' }, { question: 'Which layout?' }],
+      },
+    ]);
+  });
+
+  it('turns a single answer into the positional array opencode zips', async () => {
+    const app = await buildApp(streamRedis());
+    const res = await app.inject({
+      method: 'POST',
+      url: `/runs/${RUN_ID}/questions/que_1`,
+      payload: { answer: 'Name and email' },
+    });
+    expect(res.statusCode).toBe(202);
+    // TWO entries for two questions, even though only one was answered: an entry
+    // that is not there is an answer that lands against the wrong question.
+    expect(agentApi.replyQuestion).toHaveBeenCalledWith('que_1', [['Name and email'], []]);
+    await app.close();
+  });
+
+  it('takes the contract\'s AnswerEntry list and places it by question id', async () => {
+    const app = await buildApp(streamRedis());
+    await app.inject({
+      method: 'POST',
+      url: `/runs/${RUN_ID}/questions/que_1`,
+      payload: { answers: [{ questionId: '1', optionIds: ['Stacked'] }] },
+    });
+    expect(agentApi.replyQuestion).toHaveBeenCalledWith('que_1', [[], ['Stacked']]);
+    await app.close();
+  });
+
+  it('refuses a body that answered nothing rather than resolving with nothing', async () => {
+    const app = await buildApp(streamRedis());
+    const res = await app.inject({
+      method: 'POST',
+      url: `/runs/${RUN_ID}/questions/que_1`,
+      payload: { answers: [] },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(agentApi.replyQuestion).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('404s a question the agent is not parked on', async () => {
+    agentApi.listQuestions.mockResolvedValue([]);
+    const app = await buildApp(streamRedis());
+    const res = await app.inject({
+      method: 'POST',
+      url: `/runs/${RUN_ID}/questions/que_ghost`,
+      payload: { answer: 'yes' },
+    });
+    expect(res.statusCode).toBe(404);
+    await app.close();
+  });
+});
+
+describe('POST /runs/:id/undo · /redo', () => {
+  const finishedRun = (over: Record<string, unknown> = {}): Record<string, unknown> =>
+    runRow({
+      status: 'succeeded',
+      termination_reason: 'completed',
+      finished_at: new Date('2026-08-29T09:02:00Z'),
+      summary: { agentSessionId: 'ses_live', agentMessageId: 'msg_turn_1' },
+      ...over,
+    });
+
+  beforeEach(() => {
+    threadsApi.getAgentSessionFor.mockResolvedValue('ses_live');
+    runsApi.findById.mockResolvedValue(finishedRun());
+    agentApi.sessionDiff.mockResolvedValue([
+      {
+        file: 'app/layout.tsx',
+        patch: '--- a/app/layout.tsx\n+++ b/app/layout.tsx\n@@ -41,1 +41,1 @@\n-Built with Vessel\n+© 2026 Fieldnote',
+        additions: 1,
+        deletions: 1,
+        status: 'modified',
+      },
+    ]);
+  });
+
+  it('reverts to the message THIS run sent, not the newest one', async () => {
+    // A thread's session is shared by every turn in it. Reverting the latest
+    // message would undo whichever turn happened to be last, which is a
+    // different run than the one the user pressed undo on.
+    const app = await buildApp(streamRedis());
+    const res = await app.inject({ method: 'POST', url: `/runs/${RUN_ID}/undo` });
+    expect(res.statusCode).toBe(200);
+    expect(agentApi.revert).toHaveBeenCalledWith('ses_live', 'msg_turn_1');
+    const body = res.json<{ files: string[]; patches: { unifiedDiff: string }[] }>();
+    expect(body.files).toEqual(['app/layout.tsx']);
+    expect(body.patches[0]?.unifiedDiff).toContain('+© 2026 Fieldnote');
+    await app.close();
+  });
+
+  it('/redo calls unrevert, which needs no message id at all', async () => {
+    const app = await buildApp(streamRedis());
+    const res = await app.inject({ method: 'POST', url: `/runs/${RUN_ID}/redo` });
+    expect(res.statusCode).toBe(200);
+    expect(agentApi.unrevert).toHaveBeenCalledWith('ses_live');
+    expect(agentApi.revert).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('409s a run that has no recorded message — it does not guess one', async () => {
+    // Every run from before T099 is in this state: nothing captured the agent
+    // message id, and reverting an id we invented would undo somebody else's turn.
+    runsApi.findById.mockResolvedValue(finishedRun({ summary: null }));
+    const app = await buildApp(streamRedis());
+    const res = await app.inject({ method: 'POST', url: `/runs/${RUN_ID}/undo` });
+    expect(res.statusCode).toBe(409);
+    expect(res.json<{ error: string }>().error).toBe('run_not_revertable');
+    await app.close();
+  });
+
+  it('409s while the turn is still running, before asking the agent', async () => {
+    // opencode refuses to revert a busy session and is right to — rewriting files
+    // underneath a running turn races that turn's own writes. Caught here so the
+    // answer names the run rather than relaying an agent error code.
+    runsApi.findById.mockResolvedValue(runRow({ status: 'running' }));
+    const app = await buildApp(streamRedis());
+    const res = await app.inject({ method: 'POST', url: `/runs/${RUN_ID}/undo` });
+    expect(res.statusCode).toBe(409);
+    expect(res.json<{ error: string }>().error).toBe('run_still_active');
+    expect(agentApi.revert).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('relays the agent\'s own busy refusal as a 409 rather than a 502', async () => {
+    agentApi.revert.mockResolvedValue({ ok: false, status: 409 });
+    const app = await buildApp(streamRedis());
+    const res = await app.inject({ method: 'POST', url: `/runs/${RUN_ID}/undo` });
+    expect(res.statusCode).toBe(409);
+    expect(res.json<{ error: string }>().error).toBe('agent_session_busy');
+    await app.close();
+  });
+
+  it('404s a stranger', async () => {
+    hasAccessMock.mockResolvedValue(false);
+    const app = await buildApp(streamRedis(), STRANGER_ID);
+    const res = await app.inject({ method: 'POST', url: `/runs/${RUN_ID}/undo` });
+    expect(res.statusCode).toBe(404);
+    expect(agentApi.revert).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('appends run_reverted and a patch per file to the run\'s own stream', async () => {
+    // The durable record of a workspace that moved after its turn ended, and
+    // what a second tab replaying the run from a cursor would find. The tab that
+    // pressed undo does NOT get them — it has consumed this run's `done` and
+    // stopped reconnecting — which is why the HTTP response carries the whole
+    // result and why this asserts on the buffer rather than on the reader.
+    const redis = streamRedis();
+    const app = await buildApp(redis);
+    await app.inject({ method: 'POST', url: `/runs/${RUN_ID}/undo` });
+    const records = (redis as unknown as { __records(k: string): string[] }).__records(
+      `md:gen:replay:${RUN_ID}`,
+    );
+    const events = records.map((r) => /^event: (.+)$/m.exec(r)?.[1]);
+    expect(events).toEqual(['run_reverted', 'file_write', 'file_patch']);
+    expect(records.join('')).toContain('app/layout.tsx');
+    // The ids CONTINUE the run's own sequence rather than restarting at 1 — two
+    // writers stamping `id: 1` would make one `Last-Event-ID` address two frames.
+    // `latestSeqForRun` finds nothing against the stub db, so this run's space
+    // starts empty and the appended frames are 1..3; what is pinned is that they
+    // are consecutive and ascending from wherever it was told to start.
+    const ids = records.map((r) => Number(/^id: (\d+)$/m.exec(r)?.[1]));
+    expect(ids).toEqual([ids[0], ids[0]! + 1, ids[0]! + 2]);
     await app.close();
   });
 });

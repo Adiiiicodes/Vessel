@@ -36,7 +36,20 @@ export type BreachReason =
   | 'no_progress'
   | 'wallclock'
   | 'tool_timeout'
-  | 'no_write_progress';
+  | 'no_write_progress'
+  /**
+   * A permission ask or a question nobody answered before its fuse ran out.
+   *
+   * Split out of `no_progress` by T098, and the split is the whole reason it is
+   * worth having. When nothing could answer an ask, "blocked" and "stalled" were
+   * the same event and one name was enough. Now a human is asked, and a human
+   * not answering is an ORDINARY outcome — they closed the tab, they went to
+   * lunch — while a model emitting nothing for three minutes is still a defect.
+   * Reporting both as `timed_out` would put the two in the same bucket in the
+   * `runs` table, which is the table anyone asking "how often does this break"
+   * counts.
+   */
+  | 'permission_unanswered';
 
 /** Default ceiling on ONE tool execution (see `toolExecutionMs`). */
 export const DEFAULT_TOOL_EXECUTION_MS = 900_000;
@@ -92,6 +105,14 @@ export interface SpendWatchdogOptions {
    * Defaults to DEFAULT_PERMISSION_ASK_MS.
    */
   permissionAskMs?: number | undefined;
+  /**
+   * Is somebody actually able to answer an ask on this turn?
+   *
+   * true ⇒ `permissionAskMs` is honoured as given, because the wait is a person
+   * thinking rather than a deadlock. false (the default) ⇒ it is clamped to
+   * `noProgressMs`, because nothing is coming.
+   */
+  permissionAskAnswerable?: boolean | undefined;
   /**
    * How long a BUILDING turn may run without writing a single file
    * (VESSEL_AGENT_NO_WRITE_PROGRESS_TIMEOUT_MS). Undefined/0 disables the arm.
@@ -184,15 +205,26 @@ export class SpendWatchdog {
       opts.noProgressMs,
       typeof tool === 'number' && Number.isFinite(tool) && tool > 0 ? tool : DEFAULT_TOOL_EXECUTION_MS,
     );
-    // Clamp to ≤ noProgressMs: a BLOCKED turn must never outlive the ordinary
-    // stall budget. This is the opposite clamp to the tool ceiling above, and
-    // deliberately so — a tool that is running is liveness, a tool that is
-    // waiting for an answer nobody will give is the definition of a stall.
+    // THE CLAMP HOLDS ONLY WHILE NOTHING CAN ANSWER.
+    //
+    // It reads `≤ noProgressMs: a BLOCKED turn must never outlive the ordinary
+    // stall budget`, the opposite of the tool ceiling above, and it was right on
+    // the premise it was written under: a tool waiting for an answer NOBODY WILL
+    // GIVE is the definition of a stall, so letting it outlive the stall budget
+    // would be letting a deadlock hide behind a configuration value.
+    //
+    // T098 changed the premise for one caller. When the ask is on a user's
+    // screen, waiting IS the feature, and three minutes is not a human
+    // timescale — a person reading a diff before approving an edit will lose
+    // that race routinely. `permissionAskAnswerable` says which world this turn
+    // is in, and it defaults to FALSE, so every headless caller keeps the clamp
+    // and keeps it by default rather than by remembering to ask for it.
     const ask = opts.permissionAskMs;
-    this.permissionAskMs = Math.min(
-      opts.noProgressMs,
-      typeof ask === 'number' && Number.isFinite(ask) && ask > 0 ? ask : DEFAULT_PERMISSION_ASK_MS,
-    );
+    const askMs =
+      typeof ask === 'number' && Number.isFinite(ask) && ask > 0 ? ask : DEFAULT_PERMISSION_ASK_MS;
+    this.permissionAskMs = opts.permissionAskAnswerable
+      ? askMs
+      : Math.min(opts.noProgressMs, askMs);
     // Resolved to an absolute dollar figure once, rather than recomputed per
     // tick against a ratio that might be undefined/NaN: `spent >= NaN` is false
     // forever, which would disable the arm invisibly.
@@ -373,7 +405,7 @@ export class SpendWatchdog {
     // from `lastProgressAt`, so unrelated stream chatter cannot keep it alive.
     const blockedAt = this.oldestBlockedAt();
     if (blockedAt !== null) {
-      if (t - blockedAt >= this.permissionAskMs) this.fire('no_progress');
+      if (t - blockedAt >= this.permissionAskMs) this.fire('permission_unanswered');
       return;
     }
     // Liveness, not budget: a tool the harness is still running IS progress even

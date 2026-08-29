@@ -41,6 +41,20 @@ export interface OpencodeClientOptions {
   directory: string;
 }
 
+/**
+ * One file's entry in `GET /session/:id/diff` (opencode's `Snapshot.FileDiff`).
+ *
+ * `file` and `patch` are BOTH optional in its schema, which is why every reader
+ * here guards them rather than trusting the pair to arrive together.
+ */
+export interface SnapshotFileDiff {
+  file?: string;
+  patch?: string;
+  additions?: number;
+  deletions?: number;
+  status?: 'added' | 'deleted' | 'modified';
+}
+
 export interface OpencodeSession {
   id: string;
   directory?: string;
@@ -354,6 +368,163 @@ export class OpencodeClient {
       return res.ok;
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * Every permission ask opencode is currently parked on.
+   *
+   * `GET /permission` answers the whole pending list, across sessions. The
+   * reply route reads it for two reasons that are both about not trusting a
+   * path parameter: it proves the id a caller named is really outstanding in
+   * THIS workspace's agent (membership scoping proves the run is theirs, not
+   * that the permission is the run's), and it recovers the action and patterns
+   * needed to tell the model what a refusal was about.
+   */
+  async listPermissions(): Promise<
+    { id: string; sessionID?: string; permission?: string; patterns?: string[] }[]
+  > {
+    try {
+      const res = await fetch(withDirectory(`${this.baseUrl}/permission`, this.directory), {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+      });
+      if (!res.ok) return [];
+      const body = (await res.json()) as unknown;
+      return Array.isArray(body) ? (body as { id: string }[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Every question opencode is currently parked on.
+   *
+   * Read by the reply route for the same two reasons `listPermissions` is: it
+   * proves the id a caller named is outstanding in this workspace's agent, and
+   * it recovers HOW MANY questions the set holds — which the answer array has to
+   * match in length, because opencode zips it positionally against its own list.
+   */
+  async listQuestions(): Promise<
+    { id: string; sessionID?: string; questions?: { question?: string }[] }[]
+  > {
+    try {
+      const res = await fetch(withDirectory(`${this.baseUrl}/question`, this.directory), {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+      });
+      if (!res.ok) return [];
+      const body = (await res.json()) as unknown;
+      return Array.isArray(body) ? (body as { id: string }[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * ANSWER a clarifying question, rather than dismissing it.
+   *
+   * `POST /question/:id/reply` takes `{ answers: string[][] }`: one entry per
+   * question IN ORDER, each entry the selected option LABELS. opencode's options
+   * carry no ids — `{ label, description }` is the whole schema — so the label
+   * is the identity, and a free-typed answer is simply a string that was not on
+   * the list. Callers build the array with `normaliseQuestionAnswers`.
+   *
+   * Returns true when opencode accepted it. A false leaves the question
+   * registered with the watchdog, exactly as a failed permission reply does, so
+   * an answer that could not be delivered becomes a bounded loud failure rather
+   * than a turn that waits out the tool ceiling.
+   */
+  async replyQuestion(requestID: string, answers: string[][]): Promise<boolean> {
+    try {
+      const res = await fetch(
+        withDirectory(
+          `${this.baseUrl}/question/${encodeURIComponent(requestID)}/reply`,
+          this.directory,
+        ),
+        { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ answers }) },
+      );
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The per-file patches for a session, or for one message within it.
+   *
+   * `GET /session/:id/diff` answers `{ file, patch, additions, deletions, status }`
+   * per file, where `patch` is unified diff TEXT produced from the session's own
+   * git snapshots. It is the authoritative source for what a revert moved —
+   * during a turn the tool call's own arguments are better (see file-patch.ts),
+   * but after an undo there are no tool arguments, only files that changed.
+   *
+   * Non-throwing and empty on failure: a diff we could not read must not turn an
+   * undo that WORKED into a reported failure.
+   */
+  async sessionDiff(sessionId: string, messageID?: string): Promise<SnapshotFileDiff[]> {
+    try {
+      const base = withDirectory(
+        `${this.baseUrl}/session/${encodeURIComponent(sessionId)}/diff`,
+        this.directory,
+      );
+      const url = messageID
+        ? `${base}${base.includes('?') ? '&' : '?'}messageID=${encodeURIComponent(messageID)}`
+        : base;
+      const res = await fetch(url, { method: 'GET', headers: { accept: 'application/json' } });
+      if (!res.ok) return [];
+      const body = (await res.json()) as unknown;
+      return Array.isArray(body) ? (body as SnapshotFileDiff[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Undo the file changes from `messageID` onwards.
+   *
+   * THE AGENT DOES THE WORK, not us. `POST /session/:id/revert` takes a git
+   * snapshot of the worktree as it is now (so unrevert can put it back), then
+   * rewrites the files from the snapshots it kept. Reimplementing that host-side
+   * would mean a second idea of what a workspace's history is.
+   *
+   * `409` IS THE ONE THAT MATTERS and it is reported rather than swallowed: the
+   * agent refuses to revert a BUSY session, which is exactly right — undoing
+   * files underneath a running turn would race the turn's own writes — and a
+   * user pressing Undo mid-turn needs to be told that, not told it worked.
+   */
+  async revert(
+    sessionId: string,
+    messageID: string,
+    partID?: string,
+  ): Promise<{ ok: boolean; status: number }> {
+    return this.revertCall(`${encodeURIComponent(sessionId)}/revert`, {
+      messageID,
+      ...(partID ? { partID } : {}),
+    });
+  }
+
+  /** Put back what {@link revert} undid. No body; the agent kept the snapshot. */
+  async unrevert(sessionId: string): Promise<{ ok: boolean; status: number }> {
+    return this.revertCall(`${encodeURIComponent(sessionId)}/unrevert`, {});
+  }
+
+  private async revertCall(
+    path: string,
+    body: Record<string, unknown>,
+  ): Promise<{ ok: boolean; status: number }> {
+    try {
+      const res = await fetch(withDirectory(`${this.baseUrl}/session/${path}`, this.directory), {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify(body),
+      });
+      return { ok: res.ok, status: res.status };
+    } catch {
+      // 0 = never reached the agent. Distinct from any status it could answer
+      // with, so a caller can tell "the workspace is unreachable" from "the
+      // agent said no".
+      return { ok: false, status: 0 };
     }
   }
 

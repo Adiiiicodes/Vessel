@@ -45,7 +45,15 @@ export type RunTerminationReason =
   | 'failed_engine'
   | 'failed_pipeline'
   | 'timed_out'
-  | 'workspace_not_bootable_generation_failed';
+  | 'workspace_not_bootable_generation_failed'
+  /**
+   * An ask reached a person and ran out its fuse unanswered (T098, migration
+   * 0008). Distinct from `timed_out` because it is not a defect: the tab was
+   * closed, the user walked away. Written only by the thread-turn path, which
+   * is why `workspaces_termination_reason_check` is not widened for it —
+   * `updateOnTermination` cannot produce it.
+   */
+  | 'unanswered_permission';
 
 export interface RunRow {
   id: string;

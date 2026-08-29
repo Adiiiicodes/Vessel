@@ -159,6 +159,26 @@ export interface AstraRunSpec {
    */
   permissionAskMs?: number | undefined;
   /**
+   * Who answers this turn's permission asks. Absent ⇒ `'auto'`.
+   *
+   * `'auto'` is the behaviour every caller had before T098 and every headless
+   * caller still has: `permission-responder.ts` answers in milliseconds, because
+   * nobody is watching and the alternatives are refuse and wait forever.
+   *
+   * `'user'` means an ask goes out as a `permission_asked` frame and the turn
+   * blocks until `POST /runs/:id/permissions/:permissionId` answers it — which
+   * replies to the agent directly, so this driver learns the outcome from
+   * opencode's own `permission.replied` event rather than from a callback.
+   *
+   * DEFAULTING TO AUTO IS THE SAFETY PROPERTY. A caller that forgets to state a
+   * mode gets the one that cannot hang, and only a caller that KNOWS there is a
+   * screen and a person in front of it opts into waiting.
+   */
+  permissionMode?: 'auto' | 'user' | undefined;
+  /** The same choice for the agent's `question` tool. Absent ⇒ `'auto'`, which
+   *  declines. See question-responder.ts for why declining was ever right. */
+  questionMode?: 'auto' | 'user' | undefined;
+  /**
    * How long THIS turn may run without writing a file
    * (VESSEL_AGENT_NO_WRITE_PROGRESS_TIMEOUT_MS). Absent/0 ⇒ the arm is off.
    *
@@ -275,6 +295,32 @@ export interface AstraRunResult {
    * a run whose output deserves a second look.
    */
   permissionDenials: { action: string; resources: string[] }[];
+  /**
+   * The turn ended because an ask ran out its fuse with nobody answering.
+   *
+   * Set ALONGSIDE `timedOut`, never instead of it, so every existing reader
+   * keeps working. It exists because on the `user` path this is an ordinary
+   * outcome — the tab was closed, the user walked away — and recording that as
+   * a plain timeout puts it in the same bucket as a model that stopped
+   * emitting, which is a defect. `runs.termination_reason` splits them:
+   * `unanswered_permission` here, `timed_out` for everything else.
+   */
+  permissionUnanswered: boolean;
+  /**
+   * opencode's id for the USER message that started this turn, or null.
+   *
+   * THE ANCHOR UNDO REVERTS TO. `POST /session/:id/revert { messageID }` undoes
+   * that message and everything downstream of it, so "undo this run" is exactly
+   * "revert to the message this run sent" — and nothing else in the system knows
+   * which message that was. A thread's session is shared by every turn in it, so
+   * a run cannot be identified by its session, and opencode's message ids are
+   * not ours to guess.
+   *
+   * Taken off the event stream (`message.updated`, `info.role === 'user'`, first
+   * one of the turn) rather than from the prompt call, because `prompt_async`
+   * answers 204 with no body.
+   */
+  promptMessageId: string | null;
 }
 
 /** Zero-value token accumulator. */

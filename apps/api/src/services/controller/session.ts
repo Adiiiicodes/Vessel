@@ -59,10 +59,20 @@ import { SpendWatchdog, priceTokens, rateFor, DEFAULT_PERMISSION_ASK_MS } from '
 import {
   parsePermissionAsk,
   parsePermissionReply,
+  parsePermissionReplyDecision,
+  describePermissionAsk,
   decidePermissionAsk,
+  type PermissionAsk,
+  type PermissionReply,
   rejectionFeedback,
 } from './permission-responder.js';
-import { parseQuestionAsk, parseQuestionResolved } from './question-responder.js';
+import {
+  parseQuestionAsk,
+  parseQuestionResolved,
+  parseQuestionAnswers,
+  isQuestionRejection,
+  type QuestionAsk,
+} from './question-responder.js';
 import { modelForAgent } from './opencode-config.js';
 import { routeEngineModelRef } from './llm-routing.js';
 
@@ -154,6 +164,19 @@ const DEFAULT_TOOL_EXECUTION_MS = Number(process.env['VESSEL_AGENT_TOOL_EXECUTIO
 /** How long an UNANSWERED permission ask may wedge a turn — see spend-watchdog. */
 const DEFAULT_PERMISSION_ASK_TIMEOUT_MS = Number(
   process.env['VESSEL_AGENT_PERMISSION_ASK_TIMEOUT_MS'] ?? String(DEFAULT_PERMISSION_ASK_MS),
+);
+/**
+ * The same fuse, on a HUMAN timescale, for a turn whose asks reach a person.
+ *
+ * Ten minutes rather than one. The headless number is sized for "the reply
+ * never landed", which is a bug and should be caught in seconds; this one is
+ * sized for someone reading a diff, switching tabs, and coming back. It is
+ * still a fuse and not an absence of one — a turn holds a container, an open
+ * run row and a live agent session, and "the user closed the laptop" has to end
+ * it eventually or the workspace is held until the janitor notices.
+ */
+const DEFAULT_USER_PERMISSION_ASK_TIMEOUT_MS = Number(
+  process.env['VESSEL_AGENT_USER_PERMISSION_ASK_TIMEOUT_MS'] ?? '600000',
 );
 
 /** opencode tool-part statuses that mean "the harness is executing this now". */
@@ -356,6 +379,8 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
     truncated: false,
     continuations: 0,
     permissionDenials: [],
+    permissionUnanswered: false,
+    promptMessageId: null,
     errorMessage: null,
   };
 
@@ -368,7 +393,36 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
   // `astra_permission_ask_unanswered` line is the difference between diagnosing
   // this in a minute and diagnosing it the way 70db5940 was diagnosed, by
   // reading twelve minutes of missing logs.
-  const pendingAsks = new Map<string, { action: string; resources: string[] }>();
+  const pendingAsks = new Map<string, PermissionAsk>();
+  /**
+   * WHO IS ANSWERING THIS TURN'S ASKS.
+   *
+   * `auto` is the default and every pre-existing call site gets it, so the
+   * generation pipeline behaves exactly as it was verified to. `user` is opted
+   * into by a thread turn from the IDE, where an ask becomes a
+   * `permission_asked` frame and the answer arrives on
+   * `POST /runs/:id/permissions/:permissionId`.
+   */
+  const permissionMode = spec.permissionMode ?? 'auto';
+  const questionMode = spec.questionMode ?? 'auto';
+  const askTimeoutMs =
+    spec.permissionAskMs ??
+    (permissionMode === 'user'
+      ? DEFAULT_USER_PERMISSION_ASK_TIMEOUT_MS
+      : DEFAULT_PERMISSION_ASK_TIMEOUT_MS);
+  /** Asks THIS driver answered, so `permission_resolved` can say `host`. */
+  const hostAnsweredAsks = new Set<string>();
+  /**
+   * Asks a `permission_resolved` has already gone out for.
+   *
+   * Two things can trigger it — our own successful reply, and opencode's
+   * `permission.replied` event — and on the auto path both happen for the same
+   * ask. One frame per ask, whichever arrives first.
+   */
+  const resolvedAsks = new Set<string>();
+  const resolvedQuestions = new Set<string>();
+  /** A deadline a client can render, recomputed per ask from the live fuse. */
+  const askDeadline = (): string => new Date(Date.now() + askTimeoutMs).toISOString();
   /**
    * Clarifying questions this turn is blocked on, by request id.
    *
@@ -377,7 +431,7 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
    * a log, and the one thing they share — that the turn is BLOCKED rather than
    * busy — is expressed by both registering with the same watchdog fuse.
    */
-  const pendingQuestions = new Map<string, string[]>();
+  const pendingQuestions = new Map<string, QuestionAsk>();
   /**
    * Every question this turn has already declined, kept for the whole turn.
    *
@@ -548,7 +602,11 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
     noProgressMs: spec.noProgressMs ?? DEFAULT_NO_PROGRESS_MS,
     maxWallclockMs: spec.maxWallclockMs ?? DEFAULT_MAX_WALLCLOCK_MS,
     toolExecutionMs: spec.toolExecutionMs ?? DEFAULT_TOOL_EXECUTION_MS,
-    permissionAskMs: spec.permissionAskMs ?? DEFAULT_PERMISSION_ASK_TIMEOUT_MS,
+    permissionAskMs: askTimeoutMs,
+    // Unclamp the fuse only when somebody can actually answer it. See the note
+    // on the clamp in spend-watchdog.ts: three minutes is a stall budget, not a
+    // human one, and a person reading a diff before approving it loses that race.
+    permissionAskAnswerable: permissionMode === 'user' || questionMode === 'user',
     // No DEFAULT_ fallback on purpose: this arm is OFF unless the caller asked
     // for it. A plan or audit turn writes nothing by design, and a default-on
     // write-progress cap would reap those instantly.
@@ -586,6 +644,18 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
       log?.warn?.({ reason, spentUsd: detail.spentUsd }, 'agent: spend-watchdog breach → abort');
       if (reason === 'spend_cap') result.spendCapped = true;
       else result.timedOut = true;
+      if (reason === 'permission_unanswered') {
+        // Kept ALONGSIDE `timedOut` rather than instead of it. Every existing
+        // reader of this result switches on `timedOut` and must keep working;
+        // this is the extra bit that lets the one caller who cares record
+        // `unanswered_permission` instead of a generic timeout.
+        result.permissionUnanswered = true;
+        // Close every dialog that is still open on a client's screen. Without
+        // this the run ends and the modal stays up forever, waiting for an
+        // answer to a turn that is already over.
+        for (const [id] of pendingAsks) emitPermissionResolved(id, 'timeout');
+        for (const [id] of pendingQuestions) emitQuestionResolved(id, 'timeout');
+      }
       // Cooperative abort first; the pipeline SIGKILLs on a grace timer.
       void client.abort(sessionId);
       runAbort.abort();
@@ -608,11 +678,78 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
    * ask stays registered and the watchdog reaps the turn with a loud line rather
    * than the run hanging until something outside deletes the container.
    */
+  /**
+   * Announce one ask to whoever is watching, and unblock the run's own timers
+   * when it is settled. Emitted at most once per ask, from whichever of the two
+   * triggers arrives first.
+   */
+  const emitPermissionResolved = (
+    id: string,
+    decision: 'allowed' | 'denied' | 'timeout',
+    reply?: PermissionReply,
+  ): void => {
+    if (resolvedAsks.has(id)) return;
+    resolvedAsks.add(id);
+    spec.onStream?.('permission_resolved', {
+      permissionId: id,
+      decision,
+      decidedBy: hostAnsweredAsks.has(id) ? 'host' : 'user',
+      ...(reply ? { reply } : {}),
+    });
+  };
+
+  const emitQuestionResolved = (
+    id: string,
+    source: 'user' | 'timeout' | 'host' | 'declined',
+    answers: { questionId: string; optionIds: string[] }[] = [],
+  ): void => {
+    if (resolvedQuestions.has(id)) return;
+    resolvedQuestions.add(id);
+    spec.onStream?.('question_resolved', { questionSetId: id, source, answers });
+  };
+
+  /**
+   * SHOW the ask and wait. The `user` path.
+   *
+   * Nothing is sent to opencode here, and that is the whole difference: the
+   * tool call stays parked on its Deferred until a person answers on
+   * `POST /runs/:id/permissions/:permissionId`, which replies to the agent
+   * directly. This side only registers the block — so the watchdog knows the
+   * turn is BLOCKED rather than busy, which matters because a blocked tool call
+   * is reported as `running` and would otherwise buy the 15-minute tool ceiling
+   * — and puts the ask on the stream.
+   */
+  const surfacePermissionAsk = (ask: PermissionAsk): void => {
+    if (pendingAsks.has(ask.id)) return; // opencode re-emits; show once
+    pendingAsks.set(ask.id, ask);
+    watchdog.permissionBlocked(ask.id);
+    const detail = describePermissionAsk(ask);
+    log?.info?.(
+      { sessionId, askId: ask.id, action: ask.action, resources: ask.resources.slice(0, 5) },
+      'astra_permission_ask_user',
+    );
+    spec.onStream?.('permission_asked', {
+      permissionId: ask.id,
+      action: ask.action,
+      resources: ask.resources,
+      deadlineAt: askDeadline(),
+      ...(ask.callId ? { callId: ask.callId } : {}),
+      ...detail,
+      ...(ask.always ? { always: ask.always } : {}),
+    });
+    spec.onChunk?.(`[engine] waiting for you: ${detail.summary}\n`);
+  };
+
   const answerPermissionAsk = (ask: ReturnType<typeof parsePermissionAsk>): void => {
     if (!ask) return;
+    if (permissionMode === 'user') {
+      surfacePermissionAsk(ask);
+      return;
+    }
     if (pendingAsks.has(ask.id)) return; // opencode re-emits; answer once
-    pendingAsks.set(ask.id, { action: ask.action, resources: ask.resources });
+    pendingAsks.set(ask.id, ask);
     watchdog.permissionBlocked(ask.id);
+    hostAnsweredAsks.add(ask.id);
 
     const reply = decidePermissionAsk(ask);
     log?.warn?.(
@@ -639,6 +776,7 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
         }
         pendingAsks.delete(ask.id);
         watchdog.permissionUnblocked(ask.id);
+        emitPermissionResolved(ask.id, reply === 'reject' ? 'denied' : 'allowed', reply);
         if (reply === 'reject') {
           result.permissionDenials.push({ action: ask.action, resources: ask.resources });
           spec.onChunk?.(
@@ -660,11 +798,57 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
    * fifteen-minute tool ceiling, which is the state this whole function exists
    * to remove.
    */
+  /**
+   * SHOW the question and wait. The `user` path, and the reason T099 exists.
+   *
+   * T097 declined every question and said in its own log why that was a
+   * placeholder: choosing an option on the user's behalf is a decision this
+   * layer has no basis for, so until a thread turn had somewhere to show one,
+   * declining was the honest behaviour. It has somewhere now.
+   *
+   * The frame carries the agent's options with the recommended one MARKED, not
+   * pre-selected — `question-responder.ts` reads opencode's "put it first and
+   * append (Recommended)" convention, because its schema has no flag for it —
+   * and nothing here picks it. A default that answers itself is the behaviour
+   * this replaces.
+   */
+  const surfaceQuestion = (ask: QuestionAsk): void => {
+    if (pendingQuestions.has(ask.id)) return; // opencode re-emits; show once
+    pendingQuestions.set(ask.id, ask);
+    watchdog.permissionBlocked(ask.id);
+    log?.info?.(
+      { sessionId, questionId: ask.id, headers: ask.headers.slice(0, 5) },
+      'astra_question_asked_user',
+    );
+    spec.onStream?.('question_asked', {
+      questionSetId: ask.id,
+      phase: 'agent_turn',
+      deadlineAt: askDeadline(),
+      questions: ask.questions.map((q) => ({
+        id: q.id,
+        text: q.text,
+        ...(q.header ? { header: q.header } : {}),
+        // `id` IS the label — opencode's options have no ids and its reply route
+        // takes the selected labels back, so the route can forward what the
+        // client echoes without holding a translation table. See the contract.
+        options: q.options.map((o) => ({
+          id: o.label,
+          label: o.label,
+          ...(o.description ? { description: o.description } : {}),
+          ...(o.recommended ? { recommended: true } : {}),
+        })),
+        multiSelect: q.multiSelect,
+        allowCustom: q.allowCustom,
+      })),
+    });
+    spec.onChunk?.(`[engine] waiting for you: ${ask.headers[0] ?? 'a question'}\n`);
+  };
+
   const declineQuestion = (ask: ReturnType<typeof parseQuestionAsk>): void => {
     if (!ask) return;
     if (declinedQuestions.has(ask.id)) return; // opencode re-emits; answer once
     declinedQuestions.add(ask.id);
-    pendingQuestions.set(ask.id, ask.headers);
+    pendingQuestions.set(ask.id, ask);
     watchdog.permissionBlocked(ask.id);
     log?.warn?.(
       { sessionId, questionId: ask.id, headers: ask.headers.slice(0, 5) },
@@ -681,6 +865,7 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
         }
         pendingQuestions.delete(ask.id);
         watchdog.permissionUnblocked(ask.id);
+        emitQuestionResolved(ask.id, 'declined');
         spec.onChunk?.('[engine] declined a clarifying question — nobody is watching this turn\n');
       })().catch((err: unknown) => {
         log?.error?.({ err, sessionId, questionId: ask.id }, 'astra_question_reject_failed');
@@ -716,24 +901,40 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
       answerPermissionAsk(ask);
       return;
     }
-    // A reply we did not send (a human on the TUI, a plugin) still unblocks us.
+    // A reply WE DID NOT SEND still unblocks us — and on the `user` path that is
+    // the normal case, not the exception: the route answers opencode directly
+    // and this event is how the driver finds out. It is also the only place the
+    // DECISION exists for such a reply, which is why the frame is emitted here
+    // rather than by whoever sent it.
     const repliedId = parsePermissionReply(ev);
     if (repliedId) {
+      const reply = parsePermissionReplyDecision(ev);
       pendingAsks.delete(repliedId);
       watchdog.permissionUnblocked(repliedId);
+      emitPermissionResolved(
+        repliedId,
+        reply === 'reject' ? 'denied' : 'allowed',
+        reply ?? undefined,
+      );
       return;
     }
     // The agent's `question` tool, answered on the same principle and for the
     // same measured reason — see question-responder.ts.
     const question = parseQuestionAsk(ev);
     if (question) {
-      declineQuestion(question);
+      if (questionMode === 'user') surfaceQuestion(question);
+      else declineQuestion(question);
       return;
     }
     const resolvedQuestion = parseQuestionResolved(ev);
     if (resolvedQuestion) {
       pendingQuestions.delete(resolvedQuestion);
       watchdog.permissionUnblocked(resolvedQuestion);
+      emitQuestionResolved(
+        resolvedQuestion,
+        isQuestionRejection(ev) ? 'declined' : 'user',
+        parseQuestionAnswers(ev),
+      );
       return;
     }
     const evSid = ev.properties['sessionID'];
@@ -741,6 +942,16 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
     // Terminal detection — see the note on `sawActivitySincePrompt` above for
     // why an idle is not taken at face value.
     if (isOwnSession) {
+      // The turn's own user message, captured once. See `promptMessageId`.
+      // FIRST wins: a truncation continuation sends further user messages into
+      // the same turn, and undoing the run means undoing from where it began,
+      // not from where it resumed.
+      if (ev.type === 'message.updated' && result.promptMessageId === null) {
+        const info = (ev.properties['info'] ?? {}) as Record<string, unknown>;
+        if (info['role'] === 'user' && typeof info['id'] === 'string' && info['id'].length > 0) {
+          result.promptMessageId = info['id'];
+        }
+      }
       if (ev.type === 'session.idle') {
         markIdle();
       } else if (ev.type === 'session.status') {
@@ -836,7 +1047,10 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
       const line = flattenForLog(ev);
       if (line) spec.onChunk?.(line);
       if (spec.onStream) {
-        for (const f of mapAgentEventToStream(ev)) spec.onStream(f.event, f.data);
+        // The worktree, so this lane's paths are workspace-relative — the form
+        // the file API, the editor's tab ids and the agent's own session diff
+        // all already use. See `toWorkspacePath`.
+        for (const f of mapAgentEventToStream(ev, spec.directory)) spec.onStream(f.event, f.data);
       }
     } catch (err) {
       log?.warn?.({ err }, 'agent: event relay error (non-fatal)');
@@ -1153,6 +1367,28 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
     outcome = 'failed'; // rejected accept, or accepted with no terminal
   }
   result.outcome = outcome;
+
+  // ONE SETTLED TOTAL, after the turn is over.
+  //
+  // Every frame before this one is a running total published from inside a
+  // `step-finish`, so "the last cost_update" is whichever step happened to be
+  // last before the stream went quiet — a fraction of the turn whenever the
+  // final step's frame is missed, and indistinguishable from a turn still in
+  // progress. `final: true` is the marker that says this number is the answer.
+  // It is the same accumulator the spend cap is enforced against, which is the
+  // property that matters: a panel cannot show a figure the cap disagrees with.
+  spec.onStream?.(STREAM_COST_UPDATE, {
+    engine: STREAM_ENGINE,
+    tokens: {
+      input: result.tokens.input,
+      output: result.tokens.output,
+      reasoning: result.tokens.reasoning,
+      cacheRead: result.tokens.cache.read,
+      cacheWrite: result.tokens.cache.write,
+    },
+    costUsd: Number(result.spentUsd.toFixed(6)),
+    final: true,
+  });
 
   log?.info?.(
     {

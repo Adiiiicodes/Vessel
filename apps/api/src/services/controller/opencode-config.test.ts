@@ -118,23 +118,42 @@ describe('buildOpencodeConfig (sealed harness config)', () => {
     ]);
   });
 
-  it('locks external_directory to /opt/resources read-only + denies webfetch', () => {
-    const perm = cfg['permission'] as { webfetch: string; external_directory: Record<string, string> };
-    expect(perm.webfetch).toBe('deny');
-    expect(perm.external_directory['*']).toBe('deny');
-    expect(perm.external_directory['/opt/resources/*']).toBe('allow');
+  it('states only the three rules that are about the sandbox, and nothing else', () => {
+    // T098 DELETED two keys from this object and the assertion is exhaustive on
+    // purpose: `read` and `external_directory` existed only because nothing could
+    // answer an `ask`, and a later edit that quietly puts one back would restore
+    // a policy that now decides on a watching user's behalf. Adding a fourth key
+    // has to be a deliberate change to this list.
+    const perm = cfg['permission'] as Record<string, unknown>;
+    expect(Object.keys(perm).sort()).toEqual(['bash', 'edit', 'webfetch']);
+    expect(perm['edit']).toBe('allow');
+    expect(perm['bash']).toBe('allow');
+    // The only rule here that is a real boundary rather than a stand-in for a
+    // missing human: the container's egress allowlist is the wall, and this makes
+    // the tool refuse in the model's vocabulary instead of hanging on a
+    // connection that will never open.
+    expect(perm['webfetch']).toBe('deny');
   });
 
   // ── The .env read deadlock (2026-08-03, generation 70db5940) ──────────────
   //
-  // opencode's agent defaults ask before reading any dotenv file. There is no
-  // responder in the container, so `ask` = an unbounded wait: 70db5940 asked to
-  // read `app/.env.local`, went silent for 12m06s, and only ended when its
-  // container was destroyed. These tests reproduce opencode's OWN resolution
-  // (Permission.fromConfig + Permission.evaluate + Wildcard.match, verbatim
-  // semantics from Astra/packages/opencode/src/permission/index.ts and
+  // opencode's agent defaults ask before reading any dotenv file, and until T098
+  // nothing in the container could answer an `ask` — so `ask` meant an unbounded
+  // wait: 70db5940 asked to read `app/.env.local`, went silent for 12m06s, and
+  // only ended when its container was destroyed.
+  //
+  // T098 PUT THE DEFAULT BACK, so these tests now assert the opposite decision
+  // from the one they were written to assert, and that is the point rather than a
+  // regression. What changed is not the risk but who carries it: an ask reaches
+  // a person on a thread turn, and on a headless run
+  // `permission-responder.ts` answers it in milliseconds. The rule was the wrong
+  // place to say "yes" because the rule cannot tell those two apart.
+  //
+  // They still reproduce opencode's OWN resolution (Permission.fromConfig +
+  // Permission.evaluate + Wildcard.match, verbatim semantics from
+  // Astra/packages/opencode/src/permission/index.ts and
   // packages/core/src/util/wildcard.ts) so they assert the EFFECTIVE decision,
-  // not merely that a key is present in the JSON.
+  // not merely that a key is absent from the JSON.
   describe('permission resolution against opencode\'s own defaults', () => {
     type Rule = { permission: string; pattern: string; action: string };
 
@@ -175,11 +194,21 @@ describe('buildOpencodeConfig (sealed harness config)', () => {
       return { permission, pattern: '*', action: 'ask' };
     }
 
-    /** opencode's built-in `defaults` (agent/agent.ts), minus the dynamic dirs. */
+    /**
+     * opencode's built-in `defaults` (agent/agent.ts).
+     *
+     * The `external_directory` whitelist is modelled rather than omitted now,
+     * because it is the thing T098's removal depends on: opencode builds it from
+     * its truncation dir, its tmp dir and every configured SKILL and REFERENCE
+     * directory, so `skills.paths` (asserted below to be
+     * `/opt/resources/skills`) becomes `/opt/resources/skills/*: allow`. Our old
+     * `external_directory: { '*': 'deny' }` overrode that whitelist as well as
+     * the ask, which is why dropping it is a widening AND a fix.
+     */
     const OPENCODE_DEFAULTS = fromConfig({
       '*': 'allow',
       doom_loop: 'ask',
-      external_directory: { '*': 'ask' },
+      external_directory: { '*': 'ask', '/opt/resources/skills/*': 'allow' },
       question: 'deny',
       plan_enter: 'deny',
       plan_exit: 'deny',
@@ -195,37 +224,55 @@ describe('buildOpencodeConfig (sealed harness config)', () => {
       user,
     ];
 
-    it('would DEADLOCK on app/.env.local without the user rules (regression anchor)', () => {
-      // This is what actually shipped and hung generation 70db5940.
+    it('would DEADLOCK on app/.env.local without a responder (regression anchor)', () => {
+      // This is what actually shipped and hung generation 70db5940. It is still
+      // the resolution — what stops it being a deadlock is no longer this file.
       expect(evaluate('read', 'app/.env.local', OPENCODE_DEFAULTS).action).toBe('ask');
     });
 
-    it('allows reading .env.local — the file the platform itself writes', () => {
-      expect(evaluate('read', '.env.local', ...build).action).toBe('allow');
-      expect(evaluate('read', 'app/.env.local', ...build).action).toBe('allow');
-      expect(evaluate('read', '.env', ...build).action).toBe('allow');
-      expect(evaluate('read', 'server/.env.production', ...build).action).toBe('allow');
+    it('ASKS before reading a dotenv file — opencode\'s default, restored by T098', () => {
+      // The user config no longer says anything about `read`, so every one of
+      // these resolves through opencode's own rule. Who answers depends on the
+      // turn: a person on a thread turn (`permission_asked`), the automatic
+      // responder on a headless one (`AUTO_ALLOWED_ACTIONS` has `read`).
+      expect(evaluate('read', '.env.local', ...build).action).toBe('ask');
+      expect(evaluate('read', 'app/.env.local', ...build).action).toBe('ask');
+      expect(evaluate('read', '.env', ...build).action).toBe('ask');
+      expect(evaluate('read', 'server/.env.production', ...build).action).toBe('ask');
+      // The one dotenv file opencode itself considers harmless stays harmless.
+      expect(evaluate('read', '.env.example', ...build).action).toBe('allow');
     });
 
-    it('leaves ordinary reads and the external-directory wall exactly as they were', () => {
+    it('leaves ordinary reads alone and hands the external wall back to opencode', () => {
       expect(evaluate('read', 'app/page.tsx', ...build).action).toBe('allow');
       // Outside /app is stopped BEFORE the read rules are consulted (read.ts
-      // asserts external_directory first), and that wall is a deny, not a wait.
-      expect(evaluate('external_directory', '/etc/*', ...build).action).toBe('deny');
-      expect(evaluate('external_directory', '/opt/resources/skills/*', ...build).action).toBe('allow');
+      // asserts external_directory first). That wall is now an ASK rather than
+      // our old blanket deny — a user can approve one, and a headless run gets
+      // the same refusal it always got, from the responder instead of the rule.
+      expect(evaluate('external_directory', '/etc/*', ...build).action).toBe('ask');
+      // AND the harness's own whitelist works again, which our deny had killed.
+      expect(evaluate('external_directory', '/opt/resources/skills/*', ...build).action).toBe(
+        'allow',
+      );
     });
 
-    it('enumerates every rule that can still ASK, so a new one cannot appear unnoticed', () => {
-      // Any `ask` reachable in this container is an unbounded wait. doom_loop is
-      // the only one left and is covered host-side by the permission responder;
-      // if this list grows, that new entry needs the same treatment.
+    it('enumerates every rule that can ASK, so a new one cannot appear unnoticed', () => {
+      // Each of these is now a QUESTION rather than a hang, but the list still
+      // has to be closed: every entry needs either a human path
+      // (`permissionMode: 'user'`) or a host answer (`permission-responder.ts`),
+      // and one that has neither is a turn that waits out its fuse.
       const asks = [OPENCODE_DEFAULTS, fromConfig({ question: 'allow', plan_enter: 'allow' }), user]
         .flat()
         .filter((r) => r.action === 'ask')
         // Keep only rules nothing later overrides for their own pattern.
         .filter((r) => evaluate(r.permission, r.pattern, ...build).action === 'ask')
         .map((r) => `${r.permission}:${r.pattern}`);
-      expect([...new Set(asks)].sort()).toEqual(['doom_loop:*']);
+      expect([...new Set(asks)].sort()).toEqual([
+        'doom_loop:*',
+        'external_directory:*',
+        'read:*.env',
+        'read:*.env.*',
+      ]);
     });
   });
 

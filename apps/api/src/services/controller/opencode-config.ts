@@ -6,33 +6,51 @@
 //   • disabled_providers incl "opencode" → the Zen/console provider can't self-arm
 //     with the literal "public" key and egress to console.opencode.ai.
 //   • explicit model + small_model → an unavailable default can't silently fall back.
-//   • permission ruleset → worktree /app write, /opt/resources read-only, webfetch
-//     denied (the container egress allowlist is the real wall), and dotenv reads
-//     inside the worktree ALLOWED rather than `ask` — see the `read` block.
+//   • permission ruleset → worktree /app write and bash, webfetch denied (the
+//     container egress allowlist is the real wall), and everything else left at
+//     opencode's own defaults so a human can answer it — see the block below.
 //
-// > [!important] EVERY `ask` REACHABLE IN THIS CONTAINER IS A DEADLOCK.
-// > Nothing here can answer one. opencode's `Permission.ask` parks the tool call
-// > on a Deferred settled only by `POST /permission/:id/reply`, so an unanswered
-// > ask is silence until something kills the container. The reachable set, from
-// > opencode's agent defaults merged with this config (user rules merge LAST and
-// > win — `Permission.merge` is a flat concat and `evaluate` takes `findLast`):
+// > [!important] AN `ask` IS NO LONGER A DEADLOCK, AND THAT IS RECENT.
+// > Until T098 nothing on the host could answer one. opencode's `Permission.ask`
+// > parks the tool call on a Deferred settled only by
+// > `POST /permission/:id/reply`, so an unanswered ask was silence until
+// > something killed the container — 12m06s and $0.65 of it in generation
+// > 70db5940. This file's job was to make every reachable rule resolve to
+// > something other than `ask`.
 // >
-// >   read `*.env` / `*.env.*`  → was `ask`, now `allow` here (the P0).
-// >   doom_loop                 → still `ask` (3 identical consecutive tool calls,
-// >                               session/processor.ts). Left alone ON PURPOSE:
-// >                               its ask is raised from the stream processor,
-// >                               OUTSIDE any tool error boundary, so a policy
-// >                               `deny` would turn a recoverable loop into a
-// >                               dead turn. It is covered by the host-side
-// >                               responder instead (permission-responder.ts).
-// >   external_directory        → `deny` here (an error, not a wait).
+// > TWO THINGS ANSWER ONE NOW, and which one depends on who is watching:
+// >
+// >   a THREAD TURN from the IDE surfaces the ask as a `permission_asked` frame
+// >   and waits (up to VESSEL_AGENT_USER_PERMISSION_ASK_TIMEOUT_MS) for
+// >   `POST /runs/:id/permissions/:permissionId`;
+// >
+// >   a HEADLESS run — the generation pipeline, anything flagged `headless` —
+// >   is answered in milliseconds by `permission-responder.ts`, which allows
+// >   `read` and `doom_loop` and rejects the rest.
+// >
+// > So the rules below no longer have to dodge `ask`; they only have to say the
+// > things that are true about the SANDBOX. What is left of the reachable set,
+// > from opencode's agent defaults merged with this config (user rules merge
+// > LAST and win — `Permission.merge` is a flat concat and `evaluate` takes
+// > `findLast`):
+// >
+// >   read `*.env` / `*.env.*`  → `ask`, opencode's default, restored by T098.
+// >   external_directory        → `ask` outside the harness's own whitelist,
+// >                               opencode's default, restored by T098.
+// >   doom_loop                 → `ask` (3 identical consecutive tool calls,
+// >                               session/processor.ts). Never given a policy
+// >                               `deny` ON PURPOSE: its ask is raised from the
+// >                               stream processor, OUTSIDE any tool error
+// >                               boundary, so a deny would turn a recoverable
+// >                               loop into a dead turn.
 // >   plan_enter / plan_exit    → `deny` by default on the agent that can't use
 // >                               them; `allow` on the one that can. Never asks.
 // >   everything else           → `*: allow` from opencode's defaults.
 // >
-// > The catch-all in `evaluate` also defaults to `ask` when NO rule matches; the
-// > defaults' `*: allow` makes that unreachable. If you ever add a rule set that
-// > drops it, this file is where the deadlock comes back.
+// > The catch-all in `evaluate` also defaults to `ask` when NO rule matches. That
+// > is now a prompt rather than a hang, but only where somebody is watching — a
+// > headless run still depends on the responder being the thing that cannot be
+// > out-argued by a rule set nobody enumerated.
 //   • per-model limit.context (SINGULAR — `limit`, not `limits`, or auto-compaction
 //     silently never fires and context overflows with no log).
 //
@@ -372,57 +390,66 @@ export function buildOpencodeConfig(
         models,
       },
     },
+    // ── THE PERMISSION RULESET ────────────────────────────────────────────
+    //
+    // T098 REMOVED TWO RULES FROM THIS BLOCK, and the removal is the point of
+    // the task rather than a tidy-up. Both existed for one reason: nobody could
+    // answer an ask, so any rule that resolved to `ask` was a deadlock. That is
+    // no longer true — a thread turn driven from the IDE surfaces the ask as a
+    // `permission_asked` frame and takes the answer on
+    // `POST /runs/:id/permissions/:permissionId` — and a rule written to dodge
+    // a deadlock is a rule that decides on the user's behalf once there is a
+    // user.
+    //
+    // GONE #1: `read: { '*.env': 'allow', '*.env.*': 'allow' }`.
+    // opencode's own default (agent/agent.ts `defaults`) mirrors GitHub's
+    // Node.gitignore and asks before reading any dotenv file:
+    //     read "*" → allow · "*.env" → ask · "*.env.*" → ask · "*.env.example" → allow
+    // We overrode it because generation 70db5940 (2026-08-03) asked to read
+    // `app/.env.local` in the `drizzle-neon` skill, was never answered, emitted
+    // NOTHING for 12m06s, and ended only when its container was destroyed —
+    // $0.65 spent, no app. The override was correct for a headless run and it
+    // is the wrong default for an IDE: a user watching an agent open the file
+    // that holds their database URL should be the one who says yes.
+    //
+    // The deadlock has not come back, because it was never the RULE that fixed
+    // it — the net under the rule did. `permission-responder.ts` still answers
+    // `read` with `once` in `auto` mode, so every headless run behaves exactly
+    // as it did, and every IDE turn asks. The rule and the responder used to say
+    // the same thing twice; now the responder is the only one saying it, in the
+    // one place that knows whether anyone is listening.
+    //
+    // GONE #2: `external_directory: { '*': 'deny', '/opt/resources/*': 'allow' }`.
+    // opencode's default here is `ask`, NOT deny, plus an allow-list of its own
+    // (the truncation dir, its tmp dir, and every configured skill and reference
+    // directory — see `skills.paths` above). Our `deny` was therefore MORE
+    // restrictive than stock in a way that was never intended: it silently
+    // turned off the harness's own whitelist and made a legitimate skill read
+    // an error. Going back to the default restores that whitelist and routes
+    // everything else to a human — and in `auto` mode the responder rejects it,
+    // which is the same refusal the `deny` produced, arriving as a tool error
+    // the model can adapt to rather than as a rule it cannot see.
+    //
+    // WHAT STAYED, AND WHY EACH IS ABOUT THE SANDBOX RATHER THAN ABOUT TASTE:
+    //
+    //   `edit: 'allow'` / `bash: 'allow'` — the agent's whole job in this
+    //   product is to edit /app and run commands in it, inside a container the
+    //   platform built for exactly that and throws away afterwards. Sending
+    //   those to a human means a permission dialog per edit, which is not
+    //   human-in-the-loop, it is a broken product. The sandbox IS the boundary
+    //   for these two: bash cannot leave the container, and `edit` outside the
+    //   worktree hits `external_directory` above, which now asks.
+    //
+    //   `webfetch: 'deny'` — the only rule here that is genuinely a security
+    //   boundary and NOT a stand-in for a missing human. The container's egress
+    //   allowlist is the real wall; this makes the tool refuse in the model's
+    //   own vocabulary instead of hanging on a connection that will never open.
+    //   A user cannot usefully consent to it either, because approving it does
+    //   not make the network reachable.
     permission: {
       edit: 'allow',
       bash: 'allow',
       webfetch: 'deny',
-      // ENV FILES ARE READABLE. THIS LINE STOPS A HARD DEADLOCK.
-      //
-      // opencode's built-in agent defaults (Astra/packages/opencode/src/agent/
-      // agent.ts, `defaults` → `read`) mirror GitHub's Node.gitignore and ask
-      // before reading ANY dotenv file:
-      //     read "*"             → allow
-      //     read "*.env"         → ask
-      //     read "*.env.*"       → ask
-      //     read "*.env.example" → allow
-      // That default is written for a human at a TUI. There is no human here.
-      // The permission service blocks the tool call on a Deferred that only a
-      // `POST /permission/:id/reply` can settle (permission/index.ts `ask`), so
-      // in a headless container an `ask` is not a prompt — it is an unbounded
-      // wait.
-      //
-      // It fired for real on 2026-08-03. Generation 70db5940 answered its
-      // mid-build questions at 09:19:39, entered the `drizzle-neon` skill, and
-      // asked to read `app/.env.local`. Nothing replied. The container emitted
-      // NOTHING for the next 12m06s and the run only ended at 09:31:46 because
-      // the container was destroyed underneath it (`fetch failed: other side
-      // closed`), by which point $0.65 was spent and no app existed.
-      //
-      // Reading these files is not a workaround, it is the design: the platform
-      // WRITES them. `sandbox/app-credentials.ts` provisions `.env.local` into
-      // the workspace with the app's own DATABASE_URL / auth secrets, and
-      // `sandbox-base/resources/skills/drizzle-neon/SKILL.md` instructs the
-      // model to verify DATABASE_URL is there before it runs `drizzle-kit push`.
-      // The engine owning credentials it was handed is the intended state.
-      //
-      // SCOPED AS TIGHTLY AS THE RULE LANGUAGE ALLOWS. `read` patterns are
-      // WORKTREE-RELATIVE (tool/read.ts: `patterns: [path.relative(worktree,
-      // filepath)]`), and read.ts calls `assertExternalDirectoryEffect` BEFORE
-      // it asks `read`, so anything outside /app is already stopped by the
-      // `external_directory` deny below and never reaches these rules. "Allow
-      // env reads" therefore means "allow env reads inside /app" — there is no
-      // narrower way to say it in this language. `read "*"` is deliberately NOT
-      // restated: it is already the default, and repeating it here would be a
-      // broader claim than this fix needs.
-      read: {
-        '*.env': 'allow',
-        '*.env.*': 'allow',
-      },
-      // Worktree is /app; the read-only resources tree is the only external dir.
-      external_directory: {
-        '*': 'deny',
-        '/opt/resources/*': 'allow',
-      },
     },
     compaction: {
       auto: true,

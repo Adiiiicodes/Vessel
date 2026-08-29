@@ -6,6 +6,108 @@
 // routinely wrong on the other.
 
 import { describe, it, expect } from 'vitest';
+
+// T099: a completed write now yields a third frame carrying WHAT changed.
+describe('file_patch rides alongside file_write', () => {
+  const editPart = (over: Record<string, unknown> = {}): AstraEvent => ({
+    type: 'message.part.updated',
+    properties: {
+      sessionID: 'ses_1',
+      part: {
+        type: 'tool',
+        tool: 'edit',
+        callID: 'call_edit',
+        state: {
+          status: 'completed',
+          input: {
+            filePath: '/app/app/layout.tsx',
+            oldString: 'Fieldnote',
+            newString: 'Built with Vessel',
+          },
+          ...over,
+        },
+      },
+    },
+  });
+
+  it('emits tool_result, file_write and file_patch, in that order', () => {
+    const names = mapAgentEventToStream(editPart()).map((f) => f.event);
+    expect(names).toEqual(['tool_result', 'file_write', 'file_patch']);
+  });
+
+  it('keeps file_write to its two declared fields — the panel reading it is another task s', () => {
+    const write = mapAgentEventToStream(editPart()).find((f) => f.event === 'file_write');
+    expect(write?.data).toEqual({ engine: 'astra', path: 'app/layout.tsx' });
+  });
+
+  it('reports the path as the WORKSPACE sees it, not as the container does', () => {
+    // opencode says `/app/app/layout.tsx` because that is what it opened. The
+    // file API, the editor's tab ids and the agent's own session diff all use
+    // `app/layout.tsx`, so a panel receiving the container form had to strip
+    // `/app/` itself — and the two halves of an undo disagreed about what a
+    // file was called, because a revert's paths come from the session diff.
+    const frames = mapAgentEventToStream(editPart());
+    expect(frames.find((f) => f.event === 'file_write')?.data['path']).toBe('app/layout.tsx');
+    expect(frames.find((f) => f.event === 'file_patch')?.data['path']).toBe('app/layout.tsx');
+  });
+
+  it('leaves a path OUTSIDE the worktree absolute, because it is not in the workspace', () => {
+    const ev: AstraEvent = {
+      type: 'message.part.updated',
+      properties: {
+        sessionID: 'ses_1',
+        part: {
+          type: 'tool',
+          tool: 'write',
+          callID: 'c1',
+          state: { status: 'completed', input: { filePath: '/tmp/scratch.txt', content: 'x' } },
+        },
+      },
+    };
+    expect(
+      mapAgentEventToStream(ev).find((f) => f.event === 'file_write')?.data['path'],
+    ).toBe('/tmp/scratch.txt');
+  });
+
+  it('carries the old and new content and pairs with the tool call', () => {
+    const patch = mapAgentEventToStream(editPart()).find((f) => f.event === 'file_patch');
+    expect(patch?.data).toMatchObject({
+      engine: 'astra',
+      path: 'app/layout.tsx',
+      oldContent: 'Fieldnote',
+      newContent: 'Built with Vessel',
+      callId: 'call_edit',
+      source: 'tool',
+      change: 'modified',
+    });
+    expect(String(patch?.data['unifiedDiff'])).toContain('+Built with Vessel');
+  });
+
+  it('still emits file_write when the patch cannot be rebuilt', () => {
+    // A `patch` tool applies edits against content we never saw. The file has
+    // still changed, and a missing patch must not cost the refresh.
+    const ev: AstraEvent = {
+      type: 'message.part.updated',
+      properties: {
+        sessionID: 'ses_1',
+        part: {
+          type: 'tool',
+          tool: 'patch',
+          callID: 'c1',
+          state: { status: 'completed', input: { filePath: 'a.ts' } },
+        },
+      },
+    };
+    const names = mapAgentEventToStream(ev).map((f) => f.event);
+    expect(names).toEqual(['tool_result', 'file_write']);
+  });
+
+  it('emits neither for a FAILED write', () => {
+    const ev = editPart({ status: 'error', error: 'nope' });
+    const names = mapAgentEventToStream(ev).map((f) => f.event);
+    expect(names).toEqual(['tool_result']);
+  });
+});
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';

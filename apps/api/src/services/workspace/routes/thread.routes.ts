@@ -47,13 +47,20 @@ import { RunsRepository } from '../run.repository.js';
 import { GenerationEventStore } from '../../generation/utils/generation-event-store.js';
 import {
   openRunStream,
+  openRunStreamAppender,
   openRunStreamReader,
 } from '../../generation/utils/run-stream.util.js';
 import {
   startSseHeartbeat,
   writeSseHeaders,
 } from '../../generation/utils/sse-persist.util.js';
-import { runThreadTurn } from '../../run/thread-turn.js';
+import { runThreadTurn, THREAD_WORK_DIR } from '../../run/thread-turn.js';
+import {
+  userRejectionFeedback,
+  type PermissionReply,
+} from '../../controller/permission-responder.js';
+import { normaliseQuestionAnswers } from '../../controller/question-responder.js';
+import { filePatchFromSnapshot } from '../../controller/file-patch.js';
 import { BillingService } from '../../billing/billing.service.js';
 import { RunChargeService } from '../../billing/run-charge.service.js';
 import { isTurnIntent, type TurnIntent } from '../../run/thread-policy.js';
@@ -73,6 +80,25 @@ const TurnBody = Type.Object({
 
 const CreateThreadBody = Type.Object({
   title: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
+});
+
+/** opencode's own reply vocabulary, and nothing wider. */
+const PermissionReplyBody = Type.Object({
+  reply: Type.Union([Type.Literal('once'), Type.Literal('always'), Type.Literal('reject')]),
+});
+
+/**
+ * Three accepted spellings of one answer — see `normaliseQuestionAnswers`.
+ *
+ * `answers` is `Unknown` on purpose. It is legitimately `string[][]` OR
+ * `{questionId, optionIds}[]`, a union TypeBox would express as a schema nobody
+ * can read for a payload that is normalised and re-validated one function later
+ * anyway. The ceiling is what the schema is here for: an unbounded answer array
+ * is a way to make the agent's reply route the expensive part of a request.
+ */
+const QuestionAnswerBody = Type.Object({
+  answer: Type.Optional(Type.String({ minLength: 1, maxLength: 4_000 })),
+  answers: Type.Optional(Type.Unknown()),
 });
 
 /** A run's public shape. `cost_usd` stays a decimal STRING — pg returns one and
@@ -441,6 +467,300 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
     },
   );
 
+  // ─── The agent asks; these four are how it is answered ────────────────────
+  //
+  // THE ROUTE TALKS TO THE AGENT, NOT TO THE DRIVER, and that is the shape of
+  // all four. There is deliberately no path from an HTTP handler back into
+  // `runThreadTurn` — T097 built the seam that way so a closed tab could not
+  // cancel a run — so a reply that had to reach the driver would need a channel
+  // that does not exist and, on more than one worker, could not.
+  //
+  // It does not need one. opencode's permission and question routes are the
+  // authoritative settlers of their own Deferreds: replying to the agent
+  // directly unblocks the tool call, and the driver finds out the same way it
+  // finds out about everything else — `permission.replied` / `question.replied`
+  // arrive on the event stream it is already reading, and IT emits the
+  // `permission_resolved` / `question_resolved` frame. One writer per run stays
+  // true, and a reply sent from a TUI or a plugin produces the same frames as
+  // one sent from here.
+  //
+  // ACCESS is `hasWorkspaceAccess` on the run's workspace, exactly as the other
+  // run routes, answering 404 rather than 403. The ask id in the path is then
+  // checked against what the agent actually has pending, because membership
+  // proves the RUN is the caller's and says nothing about whether the permission
+  // id they named belongs to it.
+
+  /** The agent this thread is talking to, or null when there is nothing to talk to. */
+  const agentForThread = async (
+    workspaceId: string,
+    threadId: string,
+  ): Promise<{ client: OpencodeClient; sessionId: string } | null> => {
+    const sessionId = await threads.getAgentSessionFor(threadId, 'web');
+    if (!sessionId) return null;
+    const row = await fastify.containerService.getProjectContainerRow(workspaceId);
+    if (!row?.container_id) return null;
+    const endpoints = await fastify.containerService.getContainerEndpoints(row.container_id);
+    if (!endpoints?.host) return null;
+    return {
+      client: new OpencodeClient({
+        baseUrl: `http://${endpoints.host}:${endpoints.ports.agent}`,
+        directory: THREAD_WORK_DIR,
+      }),
+      sessionId,
+    };
+  };
+
+  // ─── POST /runs/:id/permissions/:permissionId ─────────────────────────────
+  fastify.post<{ Params: { id: string; permissionId: string }; Body: { reply: PermissionReply } }>(
+    '/runs/:id/permissions/:permissionId',
+    { preHandler: [fastify.authenticate], schema: { body: PermissionReplyBody } },
+    async (request, reply) => {
+      const run = await runForCaller(request.params.id, request.userId!);
+      if (!run) return reply.code(404).send({ error: 'not_found' });
+      if (run.status !== 'queued' && run.status !== 'running') {
+        // The turn is over, so whatever it was asking about is no longer
+        // pending — opencode fails every outstanding ask when the session
+        // finalises. Answering now would be answering nothing.
+        return reply.code(409).send({ error: 'run_not_active', status: run.status });
+      }
+
+      const agent = await agentForThread(run.workspace_id, run.thread_id);
+      if (!agent) return reply.code(409).send({ error: 'agent_unavailable' });
+
+      // Prove the id is really outstanding, and recover what it is ABOUT. The
+      // second half is why this is not just validation: a refusal has to tell
+      // the model what was refused, and the path parameter is only an id.
+      const pending = await agent.client.listPermissions();
+      const ask = pending.find((p) => p.id === request.params.permissionId);
+      if (!ask) return reply.code(404).send({ error: 'permission_not_pending' });
+      if (ask.sessionID && ask.sessionID !== agent.sessionId) {
+        // Someone else's ask on a shared opencode process. 404, not 403 — the
+        // same rule the workspace routes follow.
+        return reply.code(404).send({ error: 'permission_not_pending' });
+      }
+
+      const decision = request.body.reply;
+      const ok = await agent.client.replyPermission(
+        request.params.permissionId,
+        decision,
+        decision === 'reject'
+          ? userRejectionFeedback({
+              id: ask.id,
+              sessionId: ask.sessionID ?? null,
+              action: ask.permission ?? 'unknown',
+              resources: ask.patterns ?? [],
+            })
+          : undefined,
+      );
+      if (!ok) {
+        fastify.log.error(
+          { runId: run.id, permissionId: request.params.permissionId, decision },
+          'thread_permission_reply_failed',
+        );
+        return reply.code(502).send({ error: 'agent_rejected_reply' });
+      }
+
+      fastify.log.info(
+        {
+          runId: run.id,
+          workspaceId: run.workspace_id,
+          permissionId: request.params.permissionId,
+          action: ask.permission,
+          decision,
+        },
+        'thread_permission_replied',
+      );
+      // NO `permission_resolved` FROM HERE. The driver writes it when opencode
+      // confirms on the event stream — see the header note. Emitting it here as
+      // well would put two frames on the stream for one decision, and the one
+      // this handler could write is the one that has not happened yet.
+      return reply.code(202).send({
+        runId: run.id,
+        permissionId: request.params.permissionId,
+        reply: decision,
+      });
+    },
+  );
+
+  // ─── POST /runs/:id/questions/:questionId ─────────────────────────────────
+  //
+  // The answer travels as SELECTED LABELS, positionally aligned to the questions
+  // — opencode's options have no ids — and the body may state that in any of
+  // three ways (`normaliseQuestionAnswers`). The question set is read back from
+  // the agent first so the positional array is the right LENGTH: a set of three
+  // answered only at index 2 still has to send three entries, because opencode
+  // zips the array against its own list.
+  fastify.post<{
+    Params: { id: string; questionId: string };
+    Body: { answer?: string; answers?: unknown };
+  }>(
+    '/runs/:id/questions/:questionId',
+    { preHandler: [fastify.authenticate], schema: { body: QuestionAnswerBody } },
+    async (request, reply) => {
+      const run = await runForCaller(request.params.id, request.userId!);
+      if (!run) return reply.code(404).send({ error: 'not_found' });
+      if (run.status !== 'queued' && run.status !== 'running') {
+        return reply.code(409).send({ error: 'run_not_active', status: run.status });
+      }
+      const agent = await agentForThread(run.workspace_id, run.thread_id);
+      if (!agent) return reply.code(409).send({ error: 'agent_unavailable' });
+
+      const pending = await agent.client.listQuestions();
+      const asked = pending.find((q) => q.id === request.params.questionId);
+      if (!asked) return reply.code(404).send({ error: 'question_not_pending' });
+      if (asked.sessionID && asked.sessionID !== agent.sessionId) {
+        return reply.code(404).send({ error: 'question_not_pending' });
+      }
+
+      const answers = normaliseQuestionAnswers(request.body, asked.questions?.length ?? 1);
+      if (answers.every((a) => a.length === 0)) {
+        // An empty answer is not an answer, and forwarding it would resolve the
+        // tool call with nothing in it. `POST /runs/:id/cancel` is how a user
+        // gets out of a question they do not want to answer.
+        return reply.code(400).send({ error: 'empty_answer' });
+      }
+
+      const ok = await agent.client.replyQuestion(request.params.questionId, answers);
+      if (!ok) {
+        fastify.log.error(
+          { runId: run.id, questionId: request.params.questionId },
+          'thread_question_reply_failed',
+        );
+        return reply.code(502).send({ error: 'agent_rejected_reply' });
+      }
+      fastify.log.info(
+        { runId: run.id, workspaceId: run.workspace_id, questionId: request.params.questionId },
+        'thread_question_answered',
+      );
+      return reply
+        .code(202)
+        .send({ runId: run.id, questionId: request.params.questionId, answers });
+    },
+  );
+
+  // ─── POST /runs/:id/undo · POST /runs/:id/redo ────────────────────────────
+  //
+  // THE AGENT OWNS THE HISTORY. `POST /session/:id/revert { messageID }` takes a
+  // git snapshot of the worktree as it is now — so redo has something to restore
+  // — and then rewrites the files from the snapshots it kept per message. This
+  // handler does not touch a file; reimplementing it host-side would mean a
+  // second, disagreeing idea of what a workspace's history is, against a session
+  // database that lives inside the container.
+  //
+  // WHICH MESSAGE. `runs.summary.agentMessageId` — the id of the USER message
+  // this run sent, captured off the event stream by the driver and written when
+  // the run closed. A thread's session is shared by every turn in it, so a run
+  // cannot be identified by its session, and reverting the newest message would
+  // undo whichever turn happened to be last rather than the one asked for.
+  //
+  // A run from before T098 has no such id and answers 409 rather than guessing.
+  const revertRoute = (
+    path: string,
+    direction: 'undo' | 'redo',
+  ): void => {
+    fastify.post<{ Params: { id: string } }>(
+      path,
+      { preHandler: [fastify.authenticate] },
+      async (request, reply) => {
+        const run = await runForCaller(request.params.id, request.userId!);
+        if (!run) return reply.code(404).send({ error: 'not_found' });
+        if (run.status === 'queued' || run.status === 'running') {
+          // opencode refuses to revert a BUSY session (409 SessionBusyError) and
+          // it is right to: rewriting files underneath a running turn races that
+          // turn's own writes. Caught here so the answer names the run rather
+          // than relaying an agent error code.
+          return reply.code(409).send({ error: 'run_still_active', status: run.status });
+        }
+
+        const summary = (run.summary ?? {}) as { agentSessionId?: string; agentMessageId?: string };
+        const messageId = summary.agentMessageId;
+        if (!messageId) return reply.code(409).send({ error: 'run_not_revertable' });
+
+        const agent = await agentForThread(run.workspace_id, run.thread_id);
+        if (!agent) return reply.code(409).send({ error: 'agent_unavailable' });
+        // The run's OWN session, not the thread's current one. They are normally
+        // the same string; they are not when the thread has since started a cold
+        // session, and reverting a message id into a session that never saw it
+        // is how an undo silently does nothing.
+        const sessionId = summary.agentSessionId ?? agent.sessionId;
+
+        const res =
+          direction === 'undo'
+            ? await agent.client.revert(sessionId, messageId)
+            : await agent.client.unrevert(sessionId);
+        if (!res.ok) {
+          if (res.status === 409) return reply.code(409).send({ error: 'agent_session_busy' });
+          fastify.log.error(
+            { runId: run.id, direction, status: res.status },
+            'thread_run_revert_failed',
+          );
+          return reply.code(502).send({ error: 'agent_refused', status: res.status });
+        }
+
+        // What moved, from the agent's own snapshot diff — the only source that
+        // knows, because no tool call happened here to read arguments off.
+        const diff = await agent.client.sessionDiff(sessionId, messageId);
+        const wide = diff.length === 0 ? await agent.client.sessionDiff(sessionId) : diff;
+        const patches = wide
+          .map((entry) => filePatchFromSnapshot(entry))
+          .filter((x): x is NonNullable<typeof x> => x !== null);
+        const files = patches.map((p) => p.path);
+        const additions = patches.reduce((n, p) => n + p.additions, 0);
+        const deletions = patches.reduce((n, p) => n + p.deletions, 0);
+
+        // Onto the run's stream, continuing its id space. The turn is over, so
+        // nothing else is stamping ids — see `openRunStreamAppender` for why
+        // that makes a second writer legitimate here and nowhere else, and for
+        // why this response carries the whole result as well.
+        const lastSeq = await eventStore.latestSeqForRun(run.id).catch(() => null);
+        const writer = openRunStreamAppender({
+          redis: fastify.redis,
+          store: eventStore,
+          ttlSeconds: replayTtlSeconds,
+          workspaceId: run.workspace_id,
+          runId: run.id,
+          log: fastify.log,
+          startSeq: lastSeq ?? 0,
+        });
+        writer.write(direction === 'undo' ? 'run_reverted' : 'run_restored', {
+          runId: run.id,
+          files,
+          additions,
+          deletions,
+        });
+        for (const patch of patches) {
+          // BOTH events, in that order, for the same reason the turn emits both:
+          // a panel that only knows `file_write` refreshes, and one that knows
+          // `file_patch` can show what changed without fetching.
+          writer.write('file_write', { engine: 'astra', path: patch.path });
+          writer.write('file_patch', { engine: 'astra', ...patch, source: 'revert' });
+        }
+
+        fastify.log.info(
+          {
+            runId: run.id,
+            workspaceId: run.workspace_id,
+            direction,
+            files: files.length,
+            additions,
+            deletions,
+          },
+          'thread_run_reverted',
+        );
+        return reply.send({
+          runId: run.id,
+          direction,
+          files,
+          additions,
+          deletions,
+          patches,
+        });
+      },
+    );
+  };
+  revertRoute('/runs/:id/undo', 'undo');
+  revertRoute('/runs/:id/redo', 'redo');
+
   /**
    * Ask the agent to stop the session this thread is talking to.
    *
@@ -451,21 +771,13 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
    * costs one request and no confusion.
    */
   async function abortThreadSession(
-    app: FastifyInstance,
+    _app: FastifyInstance,
     workspaceId: string,
     threadId: string,
   ): Promise<boolean> {
-    const sessionId = await threads.getAgentSessionFor(threadId, 'web');
-    if (!sessionId) return false;
-    const row = await app.containerService.getProjectContainerRow(workspaceId);
-    if (!row?.container_id) return false;
-    const endpoints = await app.containerService.getContainerEndpoints(row.container_id);
-    if (!endpoints?.host) return false;
-    const client = new OpencodeClient({
-      baseUrl: `http://${endpoints.host}:${endpoints.ports.agent}`,
-      directory: '/app',
-    });
-    await client.abort(sessionId);
+    const agent = await agentForThread(workspaceId, threadId);
+    if (!agent) return false;
+    await agent.client.abort(agent.sessionId);
     return true;
   }
 }

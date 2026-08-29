@@ -405,8 +405,11 @@ describe('spend-watchdog blocked-on-permission arm', () => {
     expect(breaches).toEqual([]);
     t = 1_000;
     wd.tick();
-    // no_progress, NOT tool_timeout: the turn is stalled, not executing.
-    expect(breaches).toEqual(['no_progress']);
+    // `permission_unanswered`, NOT `tool_timeout`: the turn is blocked, not
+    // executing. T098 split this reason out of `no_progress` — a blocked turn and
+    // a silent one are different failures once a human can answer, and only one
+    // of them is a defect.
+    expect(breaches).toEqual(['permission_unanswered']);
   });
 
   it('answering the ask restores ordinary tool-liveness accounting', () => {
@@ -439,7 +442,7 @@ describe('spend-watchdog blocked-on-permission arm', () => {
     t = 1_000;
     wd.progress();
     wd.tick();
-    expect(breaches).toEqual(['no_progress']);
+    expect(breaches).toEqual(['permission_unanswered']);
   });
 
   it('does not let a re-emitted ask push the fuse forward', () => {
@@ -451,7 +454,7 @@ describe('spend-watchdog blocked-on-permission arm', () => {
     wd.permissionBlocked('per_1');
     t = 1_000;
     wd.tick();
-    expect(breaches).toEqual(['no_progress']);
+    expect(breaches).toEqual(['permission_unanswered']);
   });
 
   it('measures from the OLDEST unanswered ask', () => {
@@ -463,11 +466,13 @@ describe('spend-watchdog blocked-on-permission arm', () => {
     wd.permissionBlocked('per_b');
     t = 1_000;
     wd.tick();
-    expect(breaches).toEqual(['no_progress']); // per_a has waited 1000ms
+    expect(breaches).toEqual(['permission_unanswered']); // per_a has waited 1000ms
   });
 
-  it('never fires later than the ordinary stall budget', () => {
-    // A misconfigured fuse longer than noProgressMs would re-create the bug.
+  it('never fires later than the ordinary stall budget when NOBODY can answer', () => {
+    // A misconfigured fuse longer than noProgressMs would re-create the bug —
+    // for a headless turn, where the ask resolves to nothing. That is the case
+    // the clamp is for and it is the default.
     let t = 0;
     const breaches: string[] = [];
     const wd = makeWatchdog(breaches, () => t, { noProgressMs: 2_000, permissionAskMs: 900_000 });
@@ -477,7 +482,40 @@ describe('spend-watchdog blocked-on-permission arm', () => {
     expect(breaches).toEqual([]);
     t = 2_000;
     wd.tick();
-    expect(breaches).toEqual(['no_progress']);
+    expect(breaches).toEqual(['permission_unanswered']);
+  });
+
+  it('HONOURS a fuse longer than the stall budget when a human is answering', () => {
+    // T098. The clamp above exists because a wait nobody will end is a stall;
+    // when the ask is on somebody's screen the wait IS the feature, and three
+    // minutes is not a human timescale. Same numbers as the test above, one flag
+    // different, opposite outcome — which is the whole of the change.
+    let t = 0;
+    const breaches: string[] = [];
+    const wd = new SpendWatchdog({
+      model: 'openrouter/deepseek/deepseek-v4-pro',
+      maxSpendUsd: 999,
+      noProgressMs: 2_000,
+      maxWallclockMs: 999_999_999,
+      toolExecutionMs: 900_000,
+      permissionAskMs: 900_000,
+      permissionAskAnswerable: true,
+      onBreach: (r) => breaches.push(r),
+      now: () => t,
+    });
+    wd.start();
+    wd.permissionBlocked('per_1');
+    t = 2_000; // past the stall budget the headless clamp would have used
+    wd.tick();
+    expect(breaches).toEqual([]);
+    t = 899_999;
+    wd.tick();
+    expect(breaches).toEqual([]);
+    // Still a FUSE, not the absence of one: a turn holds a container and an open
+    // run row, so "the user closed the laptop" has to end somewhere.
+    t = 900_000;
+    wd.tick();
+    expect(breaches).toEqual(['permission_unanswered']);
   });
 });
 
