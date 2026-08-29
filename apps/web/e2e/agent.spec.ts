@@ -103,6 +103,26 @@ const LEDGER_SHOWN = '$0.0412';
 const SCRATCH = `zz-agent-pulse-${Date.now()}.txt`;
 const TYPED = 'MINE, UNSAVED';
 
+/** Which script the fake turn should run. See `installFakeAgentApi`. */
+const SCRIPT_KEY = 'vessel-e2e-agent-script';
+
+/** The three REAL paths the `patches` script claims to have edited. */
+const PATCH_PATHS_KEY = 'vessel-e2e-agent-patch-paths';
+
+/**
+ * Three real files, created through the real explorer, for the review test.
+ *
+ * REAL, because the claim this task is about is not "a row disappeared": it is
+ * that rejecting ONE file put THAT file back in the container and left the other
+ * two alone. Nothing but a real hub writing a real file can say that. The fake
+ * lies about the stream; the filesystem underneath it is the deployment's.
+ *
+ * `zz-` first, per the note on SCRATCH: `collab.spec.ts` drives whatever sorts
+ * first at the root.
+ */
+const REVIEW_STAMP = Date.now();
+const REVIEW_FILES = [1, 2, 3].map((n) => `zz-t104-${n}-${REVIEW_STAMP}.txt`);
+
 interface FakeConfig {
   apiBase: string;
   frameMs: number;
@@ -117,6 +137,10 @@ interface FakeConfig {
   /** What `GET /runs/:id` says the run cost. Deliberately not any number the
    *  stream ever mentions. */
   ledgerUsd: string;
+  /** Where a test says WHICH script this turn should run. */
+  scriptKey: string;
+  /** Where the review test names the three real files its patches are about. */
+  patchPathsKey: string;
 }
 
 /**
@@ -143,6 +167,18 @@ function installFakeAgentApi(config: FakeConfig): void {
     startedAt: number;
     /** How many frames had been produced when a cancel arrived. */
     cancelledAt: number | null;
+    /**
+     * When the ask blocking this turn was answered, or null while it is still
+     * blocked.
+     *
+     * THE GATE IS THE POINT OF THE PERMISSION AND QUESTION SCRIPTS. A real ask
+     * parks the tool call on a Deferred that only a reply settles — that is the
+     * whole reason § 6 exists — so a fake that went on emitting frames while the
+     * dialog was open would be testing a turn that was never actually waiting,
+     * and "the run continues after Once" would be true whether or not the button
+     * did anything. Frames after the ask become due relative to the REPLY.
+     */
+    unblockedAt: number | null;
   }
 
   /** Which file the turn claims to have rewritten under the user's editor. A
@@ -168,7 +204,98 @@ function installFakeAgentApi(config: FakeConfig): void {
    * stream carries dozens of per-step frames and exactly one total, and that
    * which arrives last is ordering luck.
    */
-  const script = (): Frame[] => [
+  const variant = (): string => {
+    try {
+      return localStorage.getItem(config.scriptKey) || 'default';
+    } catch {
+      return 'default';
+    }
+  };
+
+  const patchPaths = (): string[] => {
+    try {
+      const raw = localStorage.getItem(config.patchPathsKey);
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  /** Ten minutes out, which is `VESSEL_AGENT_USER_PERMISSION_ASK_TIMEOUT_MS`. */
+  const deadline = (): string => new Date(Date.now() + 600_000).toISOString();
+
+  /**
+   * A turn that asks to run something, waits, and then finishes.
+   *
+   * The `permission_resolved` frame says `decidedBy: 'user'` because that is
+   * what the driver writes when a person answered — through this route or a TUI
+   * or another tab. The card is required to settle on THIS frame rather than on
+   * its own POST.
+   */
+  const permissionScript = (): Frame[] => [
+    { event: 'run_start', data: { runId: 'RUN', workspaceId: 'W', engine: 'astra', agent: 'build' } },
+    { event: 'status', data: { phase: 'building', text: 'Clearing the install' } },
+    { event: 'tool_call', data: { engine: 'astra', callId: 'p1', name: 'bash', status: 'running', input: { command: 'rm -rf node_modules' } } },
+    { event: 'permission_asked', data: { permissionId: 'per_e2e', action: 'bash', resources: ['rm -rf node_modules'], command: 'rm -rf node_modules', deadlineAt: deadline(), always: ['bash:rm *'], callId: 'p1' } },
+    // ── the gate: nothing below is due until the reply arrives ──
+    { event: 'permission_resolved', data: { permissionId: 'per_e2e', decision: 'allowed', decidedBy: 'user', reply: 'once' } },
+    { event: 'tool_result', data: { engine: 'astra', callId: 'p1', name: 'bash', status: 'completed', durationMs: 900 } },
+    { event: 'log', data: { engine: 'astra', text: 'Removed node_modules and reinstalled.' } },
+    { event: 'run_complete', data: { runId: 'RUN', ok: true, previewUrl: null, artifactUrl: null, durationMs: 8000, costUsd: 0.0123 } },
+    { event: 'done', data: { source: 'live' } },
+  ];
+
+  const questionScript = (): Frame[] => [
+    { event: 'run_start', data: { runId: 'RUN', workspaceId: 'W', engine: 'astra', agent: 'build' } },
+    { event: 'status', data: { phase: 'planning', text: 'Deciding on storage' } },
+    { event: 'question_asked', data: { questionSetId: 'que_e2e', phase: 'agent_turn', deadlineAt: deadline(), questions: [{ id: '0', text: 'Which database should the app use?', multiSelect: false, options: [{ id: 'Postgres', label: 'Postgres', recommended: true }, { id: 'SQLite', label: 'SQLite' }] }] } },
+    // ── the gate ──
+    { event: 'question_resolved', data: { questionSetId: 'que_e2e', source: 'user', answers: [{ questionId: '0', optionIds: ['SQLite'] }] } },
+    { event: 'log', data: { engine: 'astra', text: 'Using SQLite, as asked.' } },
+    { event: 'run_complete', data: { runId: 'RUN', ok: true, previewUrl: null, artifactUrl: null, durationMs: 5000, costUsd: 0.0123 } },
+    { event: 'done', data: { source: 'live' } },
+  ];
+
+  /**
+   * A turn that edits three files, in the shape § 6.6 specifies: `file_write`
+   * and `file_patch` per file, in that order.
+   *
+   * `newContent` is the file's REAL current content (empty — the explorer makes
+   * an empty file) and `oldContent` is what a reject must write back. So the
+   * patch is honest about the state of the container, which is what lets the
+   * reject's substitution reduce to "write `oldContent`" and what lets the
+   * result be checked with `cat` afterwards.
+   */
+  const patchScript = (): Frame[] => {
+    const paths = patchPaths();
+    const frames: Frame[] = [
+      { event: 'run_start', data: { runId: 'RUN', workspaceId: 'W', engine: 'astra', agent: 'build' } },
+      { event: 'status', data: { phase: 'building', text: 'Rewriting three files' } },
+    ];
+    paths.forEach((path, index) => {
+      frames.push({ event: 'file_write', data: { engine: 'astra', path: `/app/${path}` } });
+      frames.push({
+        event: 'file_patch',
+        data: {
+          engine: 'astra',
+          path: `/app/${path}`,
+          unifiedDiff: `--- a/${path}\n+++ b/${path}\n@@ -1,1 +0,0 @@\n-ORIGINAL ${index + 1}`,
+          oldContent: `ORIGINAL ${index + 1}\n`,
+          newContent: '',
+          additions: 0,
+          deletions: 1,
+          change: 'modified',
+          callId: `e${index}`,
+          source: 'tool',
+        },
+      });
+    });
+    frames.push({ event: 'run_complete', data: { runId: 'RUN', ok: true, previewUrl: null, artifactUrl: null, durationMs: 4000, costUsd: 0.0123 } });
+    frames.push({ event: 'done', data: { source: 'live' } });
+    return frames;
+  };
+
+  const defaultScript = (): Frame[] => [
     { event: 'run_start', data: { runId: 'RUN', workspaceId: 'W', engine: 'astra', agent: 'build' } },
     { event: 'status', data: { phase: 'planning', text: 'Reading the workspace' } },
     { event: 'thinking', data: { engine: 'astra', text: 'The page has no footer yet.' } },
@@ -186,6 +313,19 @@ function installFakeAgentApi(config: FakeConfig): void {
     { event: 'run_complete', data: { runId: 'RUN', ok: true, previewUrl: null, artifactUrl: null, durationMs: 6000, costUsd: 0.0123 } },
     { event: 'done', data: { source: 'live' } },
   ];
+
+  const script = (): Frame[] => {
+    switch (variant()) {
+      case 'permission':
+        return permissionScript();
+      case 'question':
+        return questionScript();
+      case 'patches':
+        return patchScript();
+      default:
+        return defaultScript();
+    }
+  };
 
   const RUN_KEY = 'vessel-e2e-agent-run';
 
@@ -218,9 +358,30 @@ function installFakeAgentApi(config: FakeConfig): void {
    * script is cut where the cancel landed and the two terminal frames are
    * appended, so every later connection replays the same history.
    */
+  /**
+   * How many frames a run has produced, WITH THE ASK GATE APPLIED.
+   *
+   * Everything up to and including the ask is due on the wall clock; everything
+   * after it is due on the clock that started when the reply landed. A turn
+   * nobody answers therefore sits on the ask for ever, which is what the real
+   * one does.
+   */
+  const dueNow = (run: RunState, all: Frame[]): number => {
+    const clock = Math.min(all.length, Math.floor((Date.now() - run.startedAt) / config.frameMs));
+    const gate = all.findIndex(
+      (frame) => frame.event === 'permission_asked' || frame.event === 'question_asked',
+    );
+    if (gate === -1) return clock;
+    if (!run.unblockedAt) return Math.min(clock, gate + 1);
+    return Math.min(
+      all.length,
+      gate + 1 + Math.floor((Date.now() - run.unblockedAt) / config.frameMs),
+    );
+  };
+
   const framesNow = (run: RunState): Array<Frame & { id: number }> => {
     const all = script();
-    const due = Math.min(all.length, Math.floor((Date.now() - run.startedAt) / config.frameMs));
+    const due = dueNow(run, all);
     const cut = run.cancelledAt === null ? due : Math.min(run.cancelledAt, due);
     const frames = all.slice(0, cut).map((frame, index) => ({ id: index + 1, ...frame }));
     if (run.cancelledAt !== null) {
@@ -310,9 +471,22 @@ function installFakeAgentApi(config: FakeConfig): void {
     const threadList = /^\/workspaces\/([^/]+)\/threads$/.exec(path);
     const events = /^\/runs\/([^/]+)\/events$/.exec(path);
     const cancel = /^\/runs\/([^/]+)\/cancel$/.exec(path);
+    const permission = /^\/runs\/([^/]+)\/permissions\/([^/]+)$/.exec(path);
+    const question = /^\/runs\/([^/]+)\/questions\/([^/]+)$/.exec(path);
+    const revert = /^\/runs\/([^/]+)\/(undo|redo)$/.exec(path);
     const run = /^\/runs\/([^/]+)$/.exec(path);
 
-    if (!turns && !threadDetail && !threadList && !events && !cancel && !run) {
+    if (
+      !turns &&
+      !threadDetail &&
+      !threadList &&
+      !events &&
+      !cancel &&
+      !permission &&
+      !question &&
+      !revert &&
+      !run
+    ) {
       return original(input, init);
     }
 
@@ -344,8 +518,53 @@ function installFakeAgentApi(config: FakeConfig): void {
 
     if (turns && method === 'POST') {
       const runId = `run-${Date.now()}`;
-      writeRun({ runId, threadId: turns[1], startedAt: Date.now(), cancelledAt: null });
+      writeRun({
+        runId,
+        threadId: turns[1],
+        startedAt: Date.now(),
+        cancelledAt: null,
+        unblockedAt: null,
+      });
       return json({ runId }, 202);
+    }
+
+    // ── the two answers, and the gate they open ──
+    //
+    // 202 and nothing to read, exactly as § 6.4 and § 6.5 specify. The
+    // `permission_resolved` / `question_resolved` frame comes back on the
+    // STREAM, from the driver, which is the property the panel is built on: an
+    // answer from another tab looks identical to one from this one.
+    if ((permission || question) && method === 'POST') {
+      const current = readRun();
+      if (current && !current.unblockedAt) {
+        writeRun({ ...current, unblockedAt: Date.now() });
+      }
+      return json(
+        permission
+          ? { runId: permission[1], permissionId: permission[2], reply: 'once' }
+          : { runId: question![1], questionId: question![2], answers: [['SQLite']] },
+        202,
+      );
+    }
+
+    if (revert && method === 'POST') {
+      const direction = revert[2];
+      const paths = patchPaths();
+      return json({
+        runId: revert[1],
+        direction,
+        files: paths,
+        additions: direction === 'undo' ? 3 : 0,
+        deletions: direction === 'undo' ? 0 : 3,
+        patches: paths.map((path, index) => ({
+          path,
+          unifiedDiff: `--- a/${path}\n+++ b/${path}\n@@ -0,0 +1,1 @@\n+ORIGINAL ${index + 1}`,
+          additions: 1,
+          deletions: 0,
+          change: 'modified',
+          source: 'revert',
+        })),
+      });
     }
 
     if (events && method === 'GET') {
@@ -418,7 +637,23 @@ async function installFake(target: BrowserContext): Promise<void> {
     defaultOpenPath: 'app/page.tsx',
     createdPath: CREATED_PATH,
     ledgerUsd: LEDGER_USD,
+    scriptKey: SCRIPT_KEY,
+    patchPathsKey: PATCH_PATHS_KEY,
   });
+}
+
+/** Choose which turn the fake will narrate next. */
+async function useScript(target: Page, name: string): Promise<void> {
+  await target.evaluate(
+    ([key, value]: [string, string]) => localStorage.setItem(key, value),
+    [SCRIPT_KEY, name] as [string, string],
+  );
+}
+
+/** The body of the last request whose URL contains `needle`. */
+async function lastBody(target: Page, needle: string): Promise<unknown> {
+  const match = (await calls(target)).filter((c) => c.url.includes(needle)).pop();
+  return JSON.parse(match?.body ?? 'null');
 }
 
 /** Every request the fake was given, oldest first. */
@@ -756,6 +991,218 @@ test('a plan card, a file that changed under a dirty tab, and the ledger total',
   // Put the panel back for whatever runs next.
   await page.getByTestId('agent-file-dismiss').click();
   await openAgentView(page);
+});
+
+test('a permission ask blocks the turn, Once answers it, and the turn continues', async () => {
+  await useScript(page, 'permission');
+  await clearCalls(page);
+  await freshThread(page);
+  await sendPrompt(page, 'clear the install');
+
+  // THE CARD IS IN THE TIMELINE, where the ask arrived — not in a modal.
+  const card = page.getByTestId('agent-permission');
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  await expect(card).toHaveAttribute('data-state', 'pending');
+  await expect(card).toHaveAttribute('data-action', 'bash');
+  await expect(page.getByTestId('agent-permission-subject')).toHaveText('rm -rf node_modules');
+  // The countdown is the host's watchdog, not decoration: when it runs out the
+  // run ends `unanswered_permission`.
+  await expect(page.getByTestId('agent-permission-countdown')).toHaveText(/^\d+:\d\d$/);
+  // And what an "always" would approve is on the card, because nobody can
+  // consent to a session-wide rule they have not been shown.
+  await expect(page.getByTestId('agent-permission-always-scope')).toContainText('bash:rm *');
+
+  // THE TURN IS ACTUALLY WAITING. The fake's gate holds every later frame until
+  // the reply lands, which is what a real ask does — so this is not a race with
+  // a stream that was going to finish anyway.
+  await expect(page.locator('[data-testid="agent-run"][data-terminal="true"]')).toHaveCount(0);
+
+  await page.getByTestId('agent-permission-once').click();
+
+  await expect
+    .poll(async () => lastBody(page, '/permissions/'), { timeout: 30_000 })
+    .toEqual({ reply: 'once' });
+
+  // It settles on the FRAME, not on the POST — `decidedBy: 'user'`, from the
+  // driver, which is what an answer from another tab would look like too.
+  await expect(card).toHaveAttribute('data-state', 'resolved', { timeout: 30_000 });
+  await expect(card).toHaveAttribute('data-decision', 'allowed');
+  await expect(page.getByTestId('agent-permission-once')).toHaveCount(0);
+
+  // …and the turn carried on past the gate.
+  await expect(page.locator('[data-testid="agent-run"][data-terminal="true"]').last()).toBeVisible({
+    timeout: 60_000,
+  });
+  await expect(
+    page.getByTestId('agent-message').filter({ hasText: 'Removed node_modules' }),
+  ).toBeVisible();
+  expect((await calls(page)).filter((c) => c.url.includes('/permissions/'))).toHaveLength(1);
+});
+
+test('a question card takes an option and the turn continues', async () => {
+  await useScript(page, 'question');
+  await clearCalls(page);
+  await freshThread(page);
+  await sendPrompt(page, 'add persistence');
+
+  const card = page.getByTestId('agent-question');
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  await expect(card).toHaveAttribute('data-state', 'pending');
+  await expect(page.getByTestId('agent-question-item')).toContainText('Which database');
+
+  // The recommendation is MARKED and pre-focused, and selects nothing: § 6.5
+  // says a default that answers itself is the behaviour this replaces.
+  const options = page.getByTestId('agent-question-option');
+  await expect(options).toHaveCount(2);
+  await expect(options.first()).toHaveAttribute('data-recommended', 'true');
+  await expect(options.first()).toBeFocused();
+  await expect(options.first()).toHaveAttribute('aria-pressed', 'false');
+  expect((await calls(page)).filter((c) => c.url.includes('/questions/'))).toHaveLength(0);
+
+  // Take the one that is NOT recommended, so the body cannot be a default.
+  await options.nth(1).click();
+
+  await expect
+    .poll(async () => lastBody(page, '/questions/'), { timeout: 30_000 })
+    .toEqual({ answers: [{ questionId: '0', optionIds: ['SQLite'] }] });
+
+  await expect(card).toHaveAttribute('data-state', 'resolved', { timeout: 30_000 });
+  await expect(page.locator('[data-testid="agent-run"][data-terminal="true"]').last()).toBeVisible({
+    timeout: 60_000,
+  });
+  await expect(
+    page.getByTestId('agent-message').filter({ hasText: 'Using SQLite' }),
+  ).toBeVisible();
+});
+
+test('three files change; rejecting the middle one writes ONE file and leaves the others', async () => {
+  // THE ONE TEST HERE THAT NEEDS THE CONTAINER, and it needs it for the whole
+  // point: "the other two are untouched" is a claim about a filesystem.
+  //
+  // AND IT NEEDS ITS OWN BUDGET. The 240 s default is sized for a test that
+  // drives the panel; this one makes three real files through the real explorer
+  // (three round trips to a `docker exec` in a container this host is sharing
+  // with other agents' builds), opens three tabs, runs a turn and then reviews
+  // it. The first run of it spent 210 s on the setup and timed out inside the
+  // undo assertion with nothing wrong.
+  test.setTimeout(600_000);
+
+  await ensureAwake(state);
+
+  await page.getByTestId('activity-explorer').click();
+  await waitForTree(page);
+
+  for (const name of REVIEW_FILES) {
+    await page.getByTestId('tree-new-file').click();
+    await page.getByTestId('tree-create-input').fill(name);
+    await page.keyboard.press('Enter');
+  }
+  // ONE poll for all three rather than one each: they are created back to back
+  // and the explorer patches its tree per `file:created`, so waiting for the
+  // last one is waiting for all of them.
+  await expect
+    .poll(
+      async () => {
+        const rows = (await treeRows(page)).map((row) => row.path);
+        return REVIEW_FILES.filter((name) => rows.includes(name)).length;
+      },
+      { timeout: 120_000 },
+    )
+    .toBe(3);
+
+  // Open all three, so the assertion about the other two is about a model that
+  // was read back from the container rather than about a row in a list.
+  for (const name of REVIEW_FILES) {
+    await page.getByTestId(`tree-row-${name}`).click();
+    await expect(page.getByTestId(`tab-${name}`)).toBeVisible({ timeout: 60_000 });
+  }
+
+  await page.evaluate(
+    ([key, value]: [string, string]) => localStorage.setItem(key, value),
+    [PATCH_PATHS_KEY, JSON.stringify(REVIEW_FILES)] as [string, string],
+  );
+  await useScript(page, 'patches');
+
+  await openAgentView(page);
+  await clearCalls(page);
+  await freshThread(page);
+  await sendPrompt(page, 'rewrite the three scratch files');
+
+  // ── 1. one row per PATH, grouped ──
+  const changes = page.getByTestId('agent-changes');
+  await expect(changes).toBeVisible({ timeout: 40_000 });
+  await expect(changes).toHaveAttribute('data-files', '3', { timeout: 40_000 });
+  await expect(page.getByTestId('agent-change')).toHaveCount(3);
+
+  // The diff renders with its added and removed lines coloured, from the
+  // `unifiedDiff` the frame carried.
+  const middleRow = page.locator('[data-testid="agent-change"]').nth(1);
+  await expect(middleRow).toHaveAttribute('data-path', REVIEW_FILES[1]);
+  await middleRow.getByTestId('agent-change-toggle').click();
+  await expect(
+    middleRow.locator('[data-testid="agent-diff-line"][data-kind="remove"]'),
+  ).toHaveCount(1);
+
+  await expect(page.locator('[data-testid="agent-run"][data-terminal="true"]').last()).toBeVisible({
+    timeout: 60_000,
+  });
+
+  // ── 2. reject the MIDDLE one ──
+  await middleRow.getByTestId('agent-change-reject').click();
+
+  await expect(middleRow).toHaveAttribute('data-review', 'rejected', { timeout: 30_000 });
+  await expect(page.locator('[data-testid="agent-change"]').nth(0)).toHaveAttribute(
+    'data-review',
+    'pending',
+  );
+  await expect(page.locator('[data-testid="agent-change"]').nth(2)).toHaveAttribute(
+    'data-review',
+    'pending',
+  );
+
+  // ── 3. THE FILE ITSELF. The middle one holds its old text; the other two are
+  //       still the empty files the explorer made. ──
+  //
+  // THE TAB HAS TO BE REVEALED BEFORE THE MODEL IS READ, and that is the
+  // application's design rather than a workaround. `setFileContent` writes the
+  // STORE; the editor's content-sync effect — the one thing allowed to call
+  // `model.setValue` — runs only for the group's ACTIVE path, so a background
+  // tab's model stays where it was until the tab is shown and the effect syncs
+  // it. The first run of this test asserted against a background model and
+  // read the empty string while the container already held `ORIGINAL 2`.
+  for (const [index, name] of REVIEW_FILES.entries()) {
+    await page.getByTestId(`tab-${name}`).click();
+    await expect
+      .poll(async () => modelText(page, name), { timeout: 30_000 })
+      .toBe(index === 1 ? 'ORIGINAL 2\n' : '');
+  }
+
+  // ── 4. and the whole run goes back with ONE request ──
+  await clearCalls(page);
+  const undo = page.getByTestId('agent-run-undo');
+  await expect(undo).toBeVisible();
+  await undo.click();
+
+  // A SECOND PRESS, BOUNDED. The Stop test does the same thing unbounded and
+  // gets away with it because a cancelling run keeps its Stop button; Undo
+  // REPLACES itself with Redo the moment the route answers, so `force: true` on
+  // a detached locator waits for an element that will never come back — and
+  // `use.actionTimeout` is unset, which means "no timeout", which means the
+  // whole test budget. Two runs of this file were lost to exactly that, sitting
+  // in a `.catch()` that could not fire. Three seconds is enough to prove a
+  // second press produces no second request.
+  await undo.click({ force: true, timeout: 3_000 }).catch(() => undefined);
+
+  await expect
+    .poll(async () => (await calls(page)).filter((c) => c.url.endsWith('/undo')).length, {
+      timeout: 30_000,
+    })
+    .toBe(1);
+  await expect(changes).toHaveAttribute('data-revert-state', 'undone', { timeout: 30_000 });
+  await expect(page.getByTestId('agent-run-redo')).toBeVisible();
+
+  // Put the fake back for whatever runs next.
+  await useScript(page, 'default');
 });
 
 test('the palette drives the panel: New Thread, Focus Agent Composer, Stop Run', async () => {

@@ -22,7 +22,7 @@
  * is `runs_status_check` from migration 0007, recorded in `.agent/memory.md`.
  */
 
-import type { TokenUsage } from '@vessel/contract';
+import type { AnswerEntry, TokenUsage } from '@vessel/contract';
 
 import { api } from './api-client';
 import { API_BASE_URL } from './constants';
@@ -385,4 +385,145 @@ export async function cancelRun(runId: string): Promise<void> {
 /** Where the turn's events are. Absolute, because `fetch` is called directly. */
 export function runEventsUrl(runId: string): string {
   return `${API_BASE_URL}/runs/${runId}/events`;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Human in the loop — the four routes T098/T099 added
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// These are NOT read leniently the way the routes above are, and the difference
+// is that they are written down. `docs/specs/stream-contract.md` § 6.4–6.7
+// specifies each body and each response before this file consumed them, so the
+// shapes here are the spec's rather than a guess at an unwritten one. The only
+// tolerance is in `toFilePatch`, and it is there for a reason that has already
+// bitten this panel twice: T103 found `plan_ready` and `cost_update` arriving
+// nested under `data` from the older `event-map.ts` mapper while the contract
+// declared them flat, and both shapes are live in this deployment at once.
+
+/** opencode's own vocabulary, and the whole of the permission reply body. */
+export type PermissionReply = 'once' | 'always' | 'reject';
+
+/**
+ * One `file_patch`, as the panel holds it.
+ *
+ * `unifiedDiff` is the field to render and is always present (§ 6.6).
+ * `oldContent` / `newContent` are present only when both sides were known and
+ * small enough to carry — and, critically, for an `edit` call they are the
+ * FRAGMENT the tool replaced rather than the whole file. `file-revert.ts` is
+ * where that matters and where it is explained; nothing in this file may treat
+ * `oldContent` as "the file".
+ *
+ * Absent numbers become 0 and an absent `change` becomes `modified`, because a
+ * renderer needs a value and "modified" is the answer that claims least.
+ */
+export interface FilePatchView {
+  path: string;
+  unifiedDiff: string;
+  oldContent: string | null;
+  newContent: string | null;
+  additions: number;
+  deletions: number;
+  change: 'created' | 'modified' | 'deleted';
+  truncated: boolean;
+  callId: string | null;
+  /** `tool` — synthesised from the edit's own arguments as it happened.
+   *  `revert` — read back from the agent after an undo/redo. */
+  origin: 'tool' | 'revert';
+}
+
+export function toFilePatch(raw: unknown): FilePatchView | null {
+  const top = bag(raw);
+  const body = typeof top.path === 'string' ? top : bag(top.data);
+  const path = str(body, 'path', 'file', 'filePath');
+  if (!path) return null;
+  const change = str(body, 'change', 'status');
+  return {
+    path,
+    unifiedDiff: str(body, 'unifiedDiff', 'patch', 'diff') ?? '',
+    oldContent: typeof body.oldContent === 'string' ? body.oldContent : null,
+    newContent: typeof body.newContent === 'string' ? body.newContent : null,
+    additions: num(body, 'additions') ?? 0,
+    deletions: num(body, 'deletions') ?? 0,
+    change:
+      change === 'created' || change === 'added'
+        ? 'created'
+        : change === 'deleted' || change === 'removed'
+          ? 'deleted'
+          : 'modified',
+    truncated: body.truncated === true,
+    callId: str(body, 'callId', 'call_id'),
+    origin: str(body, 'source') === 'revert' ? 'revert' : 'tool',
+  };
+}
+
+/** What `POST /runs/:id/undo` and `/redo` answer with. § 6.7 — the whole result
+ *  is in the RESPONSE as well as on the stream, because a client that already
+ *  consumed the run's `done` has stopped reconnecting and will never see the
+ *  frames. That is the shape this panel relies on. */
+export interface RunRevertResult {
+  runId: string;
+  direction: 'undo' | 'redo';
+  files: string[];
+  additions: number;
+  deletions: number;
+  patches: FilePatchView[];
+}
+
+/**
+ * Answer one permission ask. `202` and nothing to read.
+ *
+ * NO `permission_resolved` COMES BACK FROM HERE, by design (§ 6.4): the route
+ * replies to the agent, opencode publishes `permission.replied`, and the driver
+ * — the one writer on a run's stream — emits the frame. So the caller waits for
+ * the stream rather than for this promise.
+ */
+export async function replyPermission(
+  runId: string,
+  permissionId: string,
+  reply: PermissionReply,
+): Promise<void> {
+  await api.post<unknown>(
+    `/runs/${runId}/permissions/${encodeURIComponent(permissionId)}`,
+    { reply },
+  );
+}
+
+/**
+ * Answer one question SET.
+ *
+ * `answers` is one entry per question IN ORDER, each carrying the selected
+ * option LABELS — opencode's options have no ids, so on this contract an
+ * option's id IS its label and a question's id is its index (§ 6.5). The route
+ * accepts three spellings of this; the explicit one is sent because it is the
+ * only one that cannot be misaligned by a question the user skipped.
+ */
+export async function answerQuestion(
+  runId: string,
+  questionId: string,
+  answers: AnswerEntry[],
+): Promise<void> {
+  await api.post<unknown>(
+    `/runs/${runId}/questions/${encodeURIComponent(questionId)}`,
+    { answers },
+  );
+}
+
+/** Undo (or put back) everything one run wrote, through the agent's own git
+ *  snapshot of the turn. */
+export async function revertRun(
+  runId: string,
+  direction: 'undo' | 'redo',
+): Promise<RunRevertResult> {
+  const body = await api.post<unknown>(`/runs/${runId}/${direction}`);
+  const source = bag(body);
+  return {
+    runId: str(source, 'runId', 'id') ?? runId,
+    direction: str(source, 'direction') === 'redo' ? 'redo' : direction,
+    files: list(source, 'files').filter((f): f is string => typeof f === 'string'),
+    additions: num(source, 'additions') ?? 0,
+    deletions: num(source, 'deletions') ?? 0,
+    patches: list(source, 'patches')
+      .map(toFilePatch)
+      .filter((p): p is FilePatchView => p !== null),
+  };
 }

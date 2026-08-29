@@ -18,6 +18,7 @@
 
 import { useEffect } from 'react';
 
+import { AgentAsks } from '@/components/agent/agent-asks';
 import { AgentFilePulse } from '@/components/agent/file-pulse';
 import { cn } from '@/lib/utils';
 import { useRenderCount } from '@/hooks/use-render-count';
@@ -114,6 +115,13 @@ export function Workbench({ workspaceId }: { workspaceId: string }) {
           effects run after the editor's, and it renders nothing so a keystroke
           does not re-render the shell. Its header has the full argument. */}
       <AgentFilePulse />
+
+      {/* AND THE ASKS, for the same reason and in the same place: a permission
+          prompt nobody can see is a turn that dies on its own fuse, and this
+          panel is unmounted the moment anyone opens the explorer. It renders
+          null, holds the Enter/Escape chord, and raises a toast with the three
+          answers only while the Agent view is hidden. */}
+      <AgentAsks />
     </main>
   );
 }

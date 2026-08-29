@@ -24,9 +24,12 @@ import {
   type DecodedFrame,
 } from '@/lib/stream-client';
 
+import { StreamEvents } from '@vessel/contract';
+
 import {
   applyFrame,
   emptyRun,
+  PINNED_EVENT_NAMES,
   useAgentStore,
   workspacePath,
   type RunView,
@@ -633,5 +636,239 @@ describe('the store', () => {
 
     store.clearPulse('app/page.tsx', 2);
     expect(useAgentStore.getState().pulses['app/page.tsx']).toBeUndefined();
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// T104 — the human in the loop, and the diff review
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * THIS IS THE TEST THE THREE SPELLED-OUT EVENT NAMES EXIST FOR.
+ *
+ * `stores/agent.ts` matches `'file_patch'`, `'run_reverted'` and
+ * `'run_restored'` as literals rather than as `StreamEvents.FilePatch`, because
+ * the web CONTAINER's `@vessel/contract` is baked into its image and today's
+ * image predates T099 — `StreamEvents.FilePatch` is `undefined` in the browser
+ * while typechecking clean on this host, and a `case undefined:` arm silently
+ * matches nothing. The full argument is over the constants.
+ *
+ * The cost of that is a name that can drift from the contract, and this is what
+ * stops it: the test runs on the HOST, where `dist/` is current, so it compares
+ * the store's belief against the contract's own value.
+ */
+describe('the three event names spelled out in this module', () => {
+  it('match the contract exactly', () => {
+    expect(PINNED_EVENT_NAMES.filePatch).toBe(StreamEvents.FilePatch);
+    expect(PINNED_EVENT_NAMES.runReverted).toBe(StreamEvents.RunReverted);
+    expect(PINNED_EVENT_NAMES.runRestored).toBe(StreamEvents.RunRestored);
+  });
+});
+
+describe('applyFrame — permission asks', () => {
+  const ASK = {
+    permissionId: 'per_1',
+    action: 'read',
+    resources: ['app/.env.local'],
+    path: '/app/app/.env.local',
+    deadlineAt: '2026-08-29T12:00:00.000Z',
+    always: ['*'],
+    callId: 'c1',
+  };
+
+  it('makes a card, once, at the point the ask arrived', () => {
+    const run = fold([frame(1, 'permission_asked', ASK)]);
+
+    expect(run.asks).toHaveLength(1);
+    expect(run.asks[0].decision).toBeNull();
+    expect(run.asks[0].always).toEqual(['*']);
+    // The agent reports the container's path; every other surface here says
+    // `app/.env.local`.
+    expect(run.asks[0].path).toBe('app/.env.local');
+
+    const rows = run.timeline.filter((entry) => entry.kind === 'ask');
+    expect(rows).toHaveLength(1);
+  });
+
+  it('does not make a SECOND card when the turn is replayed', () => {
+    const run = fold([
+      frame(1, 'permission_asked', ASK),
+      frame(2, 'permission_resolved', {
+        permissionId: 'per_1',
+        decision: 'allowed',
+        decidedBy: 'user',
+        reply: 'once',
+      }),
+      // …and now the replay endpoint re-sends the whole turn.
+      frame(1, 'permission_asked', ASK),
+    ]);
+
+    expect(run.asks).toHaveLength(1);
+    expect(run.timeline.filter((e) => e.kind === 'ask')).toHaveLength(1);
+    // AND THE OUTCOME SURVIVES THE REPLAY. Resetting it here would put three
+    // live buttons back on a call that ended minutes ago.
+    expect(run.asks[0].decision).toBe('allowed');
+  });
+
+  it('settles by whichever tab answered, host or user', () => {
+    const run = fold([
+      frame(1, 'permission_asked', ASK),
+      frame(2, 'permission_resolved', {
+        permissionId: 'per_1',
+        decision: 'denied',
+        decidedBy: 'host',
+      }),
+    ]);
+    expect(run.asks[0].decision).toBe('denied');
+    expect(run.asks[0].decidedBy).toBe('host');
+  });
+
+  it('shows an ask it only ever saw RESOLVED — a cursor between the two frames', () => {
+    const run = fold([
+      frame(7, 'permission_resolved', { permissionId: 'per_9', decision: 'timeout' }),
+    ]);
+    expect(run.asks).toHaveLength(1);
+    expect(run.asks[0].decision).toBe('timeout');
+    expect(run.timeline.filter((e) => e.kind === 'ask')).toHaveLength(1);
+  });
+});
+
+describe('applyFrame — questions', () => {
+  const SET = {
+    questionSetId: 'que_1',
+    phase: 'agent_turn',
+    deadlineAt: '2026-08-29T12:00:00.000Z',
+    questions: [
+      {
+        id: '0',
+        text: 'Which database?',
+        multiSelect: false,
+        options: [
+          { id: 'Postgres', label: 'Postgres', recommended: true },
+          { id: 'SQLite', label: 'SQLite' },
+        ],
+      },
+    ],
+  };
+
+  it('reads the set, its options and the recommendation', () => {
+    const run = fold([frame(1, 'question_asked', SET)]);
+    expect(run.questions).toHaveLength(1);
+    expect(run.questions[0].questions[0].options.map((o) => o.id)).toEqual([
+      'Postgres',
+      'SQLite',
+    ]);
+    expect(run.questions[0].questions[0].options[0].recommended).toBe(true);
+    expect(run.questions[0].resolved).toBe(false);
+  });
+
+  it('settles with the answers, in either shape the route echoes', () => {
+    const run = fold([
+      frame(1, 'question_asked', SET),
+      frame(2, 'question_resolved', {
+        questionSetId: 'que_1',
+        source: 'user',
+        answers: [{ questionId: '0', optionIds: ['Postgres'] }],
+      }),
+    ]);
+    expect(run.questions[0].resolved).toBe(true);
+    expect(run.questions[0].answers).toEqual([{ questionId: '0', optionIds: ['Postgres'] }]);
+  });
+
+  it('reads the bare positional array opencode itself takes', () => {
+    const run = fold([
+      frame(1, 'question_asked', SET),
+      frame(2, 'question_resolved', {
+        questionSetId: 'que_1',
+        source: 'timeout',
+        answers: [['Postgres'], []],
+      }),
+    ]);
+    expect(run.questions[0].answers).toEqual([
+      { questionId: '0', optionIds: ['Postgres'] },
+      { questionId: '1', optionIds: [] },
+    ]);
+  });
+});
+
+describe('applyFrame — file patches', () => {
+  const patch = (path: string, index: number) => ({
+    engine: 'astra',
+    path,
+    unifiedDiff: `--- a/x\n+++ b/x\n@@ -1,1 +1,1 @@\n-old${index}\n+new${index}`,
+    oldContent: `old${index}`,
+    newContent: `new${index}`,
+    additions: 1,
+    deletions: 1,
+    change: 'modified',
+    callId: `c${index}`,
+    source: 'tool',
+  });
+
+  it('groups by PATH, in the workspace-relative spelling', () => {
+    const run = fold([
+      frame(1, 'file_patch', patch('/app/app/a.ts', 1)),
+      frame(2, 'file_patch', patch('/app/app/b.ts', 2)),
+      frame(3, 'file_patch', patch('/app/app/a.ts', 3)),
+    ]);
+
+    expect(run.changes.map((c) => c.path)).toEqual(['app/a.ts', 'app/b.ts']);
+    // Two edits to one file are two patches under one row, kept in order —
+    // which is what a reject has to replay backwards.
+    expect(run.changes[0].patches).toHaveLength(2);
+    expect(run.changes[0].additions).toBe(2);
+    expect(run.changes[0].unifiedDiff).toContain('+new1');
+    expect(run.changes[0].unifiedDiff).toContain('+new3');
+  });
+
+  it('does not count a REPLAYED patch twice', () => {
+    const one = patch('/app/app/a.ts', 1);
+    const run = fold([frame(1, 'file_patch', one), frame(1, 'file_patch', one)]);
+    expect(run.changes[0].patches).toHaveLength(1);
+    expect(run.changes[0].additions).toBe(1);
+  });
+
+  it('keeps a created file created, however often it is then edited', () => {
+    const run = fold([
+      frame(1, 'file_patch', { ...patch('/app/app/new.ts', 1), change: 'created' }),
+      frame(2, 'file_patch', patch('/app/app/new.ts', 2)),
+    ]);
+    expect(run.changes[0].change).toBe('created');
+  });
+
+  it('IGNORES a revert’s own patches — they are not a reviewable change', () => {
+    const run = fold([
+      frame(1, 'file_patch', patch('/app/app/a.ts', 1)),
+      frame(2, 'file_patch', { ...patch('/app/app/a.ts', 9), source: 'revert' }),
+    ]);
+    // Folding it in would offer a Reject that inverts an undo, and would double
+    // the line counts of a turn the user has already put back.
+    expect(run.changes[0].patches).toHaveLength(1);
+  });
+});
+
+describe('applyFrame — an undone run', () => {
+  it('records run_reverted, and run_restored puts it back', () => {
+    const undone = fold([
+      frame(1, 'run_reverted', {
+        runId: 'r1',
+        files: ['/app/app/a.ts'],
+        additions: 0,
+        deletions: 2,
+      }),
+    ]);
+    expect(undone.revertState).toBe('undone');
+    expect(undone.reverted).toEqual({
+      direction: 'undo',
+      files: ['app/a.ts'],
+      additions: 0,
+      deletions: 2,
+    });
+
+    const back = applyFrame(
+      undone,
+      frame(2, 'run_restored', { runId: 'r1', files: [], additions: 2, deletions: 0 }),
+    );
+    expect(back.revertState).toBe('idle');
   });
 });

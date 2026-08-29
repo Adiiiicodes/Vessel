@@ -39,6 +39,10 @@
 import { create } from 'zustand';
 
 import type {
+  AnswerEntry,
+  PermissionDecision,
+  Question,
+  QuestionOption,
   RunCancelReason,
   StreamToolCallPayload,
   StreamToolResultPayload,
@@ -48,17 +52,24 @@ import type {
 import { StreamEvents } from '@vessel/contract';
 
 import {
+  answerQuestion as postQuestionAnswer,
   cancelRun,
   createThread,
   getRun,
   getThread,
   listThreads,
+  replyPermission,
+  revertRun,
   runEventsUrl,
   runStatusIsLive,
   startTurn,
+  toFilePatch,
   toTokens,
   type AgentMessage,
   type AgentThread,
+  type FilePatchView,
+  type PermissionReply,
+  type RunRevertResult,
   type TurnIntent,
 } from '@/lib/agent-api';
 import { getToken, isApiError, refreshSession } from '@/lib/api-client';
@@ -102,6 +113,17 @@ export type TimelineEntry =
       error: string | null;
     }
   | { kind: 'file'; key: string; seq: number; path: string }
+  /**
+   * A permission ask and a question set, AS ROWS OF THE TIMELINE.
+   *
+   * They carry an id rather than the ask itself, and that is the whole point:
+   * the row is where the ask happened and never moves, while the ask it names
+   * goes on changing — `permission_resolved` may arrive minutes later, from
+   * another tab, and the card has to settle in place. Copying the payload into
+   * the row would freeze it at the moment it arrived.
+   */
+  | { kind: 'ask'; key: string; seq: number; permissionId: string }
+  | { kind: 'question'; key: string; seq: number; questionSetId: string }
   | {
       kind: 'note';
       key: string;
@@ -162,6 +184,134 @@ export interface RunLedger {
 
 export type LedgerState = 'idle' | 'loading' | 'ready' | 'error';
 
+// ─────────────────────────────────────────────────────────────────────────────
+// THREE EVENT NAMES SPELLED OUT, AND WHY THEY ARE NOT `StreamEvents.FilePatch`
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// `@vessel/contract` is a BUILT package: `apps/web` imports `dist/`, and the web
+// container's copy of `packages/contract` is baked into its image — only
+// `apps/web` is bind-mounted, which is what "the container hot-reloads
+// apps/web/src" actually means. So the dist the browser runs against is the one
+// that existed when the image was built, and today that one has
+// `permission_asked`, `permission_resolved`, `question_asked` and
+// `question_resolved` (they predate T098) and does NOT have `file_patch`,
+// `run_reverted` or `run_restored`, which T099 added hours ago:
+//
+//     docker exec vessel-web-1 grep -c file_patch \
+//       /app/packages/contract/dist/events/stream.js   →  0
+//
+// `StreamEvents.FilePatch` would therefore be `undefined` in the browser while
+// typechecking clean on the host, and a `case undefined:` arm matches no frame
+// ever — the diff review would simply never populate, silently, and only in the
+// deployed app. Spelling the three names here removes the dependency on when an
+// image was last built. It is the same move `apps/api/…/controller/stream-map.ts`
+// makes for the same reason, and like that one it is PINNED TO THE CONTRACT BY A
+// TEST (`agent.test.ts`) that imports `StreamEvents` on the host, where the dist
+// is current. Delete these the day the contract ships as source.
+const EVENT_FILE_PATCH = 'file_patch';
+const EVENT_RUN_REVERTED = 'run_reverted';
+const EVENT_RUN_RESTORED = 'run_restored';
+
+/** Tests only: what this module believes those three names are. */
+export const PINNED_EVENT_NAMES = {
+  filePatch: EVENT_FILE_PATCH,
+  runReverted: EVENT_RUN_REVERTED,
+  runRestored: EVENT_RUN_RESTORED,
+} as const;
+
+/**
+ * One permission ask, pending or settled.
+ *
+ * `decision === null` IS "pending" — not a separate flag, because the two could
+ * disagree and then something would have to decide which one is the truth.
+ *
+ * `sending` is THIS TAB's in-flight reply and is deliberately not a decision:
+ * § 6.4 says the route replies to the agent and the DRIVER emits
+ * `permission_resolved`, so a card that settled on its own POST would be drawing
+ * an outcome it has not been told about — and would be wrong whenever the reply
+ * was refused downstream (a 409 on a turn that has already ended).
+ */
+export interface PermissionAsk {
+  permissionId: string;
+  /** The tool action: `bash`, `read`, `external_directory`, `webfetch`, … */
+  action: string;
+  /** The concrete things the action names — paths, hosts, commands. */
+  resources: string[];
+  /** ISO-8601, the HOST's watchdog deadline. When it passes the run ends with
+   *  `termination_reason: 'unanswered_permission'`. */
+  deadlineAt: string | null;
+  /** When this tab first saw it, for ordering asks that share a deadline. */
+  askedAt: number;
+  /** The tool call this ask is blocking — pairs with `tool_call.callId`. */
+  callId: string | null;
+  path: string | null;
+  command: string | null;
+  url: string | null;
+  /** The proposed change, when the ask is about an edit. */
+  diff: string | null;
+  summary: string | null;
+  /** What a `reply: 'always'` would approve for the rest of the session. */
+  always: string[];
+  decision: PermissionDecision | null;
+  decidedBy: 'host' | 'user' | null;
+  reply: PermissionReply | null;
+  sending: PermissionReply | null;
+  error: string | null;
+}
+
+/** One question set, pending or answered. */
+export interface QuestionAsk {
+  questionSetId: string;
+  phase: string;
+  deadlineAt: string | null;
+  askedAt: number;
+  questions: Question[];
+  /** Filled in by `question_resolved`, whoever answered. */
+  answers: AnswerEntry[];
+  source: string | null;
+  resolved: boolean;
+  sending: boolean;
+  error: string | null;
+}
+
+export type ChangeReview = 'pending' | 'accepted' | 'rejected';
+
+/**
+ * Everything one run did to ONE file.
+ *
+ * GROUPED BY PATH, and `patches` keeps every frame in arrival order rather than
+ * collapsing them, because a reject has to replay them backwards: an `edit`
+ * carries the fragment it replaced, and patch 2 was applied to the text patch 1
+ * produced. `file-revert.ts` is where that is used and argued.
+ */
+export interface FileChange {
+  /** Workspace-relative, as the explorer and the tabs spell it. */
+  path: string;
+  /** Arrival order, so the list is stable while the turn runs. */
+  seq: number;
+  /** Every patch's diff, in order, joined — what the expanded row renders. */
+  unifiedDiff: string;
+  patches: FilePatchView[];
+  additions: number;
+  deletions: number;
+  change: 'created' | 'modified' | 'deleted';
+  truncated: boolean;
+  review: ChangeReview;
+  /** Why a reject could not be done, when one was refused. */
+  error: string | null;
+}
+
+/** `undone` is a run whose files have been put back; `idle` covers both "never
+ *  undone" and "undone and then redone", which are the same state on disk. */
+export type RevertState = 'idle' | 'undoing' | 'undone' | 'redoing' | 'error';
+
+export interface RunRevert {
+  direction: 'undo' | 'redo';
+  files: string[];
+  additions: number;
+  deletions: number;
+}
+
 /**
  * One `file_write`, as something for the editor to do about it.
  *
@@ -219,6 +369,15 @@ export interface RunView {
   previewUrl: string | null;
   error: { code: string; message: string } | null;
   cancelReason: RunCancelReason | null;
+  /** Permission asks, in arrival order. Pending ones have `decision === null`. */
+  asks: PermissionAsk[];
+  /** Question sets, in arrival order. */
+  questions: QuestionAsk[];
+  /** What the turn changed, one entry per PATH. The diff review's whole input. */
+  changes: FileChange[];
+  revertState: RevertState;
+  revertError: string | null;
+  reverted: RunRevert | null;
   /** `run_complete` / `run_error` / `run_cancelled` has arrived. */
   terminal: boolean;
   /** `done` has arrived. The stream is over and will not be reopened. */
@@ -267,6 +426,12 @@ export function emptyRun(
     previewUrl: null,
     error: null,
     cancelReason: null,
+    asks: [],
+    questions: [],
+    changes: [],
+    revertState: 'idle',
+    revertError: null,
+    reverted: null,
     terminal: false,
     done: false,
     ok: null,
@@ -455,6 +620,202 @@ function readCostFrame(raw: unknown): RunCost | null {
   };
 }
 
+/** A list of strings, tolerating the odd non-string the engine slips in. */
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+}
+
+/** The payload, from either the flat contract shape or the nested engine one —
+ *  the correction T103 had to make twice, for `plan_ready` and `cost_update`. */
+function payloadOf(raw: unknown, key: string): Record<string, unknown> {
+  const top = asBag(raw);
+  return typeof top[key] === 'string' ? top : asBag(top.data);
+}
+
+const readText = (bag: Record<string, unknown>, key: string): string | null =>
+  typeof bag[key] === 'string' && bag[key] !== '' ? (bag[key] as string) : null;
+
+/** An ask we were told about only when it RESOLVED — a cursor landing between
+ *  the two frames. Shown settled rather than dropped: somebody answered it, and
+ *  that is a fact about the turn. */
+function unseenAsk(permissionId: string, now: number): PermissionAsk {
+  return {
+    permissionId,
+    action: 'a permission',
+    resources: [],
+    deadlineAt: null,
+    askedAt: now,
+    callId: null,
+    path: null,
+    command: null,
+    url: null,
+    diff: null,
+    summary: null,
+    always: [],
+    decision: null,
+    decidedBy: null,
+    reply: null,
+    sending: null,
+    error: null,
+  };
+}
+
+export function readAsk(raw: unknown, now: number): PermissionAsk | null {
+  const body = payloadOf(raw, 'permissionId');
+  const permissionId = readText(body, 'permissionId');
+  if (!permissionId) return null;
+  const rawPath = readText(body, 'path') ?? readText(body, 'filepath');
+  return {
+    ...unseenAsk(permissionId, now),
+    action: readText(body, 'action') ?? 'a permission',
+    // `resources` is the contract's name; `patterns` is opencode's own, and the
+    // route reads the ask back off the agent in that vocabulary.
+    resources: stringList(body.resources).concat(stringList(body.patterns)),
+    deadlineAt: readText(body, 'deadlineAt'),
+    callId: readText(body, 'callId'),
+    // The agent reports container paths — `/app/app/layout.tsx` — and every
+    // other surface here says `app/layout.tsx`. T103 measured this.
+    path: rawPath ? workspacePath(rawPath) : null,
+    command: readText(body, 'command'),
+    url: readText(body, 'url'),
+    diff: readText(body, 'diff'),
+    summary: readText(body, 'summary'),
+    always: stringList(body.always),
+  };
+}
+
+function readOption(raw: unknown): QuestionOption | null {
+  const bag = asBag(raw);
+  const label = readText(bag, 'label') ?? readText(bag, 'text') ?? readText(bag, 'id');
+  if (!label) return null;
+  const description = readText(bag, 'description');
+  return {
+    // THE ID IS THE LABEL, per § 6.5 — opencode's options have no ids and its
+    // reply route takes the selected labels back. An index-based id would need
+    // a table somebody has to hold between the ask and the answer.
+    id: readText(bag, 'id') ?? label,
+    label,
+    ...(description ? { description } : {}),
+    ...(bag.recommended === true ? { recommended: true } : {}),
+  };
+}
+
+function readQuestion(raw: unknown, index: number): Question | null {
+  const bag = asBag(raw);
+  const body = readText(bag, 'text') ?? readText(bag, 'question') ?? readText(bag, 'prompt');
+  if (!body) return null;
+  const header = readText(bag, 'header');
+  return {
+    // The INDEX is the identity on the agent lane: opencode zips the answers
+    // array against its own question list positionally.
+    id: readText(bag, 'id') ?? String(index),
+    text: body,
+    options: Array.isArray(bag.options)
+      ? bag.options
+          .map(readOption)
+          .filter((option): option is QuestionOption => option !== null)
+      : [],
+    multiSelect: bag.multiSelect === true,
+    ...(header ? { header } : {}),
+    ...(bag.allowCustom === false ? { allowCustom: false } : {}),
+  };
+}
+
+export function readQuestionSet(raw: unknown, now: number): QuestionAsk | null {
+  const body = payloadOf(raw, 'questionSetId');
+  const questionSetId = readText(body, 'questionSetId');
+  if (!questionSetId) return null;
+  return {
+    questionSetId,
+    phase: readText(body, 'phase') ?? 'agent_turn',
+    deadlineAt: readText(body, 'deadlineAt'),
+    askedAt: now,
+    questions: Array.isArray(body.questions)
+      ? body.questions.map(readQuestion).filter((q): q is Question => q !== null)
+      : [],
+    answers: [],
+    source: null,
+    resolved: false,
+    sending: false,
+    error: null,
+  };
+}
+
+function readAnswers(raw: unknown): AnswerEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((entry, index) => {
+    if (Array.isArray(entry)) {
+      return [{ questionId: String(index), optionIds: stringList(entry) }];
+    }
+    const bag = asBag(entry);
+    const questionId = readText(bag, 'questionId') ?? String(index);
+    return [{ questionId, optionIds: stringList(bag.optionIds) }];
+  });
+}
+
+/**
+ * Fold one patch into the per-path group.
+ *
+ * A REPLAYED PATCH IS NOT A SECOND EDIT. The replay endpoint re-sends a turn
+ * byte for byte, and a group that counted the same frame twice would show
+ * doubled line counts and — much worse — invert the same edit twice on a
+ * reject, which for a fragment substitution is not idempotent.
+ */
+export function mergePatch(
+  changes: FileChange[],
+  raw: FilePatchView,
+  seq: number,
+): FileChange[] {
+  const path = workspacePath(raw.path);
+  if (!path) return changes;
+  const patch: FilePatchView = { ...raw, path };
+
+  const at = changes.findIndex((change) => change.path === path);
+  if (at === -1) {
+    return [
+      ...changes,
+      {
+        path,
+        seq,
+        unifiedDiff: patch.unifiedDiff,
+        patches: [patch],
+        additions: patch.additions,
+        deletions: patch.deletions,
+        change: patch.change,
+        truncated: patch.truncated,
+        review: 'pending',
+        error: null,
+      },
+    ];
+  }
+
+  const found = changes[at];
+  const already = found.patches.some(
+    (seen) => seen.callId === patch.callId && seen.unifiedDiff === patch.unifiedDiff,
+  );
+  if (already) return changes;
+
+  const patches = [...found.patches, patch];
+  return changes.map((change, index) =>
+    index === at
+      ? {
+          ...change,
+          patches,
+          unifiedDiff: patches
+            .map((entry) => entry.unifiedDiff)
+            .filter(Boolean)
+            .join('\n'),
+          additions: change.additions + patch.additions,
+          deletions: change.deletions + patch.deletions,
+          // A file this turn CREATED stays created however often it is then
+          // edited: the way to undo it is still to delete it.
+          change: change.change === 'created' ? 'created' : patch.change,
+          truncated: change.truncated || patch.truncated,
+        }
+      : change,
+  );
+}
+
 /**
  * One frame, applied.
  *
@@ -611,47 +972,179 @@ export function applyFrame(run: RunView, frame: DecodedFrame): RunView {
       return { ...next, cost: estimate };
     }
 
-    case StreamEvents.QuestionAsked: {
-      const questions = Array.isArray(data.questions) ? data.questions.length : 0;
+    case StreamEvents.PermissionAsked: {
+      const ask = readAsk(frame.data, Date.now());
+      if (!ask) return next;
+      const at = run.asks.findIndex((a) => a.permissionId === ask.permissionId);
+      if (at !== -1) {
+        // A REPLAYED ASK, not a second one. The card keeps whatever it has
+        // learned about the outcome — a replay re-sends the ask before it
+        // re-sends the resolution, and resetting `decision` here would make a
+        // settled card go pending again for one frame and offer three buttons
+        // for a call that is long gone.
+        return {
+          ...next,
+          asks: run.asks.map((seen, index) =>
+            index === at
+              ? {
+                  ...ask,
+                  askedAt: seen.askedAt,
+                  decision: seen.decision,
+                  decidedBy: seen.decidedBy,
+                  reply: seen.reply,
+                  sending: seen.sending,
+                  error: seen.error,
+                }
+              : seen,
+          ),
+        };
+      }
       return {
         ...next,
-        timeline: note(
-          next,
-          'question',
-          `The agent asked ${questions} question${questions === 1 ? '' : 's'}`,
+        asks: [...run.asks, ask],
+        timeline: [
+          ...run.timeline,
+          {
+            kind: 'ask',
+            key: `a-${ask.permissionId}`,
+            seq: run.seq,
+            permissionId: ask.permissionId,
+          },
+        ],
+      };
+    }
+
+    case StreamEvents.PermissionResolved: {
+      const body = payloadOf(frame.data, 'permissionId');
+      const permissionId = readText(body, 'permissionId');
+      if (!permissionId) return next;
+      const decision = (readText(body, 'decision') ?? 'allowed') as PermissionDecision;
+      const decidedBy =
+        body.decidedBy === 'host' ? 'host' : body.decidedBy === 'user' ? 'user' : null;
+      const reply = readText(body, 'reply') as PermissionReply | null;
+
+      const at = run.asks.findIndex((a) => a.permissionId === permissionId);
+      if (at === -1) {
+        return {
+          ...next,
+          asks: [
+            ...run.asks,
+            { ...unseenAsk(permissionId, Date.now()), decision, decidedBy, reply },
+          ],
+          timeline: [
+            ...run.timeline,
+            { kind: 'ask', key: `a-${permissionId}`, seq: run.seq, permissionId },
+          ],
+        };
+      }
+      return {
+        ...next,
+        asks: run.asks.map((seen, index) =>
+          index === at
+            ? { ...seen, decision, decidedBy, reply, sending: null, error: null }
+            : seen,
         ),
       };
     }
 
-    case StreamEvents.QuestionResolved:
+    case StreamEvents.QuestionAsked: {
+      const asked = readQuestionSet(frame.data, Date.now());
+      if (!asked) return next;
+      const at = run.questions.findIndex((q) => q.questionSetId === asked.questionSetId);
+      if (at !== -1) {
+        return {
+          ...next,
+          questions: run.questions.map((seen, index) =>
+            index === at
+              ? { ...asked, askedAt: seen.askedAt, answers: seen.answers, source: seen.source, resolved: seen.resolved, sending: seen.sending, error: seen.error }
+              : seen,
+          ),
+        };
+      }
       return {
         ...next,
-        timeline: note(
-          next,
-          'question',
-          `Questions resolved by ${typeof data.source === 'string' ? data.source : 'the server'}`,
-        ),
+        questions: [...run.questions, asked],
+        timeline: [
+          ...run.timeline,
+          {
+            kind: 'question',
+            key: `q-${asked.questionSetId}`,
+            seq: run.seq,
+            questionSetId: asked.questionSetId,
+          },
+        ],
       };
+    }
 
-    case StreamEvents.PermissionAsked:
+    case StreamEvents.QuestionResolved: {
+      const body = payloadOf(frame.data, 'questionSetId');
+      const questionSetId = readText(body, 'questionSetId');
+      if (!questionSetId) return next;
+      const answers = readAnswers(body.answers);
+      const source = readText(body, 'source');
+      const at = run.questions.findIndex((q) => q.questionSetId === questionSetId);
+      if (at === -1) {
+        return {
+          ...next,
+          questions: [
+            ...run.questions,
+            {
+              questionSetId,
+              phase: 'agent_turn',
+              deadlineAt: null,
+              askedAt: Date.now(),
+              questions: [],
+              answers,
+              source,
+              resolved: true,
+              sending: false,
+              error: null,
+            },
+          ],
+          timeline: [
+            ...run.timeline,
+            { kind: 'question', key: `q-${questionSetId}`, seq: run.seq, questionSetId },
+          ],
+        };
+      }
       return {
         ...next,
-        timeline: note(
-          next,
-          'permission',
-          `Permission requested: ${typeof data.action === 'string' ? data.action : 'an action'}`,
+        questions: run.questions.map((seen, index) =>
+          index === at
+            ? { ...seen, answers, source, resolved: true, sending: false, error: null }
+            : seen,
         ),
       };
+    }
 
-    case StreamEvents.PermissionResolved:
+    case EVENT_FILE_PATCH: {
+      const patch = toFilePatch(frame.data);
+      if (!patch) return next;
+      // A REVERT'S OWN PATCHES ARE NOT REVIEWABLE CHANGES. § 6.7 replays the
+      // undo onto the run's stream as `file_write` + `file_patch` pairs with
+      // `source: 'revert'`; folding those into this list would offer a Reject
+      // that inverts an undo, and would double the line counts of a turn the
+      // user has already put back. The `file_write` beside each one is what
+      // refreshes the editor, which is the part a second tab needs.
+      if (patch.origin === 'revert') return next;
+      return { ...next, changes: mergePatch(run.changes, patch, run.seq) };
+    }
+
+    case EVENT_RUN_REVERTED:
+    case EVENT_RUN_RESTORED: {
+      const undone = frame.event === EVENT_RUN_REVERTED;
       return {
         ...next,
-        timeline: note(
-          next,
-          'permission',
-          `Permission ${typeof data.decision === 'string' ? data.decision : 'resolved'}`,
-        ),
+        revertState: undone ? 'undone' : 'idle',
+        revertError: null,
+        reverted: {
+          direction: undone ? 'undo' : 'redo',
+          files: stringList(data.files).map(workspacePath).filter(Boolean),
+          additions: typeof data.additions === 'number' ? data.additions : 0,
+          deletions: typeof data.deletions === 'number' ? data.deletions : 0,
+        },
       };
+    }
 
     case StreamEvents.PreviewReady: {
       const url = typeof data.url === 'string' ? data.url : null;
@@ -831,6 +1324,26 @@ export interface AgentStore {
   markStale(path: string, runId: string): void;
   clearStale(path: string): void;
 
+  /**
+   * Answer one permission ask.
+   *
+   * It does NOT settle the card. § 6.4: the route replies to the agent, and the
+   * driver — the only writer on a run's stream — emits `permission_resolved`
+   * when opencode confirms. So this marks the ask `sending` and waits, which is
+   * also what makes an answer from another tab look identical to one from here.
+   */
+  answerPermission(runId: string, permissionId: string, reply: PermissionReply): Promise<void>;
+  /** Answer one question set. Settles on `question_resolved`, same rule. */
+  answerQuestion(runId: string, questionSetId: string, answers: AnswerEntry[]): Promise<void>;
+
+  /** Mark one file reviewed, or record why a reject could not be done. The I/O
+   *  that actually reverts a file is `components/agent/file-revert.ts`. */
+  reviewChange(runId: string, path: string, review: ChangeReview, error?: string | null): void;
+  /** Undo everything a run wrote — `POST /runs/:id/undo` — and refresh the
+   *  editors from the patches it answers with. */
+  undoRun(runId: string): Promise<void>;
+  redoRun(runId: string): Promise<void>;
+
   /** Stop listening. Never cancels. Called on unmount. */
   detach(): void;
   focusComposer(): void;
@@ -881,7 +1394,126 @@ const messageOf = (error: unknown): string =>
       ? error.message
       : 'something went wrong';
 
+/** One run, patched, leaving every other run's object identity alone. */
+function patchRun(
+  runs: Record<string, RunView>,
+  runId: string,
+  patch: Partial<RunView>,
+): Record<string, RunView> {
+  const run = runs[runId];
+  return run ? { ...runs, [runId]: { ...run, ...patch } } : runs;
+}
+
+function patchAsk(
+  runs: Record<string, RunView>,
+  runId: string,
+  permissionId: string,
+  patch: Partial<PermissionAsk>,
+): Record<string, RunView> {
+  const run = runs[runId];
+  if (!run) return runs;
+  return patchRun(runs, runId, {
+    asks: run.asks.map((ask) =>
+      ask.permissionId === permissionId ? { ...ask, ...patch } : ask,
+    ),
+  });
+}
+
+function patchQuestion(
+  runs: Record<string, RunView>,
+  runId: string,
+  questionSetId: string,
+  patch: Partial<QuestionAsk>,
+): Record<string, RunView> {
+  const run = runs[runId];
+  if (!run) return runs;
+  return patchRun(runs, runId, {
+    questions: run.questions.map((asked) =>
+      asked.questionSetId === questionSetId ? { ...asked, ...patch } : asked,
+    ),
+  });
+}
+
 export const useAgentStore = create<AgentStore>()((set, get) => {
+  /**
+   * An undo/redo landed: record it, and put the files it moved in front of the
+   * editor.
+   *
+   * FROM THE HTTP RESPONSE, NOT FROM THE STREAM, and § 6.7 says why in as many
+   * words: the frames are appended to a run whose `done` this client has
+   * already consumed, so it has stopped reconnecting and will never see them —
+   * which is correct behaviour on its part, and is the reason the response
+   * carries the whole result. The stream frames are for the durable record and
+   * for a second tab replaying from a cursor.
+   *
+   * The refresh is the SAME QUEUE a `file_write` uses, so an undo gets T103's
+   * four cases for free: a clean tab is re-read with its caret restored, a
+   * dirty one is refused and given the banner, a closed path patches the
+   * explorer, and every open tab pulses.
+   */
+  function applyRevert(runId: string, result: RunRevertResult): void {
+    const state = get();
+    const run = state.runs[runId];
+    if (!run) return;
+
+    const paths = [
+      ...new Set(
+        [...result.files, ...result.patches.map((patch) => patch.path)]
+          .map(workspacePath)
+          .filter((path) => path !== ''),
+      ),
+    ];
+
+    // AN UNDO THAT MOVED NO FILE DID NOT UNDO ANYTHING, and it answers 200.
+    //
+    // Measured live on 2026-08-29, run `4fa6c079-04ed-4a13-a99f-0725363d66f0`:
+    // a turn that created `README.md`, then
+    // `POST /runs/…/undo` → `200 {"files":[],"additions":0,"deletions":0,
+    // "patches":[]}` — and the file was still there. The cause is one line of
+    // § 6.7: the mechanism is `POST /session/:id/revert`, which "takes a git
+    // snapshot of the worktree", and `/app` in a sandbox container is NOT a git
+    // repository (`git rev-parse` → `fatal: not a git repository`). With no
+    // snapshots the revert succeeds vacuously and the diff is empty.
+    //
+    // The panel cannot fix that and must not paper over it: drawing "This
+    // turn's changes were undone" over a tree that still holds every one of
+    // them is the worst available outcome, because the next thing the user does
+    // is stop looking. So an empty result is reported as an empty result and
+    // the run stays undoable.
+    if (paths.length === 0) {
+      set({
+        runs: patchRun(state.runs, runId, {
+          revertState: 'idle',
+          revertError:
+            'The agent had no snapshot of this turn — nothing was put back.',
+          reverted: null,
+        }),
+      });
+      return;
+    }
+
+    let writeSeq = state.writeSeq;
+    const signals: FileWriteSignal[] = paths.map((path) => {
+      writeSeq += 1;
+      return { id: writeSeq, runId, path, at: Date.now() };
+    });
+
+    set({
+      writeSeq,
+      fileWrites: [...state.fileWrites, ...signals].slice(-MAX_FILE_WRITES),
+      runs: patchRun(state.runs, runId, {
+        revertState: result.direction === 'undo' ? 'undone' : 'idle',
+        revertError: null,
+        reverted: {
+          direction: result.direction,
+          files: paths,
+          additions: result.additions,
+          deletions: result.deletions,
+        },
+      }),
+    });
+  }
+
   /** Fold one frame into the named run, and finalise the turn when it ends. */
   function onFrame(runId: string, frame: DecodedFrame): void {
     const state = get();
@@ -1240,6 +1872,111 @@ export const useAgentStore = create<AgentStore>()((set, get) => {
       }
     },
 
+    answerPermission: async (runId, permissionId, reply) => {
+      const run = get().runs[runId];
+      const ask = run?.asks.find((a) => a.permissionId === permissionId);
+      // ONCE. Two clicks, or a click and the Enter chord, must not become two
+      // POSTs: the second one answers a permission that is no longer pending
+      // and comes back 404, which a user reads as "it did not work".
+      if (!run || !ask || ask.decision !== null || ask.sending !== null) return;
+
+      set((state) => ({
+        runs: patchAsk(state.runs, runId, permissionId, { sending: reply, error: null }),
+      }));
+      try {
+        await replyPermission(runId, permissionId, reply);
+      } catch (error) {
+        // The ask goes back to pending. A 409 (`run_not_active`) means the turn
+        // ended under it and there is nothing to answer; a 502 means the agent
+        // refused the reply. Both are worth showing on the card rather than in
+        // the panel's one error line, which is about the conversation.
+        set((state) => ({
+          runs: patchAsk(state.runs, runId, permissionId, {
+            sending: null,
+            error: messageOf(error),
+          }),
+        }));
+      }
+    },
+
+    answerQuestion: async (runId, questionSetId, answers) => {
+      const run = get().runs[runId];
+      const asked = run?.questions.find((q) => q.questionSetId === questionSetId);
+      if (!run || !asked || asked.resolved || asked.sending) return;
+      // An empty body is a 400 (§ 6.5): "a body that answers nothing" is not an
+      // answer, and cancelling is how a user escapes a question.
+      if (answers.every((entry) => entry.optionIds.length === 0)) return;
+
+      set((state) => ({
+        runs: patchQuestion(state.runs, runId, questionSetId, { sending: true, error: null }),
+      }));
+      try {
+        await postQuestionAnswer(runId, questionSetId, answers);
+      } catch (error) {
+        set((state) => ({
+          runs: patchQuestion(state.runs, runId, questionSetId, {
+            sending: false,
+            error: messageOf(error),
+          }),
+        }));
+      }
+    },
+
+    reviewChange: (runId, path, review, error = null) =>
+      set((state) => {
+        const run = state.runs[runId];
+        if (!run) return state;
+        const at = run.changes.findIndex((change) => change.path === path);
+        if (at === -1) return state;
+        return {
+          runs: {
+            ...state.runs,
+            [runId]: {
+              ...run,
+              changes: run.changes.map((change, index) =>
+                index === at ? { ...change, review, error } : change,
+              ),
+            },
+          },
+        };
+      }),
+
+    undoRun: async (runId) => {
+      const run = get().runs[runId];
+      if (!run || run.revertState === 'undoing' || run.revertState === 'undone') return;
+      set((state) => ({
+        runs: patchRun(state.runs, runId, { revertState: 'undoing', revertError: null }),
+      }));
+      try {
+        applyRevert(runId, await revertRun(runId, 'undo'));
+      } catch (error) {
+        set((state) => ({
+          runs: patchRun(state.runs, runId, {
+            revertState: 'idle',
+            revertError: messageOf(error),
+          }),
+        }));
+      }
+    },
+
+    redoRun: async (runId) => {
+      const run = get().runs[runId];
+      if (!run || run.revertState !== 'undone') return;
+      set((state) => ({
+        runs: patchRun(state.runs, runId, { revertState: 'redoing', revertError: null }),
+      }));
+      try {
+        applyRevert(runId, await revertRun(runId, 'redo'));
+      } catch (error) {
+        set((state) => ({
+          runs: patchRun(state.runs, runId, {
+            revertState: 'undone',
+            revertError: messageOf(error),
+          }),
+        }));
+      }
+    },
+
     notePulse: (path, id) => set((state) => ({ pulses: { ...state.pulses, [path]: id } })),
 
     clearPulse: (path, id) =>
@@ -1299,6 +2036,29 @@ export const selectActiveRun = (s: AgentStore): RunView | null =>
 
 /** True when there is a turn the Stop button applies to. */
 export const selectRunning = (s: AgentStore): boolean => runIsActive(selectActiveRun(s));
+
+/**
+ * The oldest permission ask nobody has answered, anywhere in the active run.
+ *
+ * Returns the ASK OBJECT rather than a derived record, so the reference is
+ * stable between renders and a subscriber does not re-render on every frame of
+ * a turn. Null is the common case and is cheap.
+ */
+export const selectPendingAsk = (s: AgentStore): PermissionAsk | null => {
+  const run = selectActiveRun(s);
+  return run?.asks.find((ask) => ask.decision === null) ?? null;
+};
+
+/** The changes of the run a given path belongs to, for the palette command. */
+export const selectPendingChange = (
+  s: AgentStore,
+  path: string,
+): FileChange | null => {
+  const run = selectActiveRun(s);
+  return (
+    run?.changes.find((change) => change.path === path && change.review === 'pending') ?? null
+  );
+};
 
 /** Tests only — the store outlives a React tree and vitest reuses the module. */
 export function resetAgentStore(): void {

@@ -22,8 +22,17 @@ import { ClientEvents } from '@vessel/contract';
 import { toast } from 'sonner';
 
 import { getModel } from '@/components/code-editor/model-registry';
+import {
+  acceptAllFileChanges,
+  rejectFileChange,
+} from '@/components/agent/file-revert';
 import { createTerminal } from '@/hooks/use-terminal-stream';
-import { selectRunning, useAgentStore } from '@/stores/agent';
+import {
+  selectActiveRun,
+  selectPendingChange,
+  selectRunning,
+  useAgentStore,
+} from '@/stores/agent';
 import { useWorkbenchUi } from '@/stores/workbench-ui';
 import { useWorkspaceStore, type GroupId } from '@/stores/workspace';
 
@@ -270,6 +279,73 @@ export function buildDefaultCommands(openPalette: () => void): Command[] {
       handler: () => {
         ui().revealView('agent');
         void agent().stop();
+      },
+    },
+    // ── the agent's diff review ──
+    //
+    // All three act on the ACTIVE RUN, read at call time. A command registered
+    // once at mount cannot close over a run that did not exist yet, and the run
+    // these apply to is whichever one the panel is showing.
+    {
+      id: 'agent.acceptAllChanges',
+      title: 'Accept All Agent Changes',
+      category: 'Agent',
+      scope: 'global',
+      enablement: () => {
+        const run = selectActiveRun(useAgentStore.getState());
+        return run !== null && run.changes.some((change) => change.review === 'pending');
+      },
+      handler: () => {
+        ui().revealView('agent');
+        const run = selectActiveRun(useAgentStore.getState());
+        if (!run) return;
+        const kept = acceptAllFileChanges(run.runId);
+        toast.success(`Kept ${kept} file${kept === 1 ? '' : 's'}`);
+      },
+    },
+    {
+      id: 'agent.rejectFile',
+      title: 'Reject Agent Change in This File',
+      category: 'Agent',
+      scope: 'global',
+      // THE FILE IS THE ACTIVE TAB, which is the only thing "this file" can
+      // mean from a palette. Absent from the list unless that exact path has a
+      // change waiting, because a command that reports "nothing to reject" is a
+      // command that should not have been offered.
+      enablement: () => {
+        const path = activePath();
+        return path !== null && selectPendingChange(useAgentStore.getState(), path) !== null;
+      },
+      handler: () => {
+        const path = activePath();
+        const runId = useAgentStore.getState().activeRunId;
+        if (!path || !runId) return;
+        ui().revealView('agent');
+        rejectFileChange(runId, path);
+      },
+    },
+    {
+      id: 'agent.undoRun',
+      title: 'Undo Last Agent Run',
+      category: 'Agent',
+      scope: 'global',
+      // Only once the turn is over: opencode refuses to revert a busy session
+      // and is right to — rewriting files underneath a running turn races its
+      // own writes (§ 6.7).
+      enablement: () => {
+        const run = selectActiveRun(useAgentStore.getState());
+        return (
+          run !== null &&
+          run.terminal &&
+          run.changes.length > 0 &&
+          run.revertState !== 'undone' &&
+          run.revertState !== 'undoing'
+        );
+      },
+      handler: () => {
+        ui().revealView('agent');
+        const run = selectActiveRun(useAgentStore.getState());
+        if (run) void agent().undoRun(run.runId);
       },
     },
     {

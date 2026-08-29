@@ -15,6 +15,7 @@
 import { Bot, Files, GitBranch, Mic, Monitor, Search, StickyNote } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
+import { AgentAskDot } from '@/components/agent/agent-asks';
 import { cn } from '@/lib/utils';
 import { useRenderCount } from '@/hooks/use-render-count';
 import { useWorkbenchUi, type ActivityView } from '@/stores/workbench-ui';
@@ -67,6 +68,12 @@ function ActivityButton({ item }: { item: ActivityItem }) {
         )}
       />
       <item.Icon className="size-5" aria-hidden="true" />
+      {/* THE AGENT IS WAITING ON A PERSON. An ask parks the tool call until it
+          is answered and the fuse on the other end ends the run; this panel is
+          unmounted every time somebody clicks Explorer, so the badge is the one
+          signal that survives not looking. It renders null the rest of the
+          time, and the shell knows nothing about what it means. */}
+      {item.view === 'agent' && <AgentAskDot />}
     </button>
   );
 }

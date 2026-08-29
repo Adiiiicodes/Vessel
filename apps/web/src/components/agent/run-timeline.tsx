@@ -41,11 +41,14 @@ import {
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
-import { workspacePath, type RunView, type TimelineEntry } from '@/stores/agent';
+import { useAgentStore, workspacePath, type RunView, type TimelineEntry } from '@/stores/agent';
 
+import { ChangesCard } from './changes-card';
 import { CostCard } from './cost-card';
 import { Markdown } from './markdown';
+import { PermissionCard } from './permission-card';
 import { PlanCard } from './plan-card';
+import { QuestionCard } from './question-card';
 
 function lastLine(text: string): string {
   const lines = text.trimEnd().split('\n');
@@ -126,7 +129,44 @@ function toolSubject(input: Record<string, unknown> | null): string | null {
   return null;
 }
 
-function Row({ entry }: { entry: TimelineEntry }) {
+/**
+ * A permission ask, LOOKED UP rather than passed in.
+ *
+ * The timeline row holds an id; the ask itself lives in `run.asks` and goes on
+ * changing after the row was made — a `permission_resolved` minutes later, from
+ * whichever tab answered. Subscribing here means exactly this card re-renders
+ * when that happens, instead of the row array being rebuilt and every row in the
+ * timeline reconciling.
+ */
+function AskRow({ runId, permissionId }: { runId: string; permissionId: string }) {
+  const ask = useAgentStore(
+    (s) => s.runs[runId]?.asks.find((a) => a.permissionId === permissionId) ?? null,
+  );
+  if (!ask) return null;
+  return <PermissionCard runId={runId} ask={ask} />;
+}
+
+function QuestionRow({ runId, questionSetId }: { runId: string; questionSetId: string }) {
+  const ask = useAgentStore(
+    (s) => s.runs[runId]?.questions.find((q) => q.questionSetId === questionSetId) ?? null,
+  );
+  if (!ask) return null;
+  return <QuestionCard runId={runId} ask={ask} />;
+}
+
+function Row({ runId, entry }: { runId: string; entry: TimelineEntry }) {
+  // THE ASK IS RENDERED WHERE IT ARRIVED. `permission_asked` carries the
+  // `callId` it is blocking, and the row above it is that call — moving the
+  // card to a tray at the bottom of the panel would make the user work out
+  // which of eleven `bash` calls is the one being asked about.
+  if (entry.kind === 'ask') {
+    return <AskRow runId={runId} permissionId={entry.permissionId} />;
+  }
+
+  if (entry.kind === 'question') {
+    return <QuestionRow runId={runId} questionSetId={entry.questionSetId} />;
+  }
+
   if (entry.kind === 'file') {
     return (
       <div
@@ -200,7 +240,7 @@ function Row({ entry }: { entry: TimelineEntry }) {
   );
 }
 
-export function Timeline({ entries }: { entries: TimelineEntry[] }) {
+export function Timeline({ runId, entries }: { runId: string; entries: TimelineEntry[] }) {
   if (!entries.length) return null;
   return (
     <div
@@ -208,7 +248,7 @@ export function Timeline({ entries }: { entries: TimelineEntry[] }) {
       className="space-y-0.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-1"
     >
       {entries.map((entry) => (
-        <Row key={`${entry.kind}-${entry.key}-${entry.seq}`} entry={entry} />
+        <Row key={`${entry.kind}-${entry.key}-${entry.seq}`} runId={runId} entry={entry} />
       ))}
     </div>
   );
@@ -228,6 +268,7 @@ export function RunDetail({ run, live }: { run: RunView; live: boolean }) {
     !run.resumed &&
     !run.thinking &&
     run.timeline.length === 0 &&
+    run.changes.length === 0 &&
     !run.plan &&
     !run.cost &&
     !run.ledger;
@@ -257,7 +298,13 @@ export function RunDetail({ run, live }: { run: RunView; live: boolean }) {
           be a record of a decision rather than a chance to make one. */}
       <PlanCard plan={run.plan} />
 
-      <Timeline entries={run.timeline} />
+      <Timeline runId={run.runId} entries={run.timeline} />
+
+      {/* THE REVIEW, UNDER THE WORK AND ABOVE THE ANSWER. It is a summary of
+          what the timeline just narrated, so it cannot sit above it; and it is
+          the thing a person acts on, so it must not be below the prose that
+          scrolls. */}
+      <ChangesCard run={run} />
 
       {live && run.prose && <Markdown text={run.prose} />}
 
