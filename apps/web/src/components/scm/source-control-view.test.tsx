@@ -410,6 +410,28 @@ describe('pushing', () => {
     expect(screen.queryByTestId('scm-secret-findings')).toBeNull();
   });
 
+  it('renders the findings a SECRET_SCAN_TOO_LARGE refusal carries (T112)', async () => {
+    // A diff over the 12 MiB read cap is refused rather than partly scanned,
+    // and it brings the lines the scan DID read with it. Those are worth the
+    // same list as any other finding — the code is not what makes a finding
+    // actionable, the file and the line are.
+    pushMock.mockRejectedValue(
+      new ScmPushError(
+        409,
+        'SECRET_SCAN_TOO_LARGE',
+        'The push was blocked: the change-set is larger than the 12 MiB the pre-push secret scan can read.',
+        [{ path: '.env', line: 3, rule: 'env_assignment', preview: 'AUTH_SECRET=[REDACTED]' }],
+      ),
+    );
+    const { socket } = mount();
+    act(() => socket.dispatch(ServerEvents.VcsStatus, status()));
+    fireEvent.click(screen.getByTestId('scm-push'));
+
+    await screen.findByTestId('scm-secret-findings');
+    expect(screen.getByTestId('scm-finding-.env:3')).toBeTruthy();
+    expect(screen.getByTestId('scm-secret-message').textContent).toMatch(/12 MiB/);
+  });
+
   it('does not render a findings list for a 503 with no GitHub App', async () => {
     pushMock.mockRejectedValue(
       new ScmPushError(503, 'GITHUB_NOT_CONFIGURED', 'no GitHub App on this deployment'),

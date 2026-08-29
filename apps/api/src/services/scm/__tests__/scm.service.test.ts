@@ -14,7 +14,10 @@ interface Call {
 
 const calls: Call[] = [];
 /** Scripted by the git SUBCOMMAND, so a test names only what it cares about. */
-let scripted: Record<string, { stdout?: string; stderr?: string; exitCode?: number }> = {};
+let scripted: Record<
+  string,
+  { stdout?: string; stderr?: string; exitCode?: number; truncated?: boolean }
+> = {};
 
 /** `rev-parse HEAD` and `rev-parse @{upstream}` are the same verb asking two
  *  different questions, so the upstream lookup gets its own key. */
@@ -37,7 +40,9 @@ const defaultExec = async (_docker: unknown, _cid: string, opts: Call): Promise<
     stdout: s.stdout ?? '',
     stderr: s.stderr ?? '',
     exitCode: s.exitCode ?? 0,
-    truncated: false,
+    // `execInWorkspace` sets this when stdout hit `maxOutputBytes`. Scriptable
+    // here because the whole of T112's fix is what the push does about it.
+    truncated: s.truncated ?? false,
   };
 };
 
@@ -216,6 +221,67 @@ describe('the pre-push secret scan', () => {
 
     const diff = calls.find((c) => c.argv.includes('diff'))!;
     expect(diff.argv).toContain(EMPTY_TREE);
+  });
+
+  // ── BOTH SIDES OF THE READ CAP (T112) ─────────────────────────────────────
+  //
+  // `execInWorkspace` stops accumulating stdout at 12 MiB and says so. T109
+  // logged that and pushed anyway — "a deliberate choice against blocking a
+  // legitimate large push", and a hole it named itself: a scan that read a
+  // PREFIX of a change-set has not scanned it.
+
+  it('refuses a diff it could only read part of', async () => {
+    const token = vi.fn(async () => TOKEN);
+    scriptCleanPush(newFileDiff('data/rows.csv', ['id,name', '1,ada']));
+    scripted.diff = { ...scripted.diff, truncated: true };
+
+    const err = await build({ token })
+      .push({ workspaceId: WORKSPACE, actingUserId: USER })
+      .catch((e: unknown) => e);
+
+    const e = err as InstanceType<typeof ScmPushError>;
+    expect(e.status).toBe(409);
+    expect(e.code).toBe('SECRET_SCAN_TOO_LARGE');
+    // The two things that actually clear it, in the message.
+    expect(e.message).toMatch(/smaller commits/i);
+    expect(e.message).toMatch(/generated files/i);
+    expect(e.message).toMatch(/12 MiB/);
+
+    // NOTHING WAS PUSHED, and no credential was minted — the same guarantee
+    // SECRET_DETECTED carries, for the same reason.
+    expect(token).not.toHaveBeenCalled();
+    expect(calls.some((c) => c.argv.includes('push'))).toBe(false);
+    expect(calls.some((c) => c.stdin !== undefined)).toBe(false);
+  });
+
+  it('pushes the same change-set when the diff was read in full', async () => {
+    // THE OTHER SIDE OF THE CAP, byte for byte the same diff. The only
+    // difference is the flag, which is the claim: it is the read that decides,
+    // not anything about the content.
+    scriptCleanPush(newFileDiff('data/rows.csv', ['id,name', '1,ada']));
+    scripted.diff = { ...scripted.diff, truncated: false };
+
+    const res = await build().push({ workspaceId: WORKSPACE, actingUserId: USER });
+
+    expect(res).toMatchObject({ branch: 'main', sha: 'abc1234' });
+    expect(calls.some((c) => c.argv.includes('push'))).toBe(true);
+  });
+
+  it('carries the findings it DID see, and still refuses on the cap', async () => {
+    // The gap outranks the findings — a prefix is not a verdict — but the lines
+    // it did read come with it, so a fix is one pass rather than two round
+    // trips through a 12 MiB diff.
+    scriptCleanPush(newFileDiff('src/keys.ts', ['const K = `', FAKE_PEM_HEADER, '`;']));
+    scripted.diff = { ...scripted.diff, truncated: true };
+
+    const err = await build()
+      .push({ workspaceId: WORKSPACE, actingUserId: USER })
+      .catch((e: unknown) => e);
+
+    const e = err as InstanceType<typeof ScmPushError>;
+    expect(e.code).toBe('SECRET_SCAN_TOO_LARGE');
+    expect(e.findings).toHaveLength(1);
+    expect(e.findings![0]).toMatchObject({ path: 'src/keys.ts', rule: 'private_key' });
   });
 
   it('fails CLOSED when the diff itself could not be produced', async () => {

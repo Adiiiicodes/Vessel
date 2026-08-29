@@ -297,9 +297,11 @@ export function SourceControlView(): React.ReactElement {
       });
       scm.refresh();
     } catch (err) {
-      if (err instanceof ScmPushError && err.code === 'SECRET_DETECTED') {
-        // NOT A TOAST. A toast disappears and has nothing to click; this list is
-        // the whole point of the scan.
+      // FINDINGS, WHATEVER THE CODE. `SECRET_SCAN_TOO_LARGE` carries the lines
+      // the scan did read before it ran out of diff, and they are as worth
+      // showing as any other — a list with somewhere to click, not a toast that
+      // disappears.
+      if (err instanceof ScmPushError && err.findings && err.findings.length > 0) {
         setFindings({ message: err.message, list: err.findings });
         return;
       }
@@ -643,6 +645,8 @@ function pushErrorTitle(code: string): string {
       return 'There is nothing to push yet';
     case 'SECRET_SCAN_UNAVAILABLE':
       return 'The secret scan could not run';
+    case 'SECRET_SCAN_TOO_LARGE':
+      return 'The secret scan could not read the whole change-set';
     default:
       return 'The push failed';
   }

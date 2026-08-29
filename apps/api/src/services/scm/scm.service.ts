@@ -6,6 +6,8 @@
 //   1. the container is running        409  there is nothing to push from
 //   2. HEAD exists                     409  a repository with no commits
 //   3. THE SECRET SCAN                 409  SECRET_DETECTED — and NOTHING is pushed
+//                                      409  SECRET_SCAN_TOO_LARGE — it could not
+//                                           read the whole change-set
 //   4. is there a GitHub App           503  GITHUB_NOT_CONFIGURED
 //   5. which remote, which branch      409  NO_REMOTE
 //   6. mint a token                    422  GITHUB_NOT_CONNECTED
@@ -34,6 +36,22 @@
 // subsequent one is only what is new. Scanning the worktree instead would flag
 // credentials already on the remote — which this push cannot un-send, and which
 // would block the workspace permanently.
+//
+// ── ALL OF IT, OR NONE OF IT (T112) ─────────────────────────────────────────
+//
+// `execInWorkspace` stops accumulating stdout at 12 MiB and reports that it did.
+// T109 logged that and let the push proceed, which was a deliberate choice
+// against blocking a legitimate large push and was a hole with a name: a scan
+// that read the first 12 MiB of a change-set has checked a PREFIX of it, and a
+// prefix is not a verdict. Anyone who wanted past the scan could get there with
+// a big enough diff, and — far more likely than anyone wanting to — a first push
+// of a repository with a checked-in dataset silently stopped being scanned at
+// all in the part nobody looked at.
+//
+// It refuses now, with `SECRET_SCAN_TOO_LARGE` and the two things that actually
+// clear it: push in smaller commits, or stop committing the generated files.
+// That is the same rule the unreadable-diff case has always followed — this
+// edge's whole justification is that nothing leaves the machine unread.
 
 import type Dockerode from 'dockerode';
 import type { Pool } from 'pg';
@@ -49,7 +67,7 @@ import {
   GitHubNotConfiguredError,
   GitHubNotConnectedError,
 } from '../github/utils/github-errors.js';
-import { execInWorkspace, type ExecResult } from './container-exec.js';
+import { execInWorkspace, DEFAULT_MAX_OUTPUT, type ExecResult } from './container-exec.js';
 import { createAskpass, destroyAskpass } from './askpass.js';
 import { scanPushDiff, type PushFinding } from './pre-push-scan.js';
 
@@ -92,6 +110,16 @@ export interface PushSuccess {
   /** Files the pre-push scan read. */
   scanned: number;
 }
+
+/**
+ * Why the scan could not vouch for the change-set, when it could not.
+ *
+ * `diff_failed` — git would not produce the diff at all.
+ * `diff_too_large` — it produced one bigger than this process reads.
+ *
+ * Neither is a finding, and neither is a pass.
+ */
+export type ScanGap = 'diff_failed' | 'diff_too_large';
 
 /** Every refusal this service produces, as one shape the routes map to a status. */
 export class ScmPushError extends Error {
@@ -176,6 +204,7 @@ export class ScmService {
           userId: req.actingUserId,
           findings: scan.findings.length,
           failedClosed: scan.failedClosed,
+          gap: scan.gap,
           // The LOCATIONS only. Never a preview, never a value: this line lands
           // in an operator's log aggregator, which is not a place to put a
           // credential that was blocked precisely so it would not travel.
@@ -183,6 +212,23 @@ export class ScmService {
         },
         'scm_push_blocked_by_secret_scan',
       );
+      // THE GAP OUTRANKS THE FINDINGS, and it carries them anyway. A diff the
+      // scan could not read in full is a change-set it cannot vouch for
+      // whatever it found in the part it did read — so the refusal names the
+      // cap, and the findings ride along so a fix can be one pass rather than
+      // two round trips.
+      if (scan.gap === 'diff_too_large') {
+        throw new ScmPushError(
+          409,
+          'SECRET_SCAN_TOO_LARGE',
+          `The push was blocked: the change-set between the upstream and HEAD is larger ` +
+            `than the ${Math.floor(DEFAULT_MAX_OUTPUT / (1024 * 1024))} MiB the pre-push ` +
+            'secret scan can read, so part of it was never checked. NOTHING was pushed. ' +
+            'Push in smaller commits, or exclude generated files — a build output or a ' +
+            'checked-in dataset is the usual cause — and commit the removal.',
+          scan.findings.length > 0 ? scan.findings : undefined,
+        );
+      }
       if (scan.failedClosed) {
         throw new ScmPushError(
           409,
@@ -339,8 +385,15 @@ export class ScmService {
    * it does not. `rev-parse --verify -q @{upstream}` answers the question in one
    * command and exits non-zero rather than printing an error when there is no
    * upstream, which is the normal case for a workspace nobody has pushed yet.
+   *
+   * `gap` is the scan saying it could not vouch for the change-set, and WHY. It
+   * is separate from `blocked` because the two need different words in front of
+   * a person: "these three lines look like credentials" is a list to act on, and
+   * "I could not read all of this" is not a finding at all.
    */
-  private async scan(containerId: string): Promise<ReturnType<typeof scanPushDiff> & { files: number }> {
+  private async scan(
+    containerId: string,
+  ): Promise<ReturnType<typeof scanPushDiff> & { files: number; gap: ScanGap | null }> {
     const upstream = await this.git(containerId, ['rev-parse', '--verify', '-q', '@{upstream}']);
     const base = upstream.exitCode === 0 && upstream.stdout.trim() ? upstream.stdout.trim() : EMPTY_TREE;
 
@@ -354,17 +407,35 @@ export class ScmService {
     if (diff.exitCode !== 0 && diff.exitCode !== 1) {
       // FAIL CLOSED. A diff that could not be produced is a change-set that was
       // not read, and pushing it would be pushing something unscanned.
-      return { blocked: true, findings: [], files: 0, lines: 0, failedClosed: true, truncated: false };
+      return {
+        blocked: true,
+        findings: [],
+        files: 0,
+        lines: 0,
+        failedClosed: true,
+        truncated: false,
+        gap: 'diff_failed',
+      };
     }
+
     const result = scanPushDiff(diff.stdout);
-    if (diff.truncated && !result.blocked) {
-      // A change-set too big to read in full is one this scan cannot vouch for.
+
+    // FAIL CLOSED, FOR THE SAME REASON, ONE STEP FURTHER ALONG. The diff was
+    // produced and only its first 12 MiB reached this process; the rest was
+    // drained and dropped. Everything past the cap is unread, so the honest
+    // answer is a refusal rather than a log line nobody reads and a push that
+    // went out anyway. It is `blocked` as well as `gap`ped, so a caller that
+    // only knows about `blocked` — the shape this returned before — cannot let
+    // it through by omission.
+    if (diff.truncated) {
       this.deps.log.warn(
-        { op: 'scm_push_scan_truncated' },
-        'the pre-push diff hit the output cap; the scan read only its first part',
+        { op: 'scm_push_scan_over_cap', capBytes: DEFAULT_MAX_OUTPUT, findings: result.findings.length },
+        'the pre-push diff hit the output cap; the push is refused rather than partly scanned',
       );
+      return { ...result, blocked: true, gap: 'diff_too_large' };
     }
-    return result;
+
+    return { ...result, gap: null };
   }
 
   /**
