@@ -9,6 +9,13 @@
 import { randomUUID } from 'node:crypto';
 
 import { buildCleanEnvDetachedCommand } from '../sandbox/install-runner.js';
+import {
+  analyseImportedRepository,
+  type WorkspaceImportAnalysis,
+} from '../ingestion/import-analysis.js';
+import type { ContainerExec } from '../ingestion/repo-clone.util.js';
+import { WORKSPACE_USER } from '../sandbox/workspace-user.js';
+import { stageImportedRepository, type ImportSource } from './stage.js';
 import { detectClonedRepoRunner } from '../sandbox/dev-server.strategy.js';
 import type { AnalysisResult } from '../ingestion/types.js';
 import { introspectRuntime, type IntrospectPhase, type RuntimeInfo } from '../sandbox/runtime-introspector.js';
@@ -22,8 +29,10 @@ import type { Lane, SandboxPipelineService } from '../sandbox/pipeline.service.j
 export type DevWorkspaceDeps = Pick<
   SandboxPipelineService,
   | 'bootPreviewBestEffort'
+  | 'config'
   | 'container'
   | 'log'
+  | 'makeExec'
   | 'probeAstraHealth'
   | 'reachableHost'
   | 'stageStarterTemplate'
@@ -192,7 +201,25 @@ export async function provisionDevWorkspace(
    * does for a mobile-only generation. Container :3001 belongs to the mobile
    * half of a DUAL project and nothing here stages one.
    */
-  opts: { template?: string; engine?: Lane } = {},
+  opts: {
+    template?: string;
+    engine?: Lane;
+    /**
+     * STAGE BY CLONE INSTEAD (T108). When present the template is not copied at
+     * all: `/app` is emptied, the repository is cloned into it as the workspace
+     * user, and the tree is read once and analysed before the boot.
+     *
+     * The rest of this function is UNCHANGED by it, and that is the argument for
+     * putting it here rather than in a second provisioner. The warm-pool claim,
+     * the `project_containers` row, the Redis ContainerState, the dev-server
+     * boot and the status transition are the same steps in the same order for a
+     * template workspace and an imported one — only the contents of `/app`
+     * differ, and the boot path has known how to start somebody else's Vite or
+     * CRA app since T12-B. A fork of this function would have been a second
+     * place for the stop/resume/delete bookkeeping to drift.
+     */
+    importSource?: ImportSource;
+  } = {},
 ): Promise<{
   containerId: string;
   containerIp: string;
@@ -200,6 +227,10 @@ export async function provisionDevWorkspace(
   claimMs: number;
   stageMs: number;
   bootMs: number;
+  /** Present only for an import: what one read of the cloned tree found. */
+  importAnalysis?: WorkspaceImportAnalysis | null;
+  /** How long the analysis took, separately from the clone. */
+  analysisMs?: number;
   /**
    * What `provisionAppDatabase` decided during the boot: `true` for a verified
    * Neon branch whose DSN reached the app, `false` for a template with no
@@ -245,18 +276,66 @@ export async function provisionDevWorkspace(
   });
 
   const t1 = Date.now();
-  const staged = await deps.stageStarterTemplate(
-    containerId,
-    opts.engine ?? 'web',
-    '/app',
-    { projectId, runId },
-    false,
-    'standard',
-    false,
-    opts.template,
-  );
+  let importAnalysis: WorkspaceImportAnalysis | null = null;
+  let analysisMs = 0;
+  if (opts.importSource) {
+    const cloned = await stageImportedRepository(deps, {
+      containerId,
+      userId,
+      outputDir: '/app',
+      source: opts.importSource,
+      run: { projectId, runId },
+    });
+    // The analysis reads the tree the clone just wrote, in ONE container
+    // execution — see ingestion/import-analysis.ts for what that replaces. It
+    // happens HERE, before the boot, for two reasons: the boot may take minutes
+    // and installs a node_modules that would then have to be excluded from the
+    // walk, and the dev-server strategy it produces is a check on the one the
+    // boot path derives independently.
+    const exec: ContainerExec = (cid, cmd) =>
+      deps.container.execCaptureAsUser(cid, WORKSPACE_USER, cmd);
+    const a0 = Date.now();
+    importAnalysis = await analyseImportedRepository({
+      containerId,
+      exec,
+      repo: {
+        url: opts.importSource.url,
+        fullName: opts.importSource.repoFullName,
+        branch: cloned.branch,
+        commit: cloned.commit,
+      },
+    });
+    analysisMs = Date.now() - a0;
+    deps.log.info(
+      {
+        projectId,
+        containerId,
+        repo: importAnalysis.repo.fullName,
+        branch: importAnalysis.repo.branch,
+        files: importAnalysis.fileCount,
+        execCount: importAnalysis.execCount,
+        stack: importAnalysis.stack.id,
+        devServer: importAnalysis.devServer.label,
+        gaps: importAnalysis.gaps.map((g) => g.code),
+        readMs: importAnalysis.readMs,
+        analysisMs,
+      },
+      'workspace_import_analysed',
+    );
+  } else {
+    const staged = await deps.stageStarterTemplate(
+      containerId,
+      opts.engine ?? 'web',
+      '/app',
+      { projectId, runId },
+      false,
+      'standard',
+      false,
+      opts.template,
+    );
+    deps.log.info({ projectId, containerId, ...staged }, 'dev_workspace_staged');
+  }
   const stageMs = Date.now() - t1;
-  deps.log.info({ projectId, containerId, ...staged, stageMs }, 'dev_workspace_staged');
 
   const t2 = Date.now();
   // Held on an object rather than in a `let`: the callback fires inside the
@@ -306,6 +385,8 @@ export async function provisionDevWorkspace(
     claimMs,
     stageMs,
     bootMs,
+    importAnalysis,
+    analysisMs,
     dbProvisioned: dbOutcome.value,
   };
 }

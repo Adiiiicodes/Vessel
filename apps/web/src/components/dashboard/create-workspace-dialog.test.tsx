@@ -91,6 +91,52 @@ describe('buildCreateRequest', () => {
     expect(body).not.toHaveProperty('target');
   });
 
+  it('sends an import as a source object, with no template and no target', () => {
+    expect(
+      buildCreateRequest(form({ mode: 'import', repoUrl: 'https://github.com/owner/repo' })),
+    ).toEqual({
+      kind: 'import',
+      source: { url: 'https://github.com/owner/repo' },
+    });
+  });
+
+  // The repository decides what it is — the server reads that off the clone —
+  // so a platform toggle on this tab would be a control whose answer is ignored.
+  it('never sends a target for an import, whatever the toggle last held', () => {
+    const body = buildCreateRequest(
+      form({ mode: 'import', repoUrl: 'https://github.com/owner/repo', target: 'mobile' }),
+    );
+    expect(body).not.toHaveProperty('target');
+  });
+
+  it('omits an empty branch rather than sending one', () => {
+    // `additionalProperties: false` on `source` too: a `branch: ''` is a 400,
+    // and what the user meant was "the default branch".
+    expect(
+      buildCreateRequest(
+        form({ mode: 'import', repoUrl: 'https://github.com/o/r', branch: '  ' }),
+      ),
+    ).toEqual({ kind: 'import', source: { url: 'https://github.com/o/r' } });
+    expect(
+      buildCreateRequest(form({ mode: 'import', repoUrl: 'https://github.com/o/r', branch: 'dev' })),
+    ).toEqual({ kind: 'import', source: { url: 'https://github.com/o/r', branch: 'dev' } });
+  });
+
+  // An import with no instruction clones, analyses and boots, and spends
+  // nothing on a model. That is a real mode, not an incomplete form.
+  it('makes the first instruction optional for an import, unlike a brief', () => {
+    expect(
+      buildCreateRequest(form({ mode: 'import', repoUrl: 'https://github.com/o/r' })),
+    ).not.toHaveProperty('brief');
+    expect(
+      buildCreateRequest(
+        form({ mode: 'import', repoUrl: 'https://github.com/o/r', brief: '  add a footer  ' }),
+      ),
+    ).toMatchObject({ brief: 'add a footer' });
+    expect(canSubmit(form({ mode: 'import', repoUrl: '' }))).toBe(false);
+    expect(canSubmit(form({ mode: 'import', repoUrl: 'https://github.com/o/r' }))).toBe(true);
+  });
+
   it('refuses to submit an empty brief, and never blocks a template', () => {
     expect(canSubmit(form({ mode: 'brief', brief: '' }))).toBe(false);
     expect(canSubmit(form({ mode: 'brief', brief: '  ' }))).toBe(false);
@@ -171,6 +217,23 @@ describe('the create form', () => {
     const both = screen.getByTestId('create-target-both') as HTMLButtonElement;
     expect(both.disabled).toBe(true);
     expect(both.title).toMatch(/two staged trees/);
+  });
+
+  it('swaps the picker for a repository URL, and hides the platform toggle', () => {
+    const seen = mountForm();
+    fireEvent.click(screen.getByTestId('create-mode-import'));
+
+    expect(screen.getByTestId('create-repo-url')).toBeTruthy();
+    expect(screen.getByTestId('create-branch')).toBeTruthy();
+    // Optional, and labelled so — an import with no instruction clones,
+    // analyses and boots without spending anything on a model.
+    expect(screen.getByTestId('create-import-brief')).toBeTruthy();
+    expect(screen.queryByTestId('create-template-web-blank')).toBeNull();
+    // HIDDEN, not disabled. A disabled control says "not right now"; here there
+    // is no choice to make at all, because the repository already is what it is.
+    const targets = screen.getByTestId('create-target-web').closest('[hidden]');
+    expect(targets).not.toBeNull();
+    expect(seen.state.mode).toBe('import');
   });
 
   it('swaps the picker for a brief, and leaves both platforms live', () => {

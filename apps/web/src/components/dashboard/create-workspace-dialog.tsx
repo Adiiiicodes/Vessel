@@ -12,21 +12,23 @@
  * membership-scoped, and knows all six templates, so the branch is gone and
  * both audiences get the same control.
  *
- * THE SHAPE OF THE FORM follows the shape of the request, which has exactly two
+ * THE SHAPE OF THE FORM follows the shape of the request, which has three
  * modes. A TEMPLATE workspace is "give me this stack, I will take it from
- * here": it boots and stops. A BRIEF workspace is "build me this": it boots and
- * then its first agent turn starts on the brief, so the thing the user typed is
- * the first message in the thread they land in. They are not two settings of
- * one form — the second one spends money — so they are two tabs.
+ * here": it boots and stops. A BRIEF workspace is "build me this": its first
+ * agent turn starts on the brief, so the thing the user typed is the first
+ * message in the thread they land in. An IMPORT is "here is my repository":
+ * the code is cloned instead of staged, read and described, and the optional
+ * instruction runs against it. They are not three settings of one form — two of
+ * them spend money and one of them fetches somebody's code — so they are three
+ * tabs.
  *
- * WHY IT BLOCKS FOR MINUTES. `POST /workspaces` claims a container, stages the
- * template and waits for the dev server to answer before it replies; the
- * measured cost is one to four minutes, almost all of it `next dev`'s first
- * compile (`.agent/memory.md`). There is no progress stream to subscribe to, so
- * the dialog stays open and busy and says what it is doing. Closing it does not
- * cancel anything — the request is already in flight — which is why the close
- * affordances are disabled while it runs rather than left to look like a cancel
- * button that is not one.
+ * IT NO LONGER BLOCKS (T108). `POST /workspaces` answers 202 with the workspace
+ * id as soon as the row exists and boots behind it, so the dialog closes and the
+ * dashboard navigates straight to the workbench, which shows the boot
+ * interstitial it already shows for a workspace waking up. What is left of the
+ * busy state is the second or so the request itself takes — kept, because the
+ * close affordances still must not look like a cancel button for a request
+ * already in flight.
  */
 
 import { useCallback, useMemo, useState } from 'react';
@@ -56,7 +58,7 @@ import {
   type WorkspaceTarget,
 } from './templates';
 
-export type CreateMode = 'template' | 'brief';
+export type CreateMode = 'template' | 'brief' | 'import';
 
 /** Everything the form holds. Lifted out so `buildCreateRequest` can be pure. */
 export interface CreateWorkspaceFormState {
@@ -65,6 +67,10 @@ export interface CreateWorkspaceFormState {
   template: TemplateId;
   brief: string;
   target: WorkspaceTarget;
+  /** Import only: a public GitHub URL. */
+  repoUrl: string;
+  /** Import only. Empty means the repository's own default branch. */
+  branch: string;
   /** `null` = personal. A team the caller is in, otherwise the API answers 404. */
   teamId: string | null;
 }
@@ -75,6 +81,8 @@ export const emptyForm = (teamId: string | null = null): CreateWorkspaceFormStat
   template: 'web-blank',
   brief: '',
   target: 'web',
+  repoUrl: '',
+  branch: '',
   teamId,
 });
 
@@ -94,6 +102,22 @@ export function buildCreateRequest(form: CreateWorkspaceFormState): CreateWorksp
     ...(name ? { name } : {}),
     ...(form.teamId ? { teamId: form.teamId } : {}),
   };
+
+  if (form.mode === 'import') {
+    const brief = form.brief.trim();
+    const branch = form.branch.trim();
+    return {
+      ...base,
+      kind: 'import',
+      source: { url: form.repoUrl.trim(), ...(branch ? { branch } : {}) },
+      // Optional here, unlike the brief tab: an import with no instruction
+      // clones, analyses and boots, and spends nothing on a model.
+      ...(brief ? { brief } : {}),
+      // No `target`. The repository decides what it is — the server reads that
+      // off the clone with `stack-detector` — and a platform toggle on this tab
+      // would be a control whose answer is ignored.
+    };
+  }
 
   if (form.mode === 'brief') {
     return {
@@ -119,8 +143,15 @@ export function buildCreateRequest(form: CreateWorkspaceFormState): CreateWorksp
 }
 
 /** Is this form ready to submit? Mirrors the API's own minimums. */
-export const canSubmit = (form: CreateWorkspaceFormState): boolean =>
-  form.mode === 'brief' ? form.brief.trim().length > 0 : true;
+export const canSubmit = (form: CreateWorkspaceFormState): boolean => {
+  if (form.mode === 'brief') return form.brief.trim().length > 0;
+  // Not a URL VALIDATOR — the server owns that answer, and it gives a sentence
+  // ("only public GitHub repositories") that a regex here could only paraphrase
+  // and then disagree with. This is the same minimum the API has: something
+  // was typed.
+  if (form.mode === 'import') return form.repoUrl.trim().length > 0;
+  return true;
+};
 
 export interface CreateWorkspaceFormProps {
   teams: readonly Team[];
@@ -165,7 +196,7 @@ export function CreateWorkspaceForm({
         aria-label="How to start"
         className="flex gap-1 rounded-lg bg-secondary p-1"
       >
-        {(['template', 'brief'] as const).map((mode) => (
+        {(['template', 'brief', 'import'] as const).map((mode) => (
           <button
             key={mode}
             type="button"
@@ -190,7 +221,11 @@ export function CreateWorkspaceForm({
                 : 'text-muted-foreground hover:text-foreground'
             }`}
           >
-            {mode === 'template' ? 'From a template' : 'From a brief'}
+            {mode === 'template'
+              ? 'From a template'
+              : mode === 'brief'
+                ? 'From a brief'
+                : 'Import a repo'}
           </button>
         ))}
       </div>
@@ -210,7 +245,11 @@ export function CreateWorkspaceForm({
           disabled={busy}
           onChange={(e) => set({ name: e.target.value })}
           placeholder={
-            form.mode === 'template' ? selected.label : 'Taken from the brief'
+            form.mode === 'template'
+              ? selected.label
+              : form.mode === 'import'
+                ? 'Taken from the repository'
+                : 'Taken from the brief'
           }
           className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 font-dm-sans text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-primary/50 disabled:opacity-50"
         />
@@ -252,6 +291,75 @@ export function CreateWorkspaceForm({
             })}
           </ul>
         </fieldset>
+      ) : form.mode === 'import' ? (
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <label
+              htmlFor="workspace-repo"
+              className="block font-dm-mono text-xs uppercase tracking-widest text-muted-foreground"
+            >
+              Repository
+            </label>
+            <input
+              id="workspace-repo"
+              data-testid="create-repo-url"
+              value={form.repoUrl}
+              disabled={busy}
+              onChange={(e) => set({ repoUrl: e.target.value })}
+              placeholder="https://github.com/owner/repo"
+              className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 font-dm-mono text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-primary/50 disabled:opacity-50"
+            />
+            {/* Said here rather than discovered as a failed clone three minutes
+                in. This deployment holds no GitHub App installation, so a
+                private URL comes back as "not found" from git itself. */}
+            <p className="font-dm-sans text-xs text-muted-foreground">
+              Public GitHub repositories. Vessel clones it, reads it once, works
+              out how to run it, and boots its dev server.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="workspace-branch"
+              className="block font-dm-mono text-xs uppercase tracking-widest text-muted-foreground"
+            >
+              Branch <span className="normal-case tracking-normal">(optional)</span>
+            </label>
+            <input
+              id="workspace-branch"
+              data-testid="create-branch"
+              value={form.branch}
+              disabled={busy}
+              onChange={(e) => set({ branch: e.target.value })}
+              placeholder="the repository's default branch"
+              className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 font-dm-mono text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-primary/50 disabled:opacity-50"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="workspace-import-brief"
+              className="block font-dm-mono text-xs uppercase tracking-widest text-muted-foreground"
+            >
+              First instruction{' '}
+              <span className="normal-case tracking-normal">(optional)</span>
+            </label>
+            <Textarea
+              id="workspace-import-brief"
+              data-testid="create-import-brief"
+              value={form.brief}
+              disabled={busy}
+              rows={3}
+              onChange={(e) => set({ brief: e.target.value })}
+              placeholder="Add a dark mode toggle to the header."
+            />
+            <p className="font-dm-sans text-xs text-muted-foreground">
+              Leave it empty to just open the workspace. If you fill it in, the
+              agent starts on it once the repo is up — working <em>in</em> your
+              code, not replacing it.
+            </p>
+          </div>
+        </div>
       ) : (
         <div className="space-y-1.5">
           <label
@@ -277,8 +385,12 @@ export function CreateWorkspaceForm({
         </div>
       )}
 
-      {/* ── target ─────────────────────────────────────────────────────── */}
-      <div className="space-y-1.5">
+      {/* ── target ───────────────────────────────────────────────────────
+          HIDDEN for an import, not disabled. A disabled control says "this is a
+          choice you cannot make right now"; here there is no choice to make at
+          all — the repository already is what it is, and the server reads that
+          off the clone. */}
+      <div className="space-y-1.5" hidden={form.mode === 'import'}>
         <span className="block font-dm-mono text-xs uppercase tracking-widest text-muted-foreground">
           Target
         </span>
@@ -400,8 +512,8 @@ export function CreateWorkspaceDialog({
           <DialogTitle className="font-syne">Create a workspace</DialogTitle>
           <DialogDescription>
             A workspace is a container with your code in it, an editor, a terminal
-            and a live preview. Creating one boots that container, which takes a
-            couple of minutes.
+            and a live preview. It opens straight away and finishes booting while
+            you watch — a couple of minutes for the dev server&rsquo;s first compile.
           </DialogDescription>
         </DialogHeader>
 
@@ -420,8 +532,10 @@ export function CreateWorkspaceDialog({
             {busy ? (
               <>
                 <Loader2 className="mr-1.5 size-4 animate-spin" aria-hidden="true" />
-                Provisioning…
+                Creating…
               </>
+            ) : form.mode === 'import' ? (
+              'Import repository'
             ) : (
               'Create workspace'
             )}

@@ -3,6 +3,23 @@
 // cloned source already lives in /app for the agent to read; this is the
 // structured summary that primes the planner/agents to build ONLY the missing
 // half and integrate with what is present.
+//
+// SPLIT IN TWO BY T108, and the seam is "does this need a frozen spec".
+// `buildExistingCodeSummary` is everything that can be said about a repository
+// from its ANALYSIS alone — what it is, what it already exposes, and the
+// instruction not to rebuild it. `buildExistingCodeContext` is that plus the
+// half a partial generation adds: the gap it agreed to fill, the confirmed
+// slots, the will-build and will-modify lists.
+//
+// The reason for the split is that an IMPORTED workspace has the first half and
+// not the second. Importing a repository is not a generation — nobody answered a
+// questionnaire and no gap was chosen — but the agent's first turn in it still
+// has to be told, in as many words, that these files are somebody's working
+// code. Left to itself, an instruction given in a workspace it has not read
+// reads as "scaffold this", and the model will happily write a new app on top of
+// one that already runs.
+//
+// `buildExistingCodeContext`'s output is unchanged, byte for byte.
 
 import type { AnalysisResult, ConfirmedSpec, SlotValue } from '../types/partial-gen.types.js';
 
@@ -13,8 +30,35 @@ function formatSlotValue(v: SlotValue | null): string {
     return v;
 }
 
-/** Build the `existing_code_context` string from the analysis + confirmed spec. */
-export function buildExistingCodeContext(analysis: AnalysisResult, spec: ConfirmedSpec): string {
+export interface ExistingCodeSummaryOptions {
+    /**
+     * Whether to carry the TypeScript-only rule.
+     *
+     * TRUE for a generation, where every new file is written by this platform's
+     * pipeline and the TS-only gate will reject the run otherwise. FALSE for an
+     * IMPORT, where the repository is the user's and the language is theirs: an
+     * agent told "every new file you create is TypeScript" inside somebody's
+     * Django project would answer a request for a Python view with a `.ts` file.
+     * The gate that enforces the rule does not run on an imported workspace
+     * either, so stating it there would be an instruction with nothing behind
+     * it.
+     */
+    readonly typescriptOnly?: boolean;
+}
+
+/**
+ * What the repository IS, and the instruction not to replace it.
+ *
+ * Everything here is read off the analysis; nothing needs a spec. The opening
+ * line is the load-bearing one and it is deliberately blunt — an agent that
+ * scaffolds over an existing app has destroyed work, and no amount of context
+ * further down undoes a first sentence that sounded like permission.
+ */
+export function buildExistingCodeSummary(
+    analysis: AnalysisResult,
+    opts: ExistingCodeSummaryOptions = {},
+): string {
+    const typescriptOnly = opts.typescriptOnly ?? true;
     const lines: string[] = [];
 
     lines.push('# Existing Codebase (analysed — extend it, do NOT rebuild it)');
@@ -33,11 +77,19 @@ export function buildExistingCodeContext(analysis: AnalysisResult, spec: Confirm
     // the fact is stated: conventions yes, language no. The full rule reaches
     // the agent as TS_ONLY_SERVER_RULE (see sandbox/ts-only-gate.ts) — this is
     // the one line that stops the sentence above being read the other way.
-    lines.push(
-        'LANGUAGE: match this stack\'s conventions but NOT its language — every NEW file you ' +
-            'create is TypeScript (.ts), and every new SERVER-side file especially, whatever the ' +
-            'languages above say. Files that already exist stay in the language they are written in.',
-    );
+    if (typescriptOnly) {
+        lines.push(
+            'LANGUAGE: match this stack\'s conventions but NOT its language — every NEW file you ' +
+                'create is TypeScript (.ts), and every new SERVER-side file especially, whatever the ' +
+                'languages above say. Files that already exist stay in the language they are written in.',
+        );
+    } else {
+        lines.push(
+            'LANGUAGE: this repository is the user\'s own. Write in the languages and follow the ' +
+                'conventions it already uses — its formatting, its import style, its directory layout. ' +
+                'Do not introduce a new language, framework, build tool or package manager.',
+        );
+    }
 
     if (analysis.present.routes.length > 0) {
         lines.push('\n## Existing API routes (integrate with these — do not duplicate)');
@@ -82,6 +134,13 @@ export function buildExistingCodeContext(analysis: AnalysisResult, spec: Confirm
                 'wire the new frontend to these REAL endpoints with confidence.',
         );
     }
+
+    return lines.join('\n');
+}
+
+/** Build the `existing_code_context` string from the analysis + confirmed spec. */
+export function buildExistingCodeContext(analysis: AnalysisResult, spec: ConfirmedSpec): string {
+    const lines: string[] = [buildExistingCodeSummary(analysis)];
 
     lines.push('\n# What to build (the MISSING half only)');
     lines.push(`Gap: ${spec.gap_target.kind} — ${spec.gap_target.summary}`);
