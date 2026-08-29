@@ -414,6 +414,141 @@ export async function refreshSession(): Promise<string | null> {
   }
 }
 
+
+// ── Source control (T109) ────────────────────────────────────────────────────
+//
+// A PUSH IS THE ONE CALL WHOSE FAILURE BODY MATTERS MORE THAN ITS STATUS.
+// `SECRET_DETECTED` carries a `findings` array of `{path, line, rule, preview}`
+// that the panel renders as a blocking list with a "reveal in editor" action per
+// row, and `ApiError` is a flat `{error, status, code?, fields?}` — by the time
+// `toApiError` has run, the list is gone.
+//
+// So this does its own fetch rather than going through `request()`, and it is a
+// NEW export rather than a change to `toApiError`: that function's own tests
+// assert its result with `toEqual`, so adding a field to it would break five
+// tests to serve one caller. What is duplicated here is the Authorization
+// header and the one-refresh retry — twenty lines — and what is not duplicated
+// is the session-ending 401 path, which `refreshSession` and `removeToken`
+// already provide.
+
+/** One thing the pre-push scan found. `preview` is REDACTED server-side. */
+export interface ScmFinding {
+  path: string;
+  line: number;
+  rule: string;
+  preview: string;
+}
+
+/** A push that happened. */
+export interface ScmPushResult {
+  workspaceId: string;
+  remote: string;
+  branch: string;
+  remoteRef: string;
+  sha: string;
+  forced: boolean;
+  /** How many changed files the pre-push scan read. */
+  scanned: number;
+}
+
+/**
+ * A push that did not happen, with the reason kept whole.
+ *
+ * An Error subclass rather than a rejected plain object (which is what
+ * `request()` throws) because the panel needs `instanceof` to tell a refusal
+ * from a network failure, and because `findings` has to survive.
+ */
+export class ScmPushError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly findings: ScmFinding[] = [],
+  ) {
+    super(message);
+    this.name = 'ScmPushError';
+  }
+}
+
+/** What this deployment and this caller can do, asked without pushing. */
+export interface ScmCapabilities {
+  /** Whether the DEPLOYMENT has a GitHub App at all. */
+  pushConfigured: boolean;
+  /** Whether THIS user may push this workspace (owner-only). */
+  canPush: boolean;
+  secretScan: string;
+}
+
+async function scmFetch(path: string, init: RequestInit, retry = true): Promise<Response> {
+  const token = getToken();
+  const res = await fetch(`${API_BASE_URL}${path}`, {
+    ...init,
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(init.headers ?? {}),
+    },
+  });
+  // ONE refresh, then one retry — the same rule `request()` follows, for the
+  // same reason: the common 401 is an hour-old tab that is still entitled to a
+  // new token, and a push lost to it is a push somebody has to think about again.
+  if (res.status === 401 && retry) {
+    const refreshed = await refreshSession();
+    if (refreshed) return scmFetch(path, init, false);
+  }
+  return res;
+}
+
+export async function getScmCapabilities(workspaceId: string): Promise<ScmCapabilities> {
+  const res = await scmFetch(`/workspaces/${workspaceId}/scm`, { method: 'GET' });
+  if (!res.ok) {
+    throw new ScmPushError(res.status, 'SCM_UNAVAILABLE', `Request failed (HTTP ${res.status})`);
+  }
+  return (await res.json()) as ScmCapabilities;
+}
+
+/**
+ * Push the workspace.
+ *
+ * Every non-2xx becomes a {@link ScmPushError} carrying the server's own `code`
+ * — `SECRET_DETECTED`, `GITHUB_NOT_CONFIGURED`, `NOT_WORKSPACE_OWNER`,
+ * `NO_REMOTE` — because each one wants different words in front of the user and
+ * a status code alone cannot tell them apart.
+ */
+export async function pushWorkspace(
+  workspaceId: string,
+  body: { remote?: string; branch?: string } = {},
+): Promise<ScmPushResult> {
+  const res = await scmFetch(`/workspaces/${workspaceId}/scm/push`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+
+  const parsed: unknown = await res.json().catch(() => null);
+
+  if (res.ok) return parsed as ScmPushResult;
+
+  const envelope =
+    typeof parsed === 'object' && parsed !== null
+      ? ((parsed as { error?: unknown }).error ?? null)
+      : null;
+  if (typeof envelope === 'object' && envelope !== null) {
+    const e = envelope as { code?: string; message?: string; findings?: ScmFinding[] };
+    throw new ScmPushError(
+      res.status,
+      e.code ?? 'PUSH_FAILED',
+      e.message ?? `Push failed (HTTP ${res.status})`,
+      Array.isArray(e.findings) ? e.findings : [],
+    );
+  }
+  throw new ScmPushError(
+    res.status,
+    typeof envelope === 'string' ? envelope : 'PUSH_FAILED',
+    `Push failed (HTTP ${res.status})`,
+  );
+}
+
 // ── Typed Helpers ────────────────────────────────────────────────────
 
 export const api = {
