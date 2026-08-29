@@ -446,9 +446,19 @@ export async function runPlanTurn(
   const parsed = parsePlanResponse(res.text ?? '');
   if (parsed.summary) {
     spec.onChunk?.(`\n${parsed.summary}\n\n`);
+    // FLAT, and `engine: 'astra'`. It used to be
+    // `{ engine: 'web', data: { summary } }` — the ENGINE lane's nested
+    // envelope, which is right for the events that lane invented
+    // (`agent_progress` buries its text at `data.thinking`) and wrong for this
+    // one: `plan_ready` is a CONTRACT name, `StreamPlanReadyPayload` declares
+    // `{ engine, summary }` at the top level, and this is its only producer
+    // anywhere. A client reading the declared shape found no summary and
+    // rendered no plan (T103). Nothing else consumes it — the API never reads
+    // its own `plan_ready` back, and the panel is the only reader — so there is
+    // no old shape to keep alive beside the correct one.
     spec.onEvent?.(
       'plan_ready',
-      JSON.stringify({ engine: 'web', data: { summary: parsed.summary } }),
+      JSON.stringify({ engine: 'astra', summary: parsed.summary }),
     );
   }
   deps.log.info(
