@@ -18,9 +18,26 @@
 // UPDATE `projects.user_id` in psql after the fact — which is what T088 had to
 // do, and which needs database credentials to run a test that otherwise needs
 // none.
+//
+// T105 MOVED THE CREATE'S BODY OUT OF HERE. `POST /workspaces` is now a real,
+// authenticated product route, and it does the same three things this one did:
+// insert the row + its thread, claim a container, stage a template and boot it.
+// Keeping two implementations of that would guarantee they drift — this route
+// staged `web-blank` and nothing else, and would have kept doing so while the
+// product grew five more templates — so the create below is a thin adapter over
+// `WorkspaceService`.
+//
+// WHAT DID NOT CHANGE, because a live end-to-end suite depends on every one of
+// them: the path, the 200 (not 201), the response field names, the fixed dev
+// owner, and the fact that no Bearer is required. What did: `template` now
+// accepts any of the six in the catalogue.
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { signPreviewToken } from '../../utils/preview-token.util.js';
+import {
+  WorkspaceCreateError,
+  WorkspaceService,
+} from '../workspace/workspace.service.js';
 
 /**
  * A stable local identity to own dev workspaces. `projects.user_id` is NOT NULL
@@ -50,26 +67,24 @@ interface CreateBody {
 }
 
 export async function devRoutes(fastify: FastifyInstance): Promise<void> {
+  const workspaces = new WorkspaceService({
+    db: fastify.db,
+    redis: fastify.redis,
+    log: fastify.log,
+    pipeline: fastify.sandboxPipeline,
+  });
+
   fastify.post(
     '/workspaces',
     async (request: FastifyRequest<{ Body: CreateBody }>, reply) => {
       const startedAt = Date.now();
       const body = request.body ?? {};
 
-      // The task's shape is {"template":"web-blank"}. web-blank is what
-      // stageStarterTemplate picks for a standard, non-database web workspace,
-      // so the honest thing is to accept that value and reject anything else
-      // rather than accept a template name we would then ignore.
+      // Still `web-blank` by default: that is what every caller written before
+      // T105 sends, and the e2e fixture sends it explicitly. The difference is
+      // that the other five are no longer refused — the template vocabulary is
+      // the catalogue's now, and `WorkspaceService` is what enforces it.
       const template = body.template ?? 'web-blank';
-      if (template !== 'web-blank') {
-        return reply.code(400).send({
-          error: 'unsupported_template',
-          message:
-            `Only 'web-blank' is wired here. The template is chosen by ` +
-            `stageStarterTemplate from motion level + database need, and this ` +
-            `route asks for standard/no-database, which resolves to web-blank.`,
-        });
-      }
 
       const ownerUserId = body.ownerUserId ?? DEV_USER_ID;
       if (!UUID_RE.test(ownerUserId)) {
@@ -105,23 +120,14 @@ export async function devRoutes(fastify: FastifyInstance): Promise<void> {
         }
       }
 
-      const { rows } = await fastify.db.query<{ id: string }>(
-        `WITH w AS (
-           INSERT INTO workspaces (user_id, title, status, engine)
-           VALUES ($1, $2, 'ready', 'web')
-           RETURNING *
-         ), t AS (
-           INSERT INTO threads (workspace_id, title, created_by)
-           SELECT w.id, w.title, w.user_id FROM w
-         )
-         SELECT id FROM w`,
-        [ownerUserId, body.title ?? 'dev workspace'],
-      );
-      const projectId = rows[0]?.id;
-      if (!projectId) return reply.code(500).send({ error: 'project_insert_failed' });
-
       try {
-        const r = await fastify.sandboxPipeline.provisionDevWorkspace(projectId, ownerUserId);
+        const created = await workspaces.create({
+          userId: ownerUserId,
+          kind: 'template',
+          template,
+          name: body.title ?? 'dev workspace',
+        });
+
         const suffix = fastify.config.preview.hostSuffix;
         // The WEB lane is `private`, so the proxy demands a preview token. Mint
         // one with the SAME signer the generation routes use, rather than
@@ -131,16 +137,24 @@ export async function devRoutes(fastify: FastifyInstance): Promise<void> {
         // is the path a real client takes when the cookie is cross-site.
         const secret = fastify.config.docker.previewTokenSecret;
         const expiresAt = Date.now() + 60 * 60 * 1000;
+        const projectId = created.workspace.id;
         const previewToken = secret
           ? signPreviewToken(projectId, ownerUserId, expiresAt, secret)
           : null;
-        const base = suffix ? `https://${r.previewPort}-${projectId}${suffix}/` : null;
+        const base = suffix
+          ? `https://${created.previewPort}-${projectId}${suffix}/`
+          : null;
         return reply.send({
           workspaceId: projectId,
           ownerUserId,
-          containerId: r.containerId,
-          containerIp: r.containerIp,
-          previewPort: r.previewPort,
+          // Additive (T105): which template actually landed in /app, and the
+          // thread the workspace was created with. Both were knowable only from
+          // the logs before.
+          template: created.workspace.template,
+          threadId: created.thread.id,
+          containerId: created.containerId,
+          containerIp: created.containerIp,
+          previewPort: created.previewPort,
           // The lane grammar: `<port-or-name>-<projectId>` in ONE DNS label.
           previewUrl: base,
           // The gate is real: `previewUrl` alone returns 401.
@@ -148,17 +162,30 @@ export async function devRoutes(fastify: FastifyInstance): Promise<void> {
             base && previewToken ? `${base}?preview_token=${previewToken}` : base,
           previewToken,
           timings: {
-            claimMs: r.claimMs,
-            stageMs: r.stageMs,
-            bootMs: r.bootMs,
+            claimMs: created.timings.claimMs,
+            stageMs: created.timings.stageMs,
+            bootMs: created.timings.bootMs,
             totalMs: Date.now() - startedAt,
           },
         });
       } catch (err) {
-        request.log.error({ err, projectId }, 'dev_workspace_provision_failed');
+        if (err instanceof WorkspaceCreateError) {
+          request.log.error(
+            { err, template, workspaceId: err.workspaceId ?? null },
+            'dev_workspace_provision_failed',
+          );
+          return reply.code(err.statusCode).send({
+            // A boot failure keeps the code the pre-T105 route used, so a caller
+            // that switched on it still works; the validation failures are new
+            // codes for cases that used to be one `unsupported_template`.
+            error: err.code,
+            ...(err.workspaceId ? { workspaceId: err.workspaceId } : {}),
+            message: err.message,
+          });
+        }
+        request.log.error({ err }, 'dev_workspace_provision_failed');
         return reply.code(500).send({
           error: 'provision_failed',
-          workspaceId: projectId,
           message: err instanceof Error ? err.message : String(err),
         });
       }

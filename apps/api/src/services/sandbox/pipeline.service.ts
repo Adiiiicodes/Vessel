@@ -3438,6 +3438,8 @@ export class SandboxPipelineService {
     needsDatabase = false,
     motionLevel: MotionLevel = 'standard',
     adminPanel = false,
+    /** T105 — an explicit template, chosen by a person. See StagePhaseInput. */
+    template?: string,
   ): Promise<StagePhaseOutput> {
     return await runStagePhase(
       {
@@ -3449,6 +3451,9 @@ export class SandboxPipelineService {
         needsDatabase,
         motionLevel,
         adminPanel,
+        // Spread rather than `template,`: `exactOptionalPropertyTypes` is on,
+        // so an explicit `undefined` is not the same as an absent key.
+        ...(template ? { template } : {}),
       },
       this,
     );

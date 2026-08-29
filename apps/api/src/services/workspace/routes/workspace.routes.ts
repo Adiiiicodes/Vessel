@@ -1,5 +1,5 @@
-// Workspace lifecycle signals from the client, and the list of workspaces a
-// caller can reach.
+// Workspace creation, lifecycle signals from the client, and the list of
+// workspaces a caller can reach.
 //
 // A workspace sleeps on an idle timer, and the timer's only input was PROXY
 // TRAFFIC — a preview request bumping `last_active_at`. That is a good signal
@@ -18,14 +18,177 @@
 // `team_id IS NULL` (every workspace that existed before T077, and every one
 // created since that has not been attached) resolves through the owner branch
 // alone, so nothing about the old behaviour changed.
+//
+// T105 added `POST /` — the first authenticated route in this platform that
+// brings a workspace into existence. See workspace.service.ts for what it does
+// and why it blocks while it does it.
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { hasWorkspaceAccess } from '../../team/membership.js';
+import { signPreviewToken } from '../../../utils/preview-token.util.js';
 import { WorkspaceRepository } from '../workspace.repository.js';
-import { WorkspaceListResponseSchema } from '../types/workspace.dto.js';
+import {
+  WorkspaceCreateError,
+  WorkspaceService,
+  type FirstRunOutcome,
+  type FirstRunStarter,
+} from '../workspace.service.js';
+import {
+  CreateWorkspaceBodySchema,
+  CreateWorkspaceResponseSchema,
+  WorkspaceListResponseSchema,
+  type CreateWorkspaceBody,
+} from '../types/workspace.dto.js';
+
+/**
+ * The route pattern the brief path hands its first turn to
+ * (docs/specs/stream-contract.md §5.2). Checked with `hasRoute` before the
+ * hand-off so "T097 is not in this build" is answered by a boolean rather than
+ * inferred from a 404 body — a 404 from that route also means "you may not see
+ * this thread", and reporting a permissions failure as a deferred run would be
+ * a lie the response could not be corrected from.
+ */
+const TURNS_ROUTE = '/threads/:id/turns';
+
+/** How long a minted preview token is good for. Matches the dev route's hour. */
+const PREVIEW_TOKEN_TTL_MS = 60 * 60 * 1000;
 
 export async function workspaceRoutes(fastify: FastifyInstance): Promise<void> {
   const repo = new WorkspaceRepository(fastify.db);
+  const service = new WorkspaceService({
+    db: fastify.db,
+    redis: fastify.redis,
+    log: fastify.log,
+    pipeline: fastify.sandboxPipeline,
+  });
+
+  /**
+   * Hand the brief to the ordinary turns route, as the caller.
+   *
+   * `inject` and not `fetch`: the turn has to run as the user who asked for the
+   * workspace — that is what `hasWorkspaceAccess` inside the turns handler
+   * checks — and the only credential this process holds for them is the Bearer
+   * on the request in hand. Forwarding it through the real routing stack means
+   * the first turn goes through the SAME guard, the same schema and the same
+   * `runThreadTurn` as every later turn, without this module importing a line
+   * of T097's internals or opening a second, unauthenticated way in.
+   */
+  const firstRunStarter =
+    (authorization: string | undefined): FirstRunStarter =>
+    async ({ threadId, prompt }): Promise<FirstRunOutcome> => {
+      if (!fastify.hasRoute({ method: 'POST', url: TURNS_ROUTE })) {
+        return { status: 'deferred', detail: `${TURNS_ROUTE} is not registered` };
+      }
+      try {
+        const res = await fastify.inject({
+          method: 'POST',
+          url: `/threads/${threadId}/turns`,
+          headers: {
+            'content-type': 'application/json',
+            ...(authorization ? { authorization } : {}),
+          },
+          payload: { prompt, intent: 'build' },
+        });
+        if (res.statusCode === 202) {
+          const body = res.json<{ runId?: string }>();
+          if (body?.runId) return { status: 'started', runId: body.runId };
+          return { status: 'failed', detail: '202 with no runId' };
+        }
+        return {
+          status: 'failed',
+          detail: `${res.statusCode} ${res.body.slice(0, 200)}`,
+        };
+      } catch (err) {
+        return { status: 'failed', detail: err instanceof Error ? err.message : String(err) };
+      }
+    };
+
+  // ─── POST /workspaces ────────────────────────────────────────────────────
+  //
+  // 201, AND IT TAKES MINUTES. Every other creating route in this service
+  // answers immediately and lets a client watch the work; this one blocks,
+  // deliberately, because its whole result is a preview that answers. A 201
+  // sent while the dev server is still compiling would hand back a URL that
+  // 503s, which is the state the proxy's interstitial exists to paper over on a
+  // WAKE and is not an honest answer on a CREATE. `.agent/memory.md` has the
+  // measured numbers: ~1.6 s of platform work and two to three minutes of
+  // `next dev`'s first compile.
+  fastify.post<{ Body: CreateWorkspaceBody }>(
+    '/',
+    {
+      preHandler: [fastify.authenticate],
+      schema: {
+        body: CreateWorkspaceBodySchema,
+        response: { 201: CreateWorkspaceResponseSchema },
+      },
+    },
+    async (request, reply) => {
+      const userId = request.userId!;
+      const body = request.body;
+      try {
+        const result = await service.create({
+          userId,
+          kind: body.kind,
+          name: body.name,
+          template: body.template,
+          brief: body.brief,
+          target: body.target,
+          teamId: body.teamId ?? null,
+          ...(body.kind === 'brief'
+            ? { startFirstRun: firstRunStarter(request.headers.authorization) }
+            : {}),
+        });
+
+        // THE PREVIEW LANE IS PRIVATE, so the bare URL answers 401 and a client
+        // that only got that would report a broken workspace. Mint a token with
+        // the same signer the generation routes use rather than widening the
+        // lane — the point of a create that goes through the real substrate is
+        // to go through the controls, not around them.
+        const suffix = fastify.config.preview.hostSuffix;
+        const secret = fastify.config.docker.previewTokenSecret;
+        const base = suffix
+          ? `https://${result.previewPort}-${result.workspace.id}${suffix}/`
+          : null;
+        const previewToken = secret
+          ? signPreviewToken(
+              result.workspace.id,
+              userId,
+              Date.now() + PREVIEW_TOKEN_TTL_MS,
+              secret,
+            )
+          : null;
+
+        return reply.code(201).send({
+          workspace: result.workspace,
+          previewUrl: base,
+          previewUrlWithToken:
+            base && previewToken ? `${base}?preview_token=${previewToken}` : base,
+          previewPort: result.previewPort,
+          thread: result.thread,
+          run: result.run,
+          firstRun: result.firstRun,
+          database: result.database,
+          timings: result.timings,
+        });
+      } catch (err) {
+        if (err instanceof WorkspaceCreateError) {
+          if (err.retryAfterSeconds) {
+            void reply.header('Retry-After', String(err.retryAfterSeconds));
+          }
+          return reply.code(err.statusCode).send({
+            error: err.code,
+            message: err.message,
+            ...(err.workspaceId ? { workspaceId: err.workspaceId } : {}),
+          });
+        }
+        request.log.error({ err, userId }, 'workspace_create_failed');
+        return reply.code(500).send({
+          error: 'workspace_create_failed',
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+  );
 
   // ─── GET /workspaces ─────────────────────────────────────────────────────
   //

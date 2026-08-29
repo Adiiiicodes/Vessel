@@ -12,7 +12,7 @@ import { buildCleanEnvDetachedCommand } from '../sandbox/install-runner.js';
 import { detectClonedRepoRunner } from '../sandbox/dev-server.strategy.js';
 import type { AnalysisResult } from '../ingestion/types.js';
 import { introspectRuntime, type IntrospectPhase, type RuntimeInfo } from '../sandbox/runtime-introspector.js';
-import type { SandboxPipelineService } from '../sandbox/pipeline.service.js';
+import type { Lane, SandboxPipelineService } from '../sandbox/pipeline.service.js';
 
 /**
  * What this module reaches for on the pipeline, and nothing else.
@@ -177,6 +177,22 @@ export async function provisionDevWorkspace(
   deps: DevWorkspaceDeps,
   projectId: string,
   userId: string,
+  /**
+   * WHICH template, and which lane it belongs to. (T105.)
+   *
+   * Both default to what this function did before it took them — `web-blank`
+   * via the stage phase's own derivation, on the `web` lane — so every caller
+   * written before T105 is unchanged. `POST /workspaces` supplies them because
+   * a person chose the template off a card; see
+   * services/workspace/template-catalog.ts.
+   *
+   * `engine` is the STAGING lane, not the preview lane. A mobile-only workspace
+   * still boots on the web lane's container :3000 — `bootPreviewBestEffort`
+   * runs `expo start --web --port 3000` for it, exactly as `finalizeGeneration`
+   * does for a mobile-only generation. Container :3001 belongs to the mobile
+   * half of a DUAL project and nothing here stages one.
+   */
+  opts: { template?: string; engine?: Lane } = {},
 ): Promise<{
   containerId: string;
   containerIp: string;
@@ -184,6 +200,16 @@ export async function provisionDevWorkspace(
   claimMs: number;
   stageMs: number;
   bootMs: number;
+  /**
+   * What `provisionAppDatabase` decided during the boot: `true` for a verified
+   * Neon branch whose DSN reached the app, `false` for a template with no
+   * schema OR one that could not be provisioned, `null` when another worker
+   * held the lock. The caller pairs it with the template to tell "did not want
+   * a database" apart from "wanted one and did not get one" — which is the
+   * whole difference between a `web-blank` workspace and a `web-crud-db` one on
+   * a host with no NEON_API_KEY.
+   */
+  dbProvisioned: boolean | null;
 }> {
   if (!deps.warmPool) {
     throw new Error('provisionDevWorkspace: warm pool not configured');
@@ -221,18 +247,39 @@ export async function provisionDevWorkspace(
   const t1 = Date.now();
   const staged = await deps.stageStarterTemplate(
     containerId,
-    'web',
+    opts.engine ?? 'web',
     '/app',
     { projectId, runId },
     false,
     'standard',
     false,
+    opts.template,
   );
   const stageMs = Date.now() - t1;
   deps.log.info({ projectId, containerId, ...staged, stageMs }, 'dev_workspace_staged');
 
   const t2 = Date.now();
-  await deps.bootPreviewBestEffort(containerId, previewPort, projectId, '/app');
+  // Held on an object rather than in a `let`: the callback fires inside the
+  // boot, and TypeScript does not widen a `let` that is only ever assigned from
+  // a closure, so the value would read back as its initial `null` type.
+  const dbOutcome: { value: boolean | null } = { value: null };
+  await deps.bootPreviewBestEffort(
+    containerId,
+    previewPort,
+    projectId,
+    '/app',
+    // resume, backendPort, liveBackendTier, lane, forceRestart — all the
+    // defaults this call already had. Named explicitly only because the
+    // database callback sits behind them.
+    false,
+    undefined,
+    false,
+    undefined,
+    undefined,
+    (outcome) => {
+      dbOutcome.value = outcome.dbProvisioned;
+    },
+  );
   const bootMs = Date.now() - t2;
 
   const containerIp = await deps.reachableHost(containerId);
@@ -252,5 +299,13 @@ export async function provisionDevWorkspace(
     { projectId, containerId, containerIp, previewPort, claimMs, stageMs, bootMs },
     'dev_workspace_ready',
   );
-  return { containerId, containerIp, previewPort, claimMs, stageMs, bootMs };
+  return {
+    containerId,
+    containerIp,
+    previewPort,
+    claimMs,
+    stageMs,
+    bootMs,
+    dbProvisioned: dbOutcome.value,
+  };
 }

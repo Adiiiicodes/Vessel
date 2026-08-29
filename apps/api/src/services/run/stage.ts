@@ -164,6 +164,21 @@ export interface StagePhaseInput {
    * to bake defaults from) whatever template the motion/database rules picked.
    */
   readonly adminPanel?: boolean;
+  /**
+   * Stage THIS template, whatever the rules below would have derived. (T105.)
+   *
+   * The derivation — mobile lane, then admin panel, then motion level, then
+   * database need — is the right rule for a GENERATION, where nobody chose a
+   * template and the composer's answers are all there is to go on. It is the
+   * wrong rule for an IDE, where the user picked one off a card, and it cannot
+   * reach `web-dashboard` or `mobile-backend` at all. So `POST /workspaces`
+   * supplies the name it validated against the catalogue
+   * (services/workspace/template-catalog.ts) and the derivation is skipped.
+   *
+   * Optional, and every existing call site omits it: with no template supplied
+   * this function behaves exactly as it did before.
+   */
+  readonly template?: string;
 }
 
 /** What the stage phase reports back. */
@@ -211,7 +226,8 @@ export async function runStagePhase(
     const motionDowngradedForDatabase = adminPanel && motionLevel === '3d';
     const stagingMotionLevel: MotionLevel = motionDowngradedForDatabase ? 'animated' : motionLevel;
     const template =
-      engine === 'mobile'
+      input.template ??
+      (engine === 'mobile'
         ? 'mobile-expo'
         : adminPanel
           ? 'web-crud-db'
@@ -219,7 +235,7 @@ export async function runStagePhase(
             ? 'web-experience'
             : needsDatabase
               ? 'web-crud-db'
-              : 'web-blank';
+              : 'web-blank');
     const src = `/opt/resources/templates/${template}`;
     // Two independent steps:
     //  1. Copy the template SOURCE only when the dir is greenfield (no
