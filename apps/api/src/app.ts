@@ -36,6 +36,7 @@ import { registerPreviewRoutes } from './services/preview/routes/index.js';
 import { registerBillingRoutes } from './services/billing/routes/index.js';
 import { registerUsageRoutes } from './services/usage/routes/index.js';
 import { registerGitHubRoutes } from './services/github/routes/index.js';
+import { registerScmRoutes } from './services/scm/routes/index.js';
 import { registerFigmaRoutes } from './services/figma/routes/index.js';
 import { registerProjectRoutes } from './services/project/routes/index.js';
 import { registerApkBuildRoutes } from './services/apk/routes/index.js';
@@ -272,6 +273,10 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(registerBillingRoutes);
   await app.register(registerUsageRoutes);
   await app.register(registerGitHubRoutes);
+  // Source control (T109). `/workspaces/:id/scm*` for the browser and
+  // `/internal/workspaces/:id/scm/push` for the realtime hub — one service, one
+  // ownership rule, and the pre-push secret scan in front of both.
+  await app.register(registerScmRoutes);
   await app.register(registerFigmaRoutes);
   await app.register(registerProjectRoutes);
   // On-demand APK build (mobile projects) — dedicated build worker + MinIO delivery.

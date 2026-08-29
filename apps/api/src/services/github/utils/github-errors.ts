@@ -2,6 +2,29 @@
 
 import { AppError } from '@vessel/shared';
 
+/**
+ * The DEPLOYMENT has no GitHub App at all — no `GITHUB_APP_ID`, or no private
+ * key to sign its JWT with.
+ *
+ * Distinct from {@link GitHubNotConnectedError}, and the distinction is the
+ * whole reason this class exists (T109). "You have not connected your GitHub
+ * account" is the user's to fix in thirty seconds; "this platform has no GitHub
+ * App" is nobody's but the operator's, and telling somebody to connect an
+ * account to an integration that does not exist sends them looking for a
+ * settings page that cannot help them. The two answer with different HTTP
+ * statuses for the same reason: 422 asks the caller to act, 503 says the
+ * capability is missing.
+ */
+export class GitHubNotConfiguredError extends Error {
+  constructor(
+    message = 'GitHub is not configured on this deployment: there is no GitHub App to ' +
+      'authenticate with. Everything else about this workspace is unaffected.',
+  ) {
+    super(message);
+    this.name = 'GitHubNotConfiguredError';
+  }
+}
+
 export class GitHubNotConnectedError extends Error {
   constructor(message = 'No active GitHub installation found. Please connect your GitHub account.') {
     super(message);
