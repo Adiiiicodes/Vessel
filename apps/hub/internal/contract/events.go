@@ -86,6 +86,19 @@ const (
 	// three, and the reply is a STREAM rather than a single result frame.
 	ClientAssistRequest = "assist:request"
 	ClientAssistCancel  = "assist:cancel"
+
+	// Source control (T109). Served by `docker exec git` inside the workspace
+	// container — see internal/vcs for why the agent's own `/vcs` group is not
+	// relayed to. `vcs:push` is forwarded to the API, which holds the
+	// credential and runs the pre-push secret scan; the hub holds neither.
+	ClientVcsStatus   = "vcs:status"
+	ClientVcsDiff     = "vcs:diff"
+	ClientVcsStage    = "vcs:stage"
+	ClientVcsUnstage  = "vcs:unstage"
+	ClientVcsCommit   = "vcs:commit"
+	ClientVcsBranches = "vcs:branches"
+	ClientVcsCheckout = "vcs:checkout"
+	ClientVcsPush     = "vcs:push"
 )
 
 // Server → client event names. Mirrors ServerEvents.
@@ -140,6 +153,17 @@ const (
 	ServerAssistChunk = "assist:chunk"
 	ServerAssistDone  = "assist:done"
 	ServerAssistError = "assist:error"
+
+	// Source control (T109). The three reads answer the requester; `vcs:changed`
+	// is the room's refresh signal after every mutation, and `vcs:committed` and
+	// `vcs:pushed` carry the result to the room because it is everybody's.
+	ServerVcsStatus    = "vcs:status"
+	ServerVcsDiff      = "vcs:diff"
+	ServerVcsBranches  = "vcs:branches"
+	ServerVcsCommitted = "vcs:committed"
+	ServerVcsPushed    = "vcs:pushed"
+	ServerVcsChanged   = "vcs:changed"
+	ServerVcsError     = "vcs:error"
 
 	ServerError = "error"
 )
@@ -220,6 +244,14 @@ var ClientEvents = []string{
 	ClientWorkspaceStatus,
 	ClientAssistRequest,
 	ClientAssistCancel,
+	ClientVcsStatus,
+	ClientVcsDiff,
+	ClientVcsStage,
+	ClientVcsUnstage,
+	ClientVcsCommit,
+	ClientVcsBranches,
+	ClientVcsCheckout,
+	ClientVcsPush,
 }
 
 // ServerEvents enumerates every server → client event name.
@@ -264,6 +296,13 @@ var ServerEvents = []string{
 	ServerAssistChunk,
 	ServerAssistDone,
 	ServerAssistError,
+	ServerVcsStatus,
+	ServerVcsDiff,
+	ServerVcsBranches,
+	ServerVcsCommitted,
+	ServerVcsPushed,
+	ServerVcsChanged,
+	ServerVcsError,
 	ServerError,
 }
 

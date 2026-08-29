@@ -44,6 +44,7 @@ import (
 	"vessel/apps/hub/internal/pty"
 	"vessel/apps/hub/internal/search"
 	"vessel/apps/hub/internal/store/pg"
+	"vessel/apps/hub/internal/vcs"
 	"vessel/apps/hub/internal/voice"
 	"vessel/apps/hub/internal/ws"
 )
@@ -288,6 +289,16 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		"source", cfg.SearchSource, "result_cap", search.ResultCap,
 		"agent_find_limit", search.AgentFindLimit)
 
+	// Source control (T109). It shares the filesystem service's container
+	// resolver and exec path for the same reason search does — one cache, one
+	// place the docker CLI is named — and it does NOT share the agent client,
+	// because it never uses one: the agent's `/vcs` group cannot express the
+	// staged/unstaged split, so every git command here goes through
+	// `docker exec -u vessel`. internal/vcs's package comment carries the whole
+	// argument. The PUSH is forwarded to the API (below), which is where the
+	// GitHub credential and the pre-push secret scan live.
+	identity := vcs.NewIdentity(pool, log)
+
 	log.Info("workspace filesystem ready",
 		"tree_source", cfg.FSTreeSource, "read_source", cfg.FSReadSource,
 		"agent_port", cfg.AgentPort, "docker", cfg.DockerBin, "exec_user", cfg.SandboxUser,
@@ -402,6 +413,32 @@ func run(cfg *config.Config, log *slog.Logger) error {
 			"expected_from", "infra/compose/env/api.env", "url", cfg.APIInternalURL)
 	}
 
+	// The push forwarder. Same secret, same actor header, its own deadline: a
+	// push is a scan plus a network round trip to GitHub, where a resume is a
+	// container start, and one timeout cannot honestly serve both.
+	pusher := vcs.NewPushClient(vcs.PushClientOptions{
+		BaseURL: cfg.APIInternalURL,
+		Secret:  cfg.InternalSecret,
+		Log:     log,
+	})
+	sourceControl := vcs.New(vcs.Options{Backend: files, Log: log})
+	if pusher.Configured() {
+		sourceControl = vcs.New(vcs.Options{Backend: files, Pusher: pusher, Log: log})
+	} else {
+		// SAID ONCE, AT WARN, AND SAYING WHAT IT COSTS. Seven of the eight
+		// `vcs:*` events still work — status, diff, staging, commit, branches —
+		// because none of them needs a credential. Only the push is off, and it
+		// answers `push_unavailable` rather than failing silently.
+		log.Warn("NO INTERNAL_SHARED_SECRET: `vcs:push` is DISABLED. "+
+			"Status, diff, staging, commits and branches are unaffected — none of "+
+			"them leaves the container.",
+			"expected_from", "infra/compose/env/api.env", "url", cfg.APIInternalURL)
+	}
+	log.Info("source control ready",
+		"transport", "docker exec (the agent's /vcs cannot split index from worktree)",
+		"exec_user", cfg.SandboxUser, "change_cap", vcs.MaxChanges,
+		"diff_cap_bytes", vcs.MaxDiffBytes, "push", pusher.Configured())
+
 	beats := heartbeat.New(heartbeat.Driver{
 		Engine:   lifecycle,
 		Hub:      h,
@@ -422,6 +459,8 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		Collab:         relay,
 		Notes:          notes,
 		Terminals:      terminals,
+		VCS:            sourceControl,
+		Identity:       identity,
 		Log:            log,
 		OriginPatterns: cfg.OriginPatterns(),
 		Heartbeat:      beats.Beat,

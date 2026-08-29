@@ -272,6 +272,16 @@ export const ClientEvents = {
   // Assistant
   AssistRequest: 'assist:request',
   AssistCancel: 'assist:cancel',
+
+  // Source control (T109)
+  VcsStatus: 'vcs:status',
+  VcsDiff: 'vcs:diff',
+  VcsStage: 'vcs:stage',
+  VcsUnstage: 'vcs:unstage',
+  VcsCommit: 'vcs:commit',
+  VcsBranches: 'vcs:branches',
+  VcsCheckout: 'vcs:checkout',
+  VcsPush: 'vcs:push',
 } as const;
 
 export type ClientEventName = (typeof ClientEvents)[keyof typeof ClientEvents];
@@ -340,6 +350,15 @@ export const ServerEvents = {
   AssistChunk: 'assist:chunk',
   AssistDone: 'assist:done',
   AssistError: 'assist:error',
+
+  // Source control (T109)
+  VcsStatus: 'vcs:status',
+  VcsDiff: 'vcs:diff',
+  VcsBranches: 'vcs:branches',
+  VcsCommitted: 'vcs:committed',
+  VcsPushed: 'vcs:pushed',
+  VcsChanged: 'vcs:changed',
+  VcsError: 'vcs:error',
 
   // Generic
   Error: 'error',
@@ -1034,6 +1053,256 @@ export interface ErrorPayload {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Source control (T109)
+//
+// SERVED BY `git` INSIDE THE WORKSPACE CONTAINER, not by the agent. The
+// workspace agent has a `/vcs` group, and it is deliberately not used: its
+// `FileStatus` schema is `{file, additions, deletions, status}` with no index
+// field at all, and its diff is `git diff HEAD` — the index and the worktree
+// merged. Relaying to it would answer a SPLIT question with a MERGED answer.
+// apps/hub/internal/vcs/vcs.go carries the full argument.
+//
+// THE PUSH IS THE ONE EVENT THE HUB DOES NOT PERFORM. It forwards to the API,
+// which owns the GitHub token layer and runs the pre-push secret scan; the hub
+// holds no credential and relays the result. See `VcsErrorPayload.findings`.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * What happened to one path.
+ *
+ * `untracked` is its own state rather than an `added` with a flag, because git
+ * treats an untracked file as absent from the index entirely — a UI that grouped
+ * it with a staged addition would offer "unstage" for a file that was never
+ * staged. `conflicted` is likewise neither staged nor unstaged: it has to be
+ * resolved before either verb means anything.
+ */
+export type VcsFileState =
+  | 'added'
+  | 'modified'
+  | 'deleted'
+  | 'renamed'
+  | 'copied'
+  | 'typechange'
+  | 'untracked'
+  | 'conflicted';
+
+/** One changed path. */
+export interface VcsChange {
+  /** Workspace-relative, never absolute — the spelling `file:read` accepts. */
+  path: string;
+  state: VcsFileState;
+  /** Where a rename or a copy came from. Absent otherwise. */
+  from?: string;
+}
+
+/** Which `vcs:*` operation a frame is about. */
+export type VcsOperation =
+  | 'status'
+  | 'diff'
+  | 'stage'
+  | 'unstage'
+  | 'commit'
+  | 'branches'
+  | 'checkout'
+  | 'push';
+
+// ── Client → server ──────────────────────────────────────────────────────────
+
+/** Ask for the working tree. Answered with `vcs:status`, to the asker only. */
+export interface VcsStatusRequestPayload {
+  workspaceId: string;
+}
+
+/**
+ * One path's patch. `staged: true` asks the INDEX (`git diff --cached`) and the
+ * default asks the WORKING TREE (`git diff`); a file can have both at once and
+ * the two are different diffs, which is why this is a flag and not a mode.
+ */
+export interface VcsDiffRequestPayload {
+  workspaceId: string;
+  path: string;
+  staged?: boolean;
+}
+
+/** Add paths to the index. An explicit list — there is no "stage everything"
+ *  event, because the client already knows every path it is showing. */
+export interface VcsStagePayload {
+  workspaceId: string;
+  paths: string[];
+}
+
+export interface VcsUnstagePayload {
+  workspaceId: string;
+  paths: string[];
+}
+
+/**
+ * Commit the index.
+ *
+ * NO AUTHOR FIELD, deliberately. The server attributes the commit to the
+ * CONNECTED USER — their handle and the email on their profile — and falls back
+ * to `vessel <agent@vessel.local>` when the profile carries no address. A client
+ * that could name the author could name somebody else.
+ */
+export interface VcsCommitPayload {
+  workspaceId: string;
+  message: string;
+}
+
+export interface VcsBranchesRequestPayload {
+  workspaceId: string;
+}
+
+/** Switch branches. `create: true` is `git switch -c`. */
+export interface VcsCheckoutPayload {
+  workspaceId: string;
+  branch: string;
+  create?: boolean;
+}
+
+/** Push. Both fields default server-side to the branch's own upstream. */
+export interface VcsPushRequestPayload {
+  workspaceId: string;
+  remote?: string;
+  branch?: string;
+}
+
+// ── Server → client ──────────────────────────────────────────────────────────
+
+/**
+ * The working tree, split the way git splits it.
+ *
+ * THREE LISTS, NOT ONE WITH A FLAG. A path can be in `staged` AND in `unstaged`
+ * at once — stage a file, edit it again, and the index and the worktree disagree
+ * about it. A single list with a boolean cannot describe that, and a client
+ * built on one shows the second edit as if it were already staged.
+ */
+export interface VcsStatusPayload {
+  workspaceId: string;
+  /** False when `/app` is not a git repository. The other fields are then empty
+   *  rather than absent, and this is a state to render, not an error. */
+  repository: boolean;
+  /** The current branch, or null on a detached HEAD. */
+  branch: string | null;
+  /** `origin/main`, or null when the branch tracks nothing. */
+  upstream: string | null;
+  /** Commits this branch has that its upstream does not. 0 with no upstream. */
+  ahead: number;
+  behind: number;
+  /** True before the first commit — git calls it `(initial)`. */
+  unborn: boolean;
+  staged: VcsChange[];
+  unstaged: VcsChange[];
+  untracked: VcsChange[];
+  /** A list hit the server's cap and there were more. */
+  truncated: boolean;
+  durationMs: number;
+}
+
+export interface VcsDiffPayload {
+  workspaceId: string;
+  path: string;
+  staged: boolean;
+  /** A unified diff, git's own output. Empty means no change on this side. */
+  diff: string;
+  /** True when git reported the file as binary; `diff` is then its one-liner. */
+  binary: boolean;
+  /** The patch hit the server's size cap and was cut. */
+  truncated: boolean;
+}
+
+/** One local branch. Remote-tracking refs are NOT listed: nobody can commit to
+ *  one, and offering it would detach the HEAD of whoever picked it. */
+export interface VcsBranch {
+  name: string;
+  current: boolean;
+  upstream: string | null;
+}
+
+export interface VcsBranchesPayload {
+  workspaceId: string;
+  branches: VcsBranch[];
+  /** The branch HEAD is on, or null on a detached HEAD. */
+  current: string | null;
+}
+
+/** Broadcast to the whole room after a commit, because the sha and the subject
+ *  are what a collaborator needs and four peers each running `git log` for one
+ *  fact the server already holds is four container executions. */
+export interface VcsCommittedPayload {
+  workspaceId: string;
+  sha: string;
+  subject: string;
+  /** `Name <email>`, as git recorded it. */
+  author: string;
+  /** `profile` when it came from the committer's account, `default` when it did
+   *  not — so a reader can tell an attributed commit from a fallback one. */
+  authorSource: 'profile' | 'default';
+  filesChanged: number;
+  by: ActorRef;
+}
+
+/** One thing the API's pre-push scan found. `preview` is REDACTED and never
+ *  carries the matched value — a scan whose report is itself a leak is worse
+ *  than no scan. */
+export interface VcsSecretFinding {
+  path: string;
+  line: number;
+  /** The rule that fired, e.g. `private_key`, `github_token`, `env_assignment`. */
+  rule: string;
+  preview: string;
+}
+
+export interface VcsPushedPayload {
+  workspaceId: string;
+  remote: string;
+  branch: string;
+  /** The ref that moved on the remote, e.g. `refs/heads/main`. */
+  remoteRef: string;
+  sha: string;
+  forced: boolean;
+  /** How many changed files the pre-push scan read. Reported so a push that
+   *  scanned nothing is visible rather than reassuring. */
+  scanned: number;
+  by: ActorRef;
+}
+
+/**
+ * Something changed the repository. Broadcast after every mutation, to the
+ * WHOLE room including the actor.
+ *
+ * Including the actor is the opposite of `file:changed`, which excludes its
+ * sender because an echo would apply the same keystroke twice. This frame
+ * carries no state to apply — only "ask again" — so excluding the actor would
+ * give a client two refresh paths and let the rarer one rot.
+ */
+export interface VcsChangedPayload {
+  workspaceId: string;
+  operation: VcsOperation;
+  by: ActorRef;
+}
+
+/**
+ * A refusal, to the requester alone.
+ *
+ * Its own event rather than `file:error`: a source-control refusal is not a
+ * filesystem one, its `operation` vocabulary is different, and `SECRET_DETECTED`
+ * carries a findings list that `file:error`'s shape has nowhere to put. And a
+ * refusal names files and line numbers in somebody's working tree — broadcasting
+ * it would tell the room what a colleague nearly pushed.
+ */
+export interface VcsErrorPayload {
+  operation: VcsOperation;
+  /** Stable, e.g. `not_a_repository`, `nothing_staged`, `invalid_branch`,
+   *  `SECRET_DETECTED`, `GITHUB_NOT_CONFIGURED`. */
+  code: string;
+  message: string;
+  /** Present ONLY on `SECRET_DETECTED`. A clean scan produces `vcs:pushed`. */
+  findings?: VcsSecretFinding[];
+  retryable: boolean;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Name → payload maps
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -1074,6 +1343,14 @@ export type ClientPayloads = {
   'workspace:status': WorkspaceStatusRequestPayload;
   'assist:request': AssistRequestPayload;
   'assist:cancel': AssistCancelPayload;
+  'vcs:status': VcsStatusRequestPayload;
+  'vcs:diff': VcsDiffRequestPayload;
+  'vcs:stage': VcsStagePayload;
+  'vcs:unstage': VcsUnstagePayload;
+  'vcs:commit': VcsCommitPayload;
+  'vcs:branches': VcsBranchesRequestPayload;
+  'vcs:checkout': VcsCheckoutPayload;
+  'vcs:push': VcsPushRequestPayload;
 };
 
 export type ServerPayloads = {
@@ -1117,6 +1394,13 @@ export type ServerPayloads = {
   'assist:chunk': AssistChunkPayload;
   'assist:done': AssistDonePayload;
   'assist:error': AssistErrorPayload;
+  'vcs:status': VcsStatusPayload;
+  'vcs:diff': VcsDiffPayload;
+  'vcs:branches': VcsBranchesPayload;
+  'vcs:committed': VcsCommittedPayload;
+  'vcs:pushed': VcsPushedPayload;
+  'vcs:changed': VcsChangedPayload;
+  'vcs:error': VcsErrorPayload;
   error: ErrorPayload;
 };
 

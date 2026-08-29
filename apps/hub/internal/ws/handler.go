@@ -176,6 +176,18 @@ type Handler struct {
 	// the two assist events with `not_implemented`.
 	Assist AssistService
 
+	// VCS answers the eight `vcs:*` events — status, diff, staging, commit,
+	// branches and push — by running git inside the workspace container (T109).
+	// See vcs.go. Nil answers all eight with `not_implemented`, which is what
+	// every hub before this milestone did.
+	VCS VCSService
+
+	// Identity resolves the connected user's git author for a commit. Nil
+	// attributes every commit to `vessel <agent@vessel.local>`, which is the
+	// identity the staging commit already uses — a fallback, never a fabricated
+	// address that looks like somebody's real one.
+	Identity CommitIdentity
+
 	ReadLimit int64
 }
 
@@ -461,6 +473,10 @@ func (h *Handler) route(ctx context.Context, c *hub.Client, env contract.Envelop
 		h.handleLifecycle(ctx, c, env, log)
 	case contract.ClientAssistRequest, contract.ClientAssistCancel:
 		h.handleAssist(ctx, c, env, log)
+	case contract.ClientVcsStatus, contract.ClientVcsDiff,
+		contract.ClientVcsStage, contract.ClientVcsUnstage, contract.ClientVcsCommit,
+		contract.ClientVcsBranches, contract.ClientVcsCheckout, contract.ClientVcsPush:
+		h.handleVCS(ctx, c, env, log)
 	default:
 		// Every remaining client event needs something this milestone does not
 		// have: a filesystem, a pty, a container. Answering `not_implemented`
