@@ -20,12 +20,13 @@
 // alone, so nothing about the old behaviour changed.
 //
 // T105 added `POST /` — the first authenticated route in this platform that
-// brings a workspace into existence. See workspace.service.ts for what it does
-// and why it blocks while it does it.
+// brings a workspace into existence. It blocked for as long as the boot took;
+// T108 made it answer at once and provision behind the response. See
+// workspace.service.ts (`begin`) for the argument, and the route below for the
+// two things that had to move to make it safe.
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { hasWorkspaceAccess } from '../../team/membership.js';
-import { signPreviewToken } from '../../../utils/preview-token.util.js';
 import { WorkspaceRepository } from '../workspace.repository.js';
 import {
   WorkspaceCreateError,
@@ -34,8 +35,9 @@ import {
   type FirstRunStarter,
 } from '../workspace.service.js';
 import {
+  CreateWorkspaceAcceptedResponseSchema,
   CreateWorkspaceBodySchema,
-  CreateWorkspaceResponseSchema,
+  WorkspaceAnalysisResponseSchema,
   WorkspaceListResponseSchema,
   type CreateWorkspaceBody,
 } from '../types/workspace.dto.js';
@@ -49,9 +51,6 @@ import {
  * a lie the response could not be corrected from.
  */
 const TURNS_ROUTE = '/threads/:id/turns';
-
-/** How long a minted preview token is good for. Matches the dev route's hour. */
-const PREVIEW_TOKEN_TTL_MS = 60 * 60 * 1000;
 
 export async function workspaceRoutes(fastify: FastifyInstance): Promise<void> {
   const repo = new WorkspaceRepository(fastify.db);
@@ -105,28 +104,48 @@ export async function workspaceRoutes(fastify: FastifyInstance): Promise<void> {
 
   // ─── POST /workspaces ────────────────────────────────────────────────────
   //
-  // 201, AND IT TAKES MINUTES. Every other creating route in this service
-  // answers immediately and lets a client watch the work; this one blocks,
-  // deliberately, because its whole result is a preview that answers. A 201
-  // sent while the dev server is still compiling would hand back a URL that
-  // 503s, which is the state the proxy's interstitial exists to paper over on a
-  // WAKE and is not an honest answer on a CREATE. `.agent/memory.md` has the
-  // measured numbers: ~1.6 s of platform work and two to three minutes of
-  // `next dev`'s first compile.
+  // 202, IN MILLISECONDS. The row is written, its id goes back, and the claim,
+  // the stage and the first `next dev` compile happen with nobody waiting.
+  //
+  // It used to be a 201 that took one to twelve minutes, on the argument that
+  // the whole result of a create is a preview that answers. The argument was
+  // wrong in a way only a live run shows: a request that long is a request a
+  // client LOSES, and losing it does not cancel anything. T105 measured three
+  // browser creates cancelled at four seconds with `ERR_NETWORK_CHANGED` and
+  // two more killed by a bare 502 when the API container was replaced under
+  // them — five workspaces built, five containers held, five ids nobody was
+  // ever told. The interstitial the workbench already renders while a container
+  // wakes is the same interstitial a fresh workspace needs, so there was never
+  // anything for the client to be protected from.
+  //
+  // TWO THINGS MOVE ACROSS THE RESPONSE and both are captured before it is
+  // sent. The `authorization` header, because Fastify may recycle `request`
+  // once the reply is flushed and the first turn has to be injected as the
+  // caller (see `firstRunStarter`); and the logger, taken off `fastify` rather
+  // than `request`, because a request-scoped logger outliving its request is
+  // exactly the kind of thing that works until it does not.
+  //
+  // THE BACKGROUND PROMISE IS VOIDED AND ALWAYS CAUGHT. `provision` marks the
+  // row `failed` with a reason before it rethrows, so by the time the rejection
+  // reaches this handler the durable record is already correct and there is
+  // nothing left to do with it but log it — but an uncaught rejection here
+  // would be an unhandled rejection on the event loop, which in this process is
+  // fatal.
   fastify.post<{ Body: CreateWorkspaceBody }>(
     '/',
     {
       preHandler: [fastify.authenticate],
       schema: {
         body: CreateWorkspaceBodySchema,
-        response: { 201: CreateWorkspaceResponseSchema },
+        response: { 202: CreateWorkspaceAcceptedResponseSchema },
       },
     },
     async (request, reply) => {
       const userId = request.userId!;
       const body = request.body;
+      const authorization = request.headers.authorization;
       try {
-        const result = await service.create({
+        const begun = await service.begin({
           userId,
           kind: body.kind,
           name: body.name,
@@ -134,41 +153,49 @@ export async function workspaceRoutes(fastify: FastifyInstance): Promise<void> {
           brief: body.brief,
           target: body.target,
           teamId: body.teamId ?? null,
-          ...(body.kind === 'brief'
-            ? { startFirstRun: firstRunStarter(request.headers.authorization) }
-            : {}),
+          source: body.source,
         });
 
-        // THE PREVIEW LANE IS PRIVATE, so the bare URL answers 401 and a client
-        // that only got that would report a broken workspace. Mint a token with
-        // the same signer the generation routes use rather than widening the
-        // lane — the point of a create that goes through the real substrate is
-        // to go through the controls, not around them.
-        const suffix = fastify.config.preview.hostSuffix;
-        const secret = fastify.config.docker.previewTokenSecret;
-        const base = suffix
-          ? `https://${result.previewPort}-${result.workspace.id}${suffix}/`
-          : null;
-        const previewToken = secret
-          ? signPreviewToken(
-              result.workspace.id,
-              userId,
-              Date.now() + PREVIEW_TOKEN_TTL_MS,
-              secret,
-            )
-          : null;
+        void service
+          .provision(begun, {
+            userId,
+            // A brief, or an import that came with one. `provision` decides
+            // whether there is a prompt at all; this only decides whether it has
+            // anything to start it WITH — and it needs the caller's own Bearer,
+            // captured above the response.
+            ...(begun.plan.brief ? { startFirstRun: firstRunStarter(authorization) } : {}),
+          })
+          .then((result) => {
+            fastify.log.info(
+              {
+                workspaceId: begun.workspace.id,
+                firstRun: result.firstRun,
+                database: result.database,
+                totalMs: result.timings.totalMs,
+              },
+              'workspace_background_provision_done',
+            );
+          })
+          .catch((err: unknown) => {
+            // Already recorded on the row by `provision`. Logged here so the
+            // reason is in the API's own log next to the request that asked
+            // for it, and swallowed here so it is not an unhandled rejection.
+            fastify.log.error(
+              { err, workspaceId: begun.workspace.id },
+              'workspace_background_provision_failed',
+            );
+          });
 
-        return reply.code(201).send({
-          workspace: result.workspace,
-          previewUrl: base,
-          previewUrlWithToken:
-            base && previewToken ? `${base}?preview_token=${previewToken}` : base,
-          previewPort: result.previewPort,
-          thread: result.thread,
-          run: result.run,
-          firstRun: result.firstRun,
-          database: result.database,
-          timings: result.timings,
+        return reply.code(202).send({
+          workspace: begun.workspace,
+          // Both null, and both DECLARED. See the schema: no container has been
+          // claimed yet, so there is no port to build a lane out of and no lane
+          // to sign a preview token against.
+          previewUrl: null,
+          previewUrlWithToken: null,
+          thread: begun.thread,
+          provisioning: true,
+          statusUrl: `/workspaces/${begun.workspace.id}/status`,
         });
       } catch (err) {
         if (err instanceof WorkspaceCreateError) {
@@ -209,6 +236,49 @@ export async function workspaceRoutes(fastify: FastifyInstance): Promise<void> {
     async (request, reply) => {
       const workspaces = await repo.listAccessible(request.userId!);
       return reply.send(workspaces);
+    },
+  );
+
+  // ─── GET /workspaces/:id/analysis ────────────────────────────────────────
+  //
+  // What one read of an imported repository found. Written once, by the
+  // provision that produced it; served whole here.
+  //
+  // 404 FOR A WORKSPACE THAT HAS NO ANALYSIS, which covers three genuinely
+  // different situations — the caller may not see this workspace, it was not
+  // imported, or it was imported by a build that predates this column — and
+  // collapsing them is the right answer for the first of the three. Whether a
+  // workspace exists is not something a caller without access learns by posting
+  // ids at this route, which is the rule every sibling gate in this service
+  // follows. The other two are distinguishable from `GET /workspaces/:id`
+  // anyway: it reports the kind.
+  //
+  // An EMPTY analysis is never invented. "We looked and found nothing" and "no
+  // one has looked" are different facts and a client that cannot tell them apart
+  // will render the first as the second.
+  fastify.get<{ Params: { id: string } }>(
+    '/:id/analysis',
+    {
+      preHandler: [fastify.authenticate],
+      schema: { response: { 200: WorkspaceAnalysisResponseSchema } },
+    },
+    async (request, reply) => {
+      const workspaceId = request.params.id;
+      if (!(await hasWorkspaceAccess(fastify.db, workspaceId, request.userId!))) {
+        return reply.code(404).send({ error: 'not_found' });
+      }
+      const { rows } = await fastify.db.query<{ import_analysis: unknown }>(
+        `SELECT import_analysis FROM workspaces WHERE id = $1`,
+        [workspaceId],
+      );
+      const analysis = rows[0]?.import_analysis;
+      if (!analysis) {
+        return reply.code(404).send({
+          error: 'no_analysis',
+          message: 'This workspace was not imported from a repository.',
+        });
+      }
+      return reply.send({ workspaceId, ...(analysis as Record<string, unknown>) });
     },
   );
 

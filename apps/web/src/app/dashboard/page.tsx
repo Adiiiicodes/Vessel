@@ -248,12 +248,26 @@ export default function DashboardPage() {
 
   // ── Create a workspace ─────────────────────────────────────────────
   //
-  // This provisions a REAL container: it claims one from the warm pool, stages
-  // the chosen template into the workspace volume and waits for the dev server
-  // to compile. One to four minutes, measured (T045/T046/T081/T105). There is
-  // no progress feed to subscribe to, so the dialog stays busy and says so.
+  // THE REQUEST IS SHORT NOW AND THE WORK IS NOT. `POST /workspaces` answers
+  // 202 with the row as soon as it exists; the container claim, the template
+  // stage and the first `next dev` compile happen behind it, and the workspace
+  // is `generating` for the one to four minutes that takes.
   //
-  // The team comes in the BODY now. It used to be a second call to
+  // So this navigates AT ONCE, to a workbench that already knows how to render
+  // a workspace with no container behind it yet: `usePreview` polls
+  // `/workspaces/:id/status` and `/sandbox/:id/readiness` every couple of
+  // seconds and shows the boot interstitial until the preview answers. That is
+  // the same screen a WOKEN workspace shows, and it is a better place to wait
+  // than a modal with a spinner in it — the file tree, the terminal and the
+  // agent panel all come up as they become available.
+  //
+  // Waiting here was not merely worse, it was unreliable: on this build host
+  // Chromium cancelled the blocking create four seconds in with
+  // `net::ERR_NETWORK_CHANGED` (claiming a container attaches a veth pair to
+  // the Docker bridge and the browser's network-change notifier fires), and
+  // every one of those clicks built a workspace whose id nobody ever learned.
+  //
+  // The team comes in the BODY. It used to be a second call to
   // `POST /teams/:id/workspaces/:id` after the fact, which could fail on its
   // own and leave a workspace created but not shared — a state the user was
   // told about and could do nothing with.
@@ -263,34 +277,24 @@ export default function DashboardPage() {
   // request failed is for this to say so.
   const handleCreate = useCallback(
     async (body: CreateWorkspaceRequest): Promise<void> => {
-      const pending = toast.loading(
-        'Provisioning a workspace — this boots a container and can take a couple of minutes.',
-      );
+      const pending = toast.loading('Creating a workspace…');
       try {
         const created = await api.post<CreateWorkspaceResponse>('/workspaces', body);
 
-        // Two things the response can say that the workspace's existence does
-        // not, and both of them change what the user should expect to find:
-        // whether the agent is already building, and whether the database-backed
-        // template actually got a database.
-        const notes: string[] = [];
-        if (created.firstRun === 'started') {
-          notes.push('the agent has started on your brief');
-        } else if (created.firstRun === 'deferred' || created.firstRun === 'failed') {
-          notes.push('the first agent run has not started — send the brief again in the panel');
-        }
-        if (created.database === 'unprovisioned') {
-          notes.push('no database was provisioned for it');
-        }
-
-        await loadAll();
+        // The list is refreshed but not WAITED for. The workspace's card should
+        // be on the dashboard when the user comes back to it; making the
+        // navigation wait on a list fetch would put a second request between
+        // the click and the page for no benefit the user can see.
+        void loadAll();
         toast.success(
-          notes.length ? `Workspace ready — ${notes.join('; ')}` : 'Workspace ready',
+          body.kind === 'brief'
+            ? 'Workspace created — it is booting, and the agent starts on your brief when it is up'
+            : 'Workspace created — it is booting now',
           { id: pending },
         );
         // The agent panel opens the workspace's thread on mount — a new
         // workspace has exactly one, and for a brief it is the thread the first
-        // run is writing into — so there is nothing to carry in the URL.
+        // run will write into — so there is nothing to carry in the URL.
         router.push(`/project/${created.workspace.id}`);
       } catch (err: unknown) {
         toast.error(messageOf(err, 'Could not create the workspace'), { id: pending });

@@ -54,14 +54,37 @@ export const CreateWorkspaceBodySchema = Type.Object(
     kind: Type.Union([
       Type.Literal('template'),
       Type.Literal('brief'),
-      // Accepted by the SCHEMA and refused by the HANDLER, on purpose. A 400
-      // from the schema says "kind must be one of template, brief" and reads as
-      // "import will never exist"; the handler's `import_not_supported` says
-      // which path is missing and what to do instead.
+      // T105 accepted this in the schema and refused it in the handler, with a
+      // sentence naming the path that would carry it. T108 is that path.
       Type.Literal('import'),
     ]),
     template: Type.Optional(TemplateIdSchema),
+    /**
+     * The brief for `kind: 'brief'`, and the OPTIONAL first instruction for
+     * `kind: 'import'` — where it is prefixed with the existing-code context so
+     * the agent extends the repository instead of scaffolding over it. An import
+     * with no brief starts no run and spends nothing.
+     */
     brief: Type.Optional(Type.String({ maxLength: 100_000 })),
+    /**
+     * Required for `kind: 'import'`.
+     *
+     * The URL is validated in the HANDLER rather than by a `format` here, so the
+     * refusal is one sentence naming what is accepted ("only public GitHub
+     * repositories") instead of ajv's report on a pattern. `additionalProperties:
+     * false` matches the outer body: a typo'd `ref` should be a 400, not a
+     * silently ignored field that clones the wrong branch.
+     */
+    source: Type.Optional(
+      Type.Object(
+        {
+          url: Type.String({ minLength: 1, maxLength: 500 }),
+          /** Absent means the remote's default branch, resolved at clone time. */
+          branch: Type.Optional(Type.String({ minLength: 1, maxLength: 250 })),
+        },
+        { additionalProperties: false },
+      ),
+    ),
     target: Type.Optional(
       Type.Union([Type.Literal('web'), Type.Literal('mobile'), Type.Literal('both')]),
     ),
@@ -98,6 +121,113 @@ export const CreatedWorkspaceSchema = Type.Object({
   rootPath: Type.String(),
   runConfig: RunConfigSchema,
   createdAt: Type.Union([Type.String(), Type.Null()]),
+});
+
+// ── GET /workspaces/:id/analysis (T108) ──────────────────────────────────────
+
+const ImportGapSchema = Type.Object({
+  code: Type.String(),
+  detail: Type.String(),
+});
+
+/**
+ * What one read of an imported repository found.
+ *
+ * `analysis` IS DELIBERATELY UNTYPED HERE, and it is the one place in this file
+ * that departs from "declare every field". It carries the static
+ * `AnalysisResult` — routes, client calls, tables, auth, ranked gaps, six nested
+ * shapes defined in `generation/types/partial-gen.types.ts` and capped at 300
+ * entries each. Restating that here would be a second definition of a contract
+ * that already has one, kept in sync by hand, whose only failure mode is
+ * fast-json-stringify silently dropping whichever field was forgotten. An
+ * unconstrained subtree is serialized with JSON.stringify, which is exactly what
+ * is wanted for a document read whole by one client.
+ *
+ * Everything ABOVE it is the summary a panel actually renders, and every one of
+ * those fields is declared.
+ */
+export const WorkspaceAnalysisResponseSchema = Type.Object({
+  workspaceId: Type.String(),
+  repo: Type.Object({
+    url: Type.String(),
+    fullName: Type.String(),
+    branch: Type.String(),
+    commit: Type.Union([Type.String(), Type.Null()]),
+  }),
+  fileCount: Type.Integer(),
+  /** How many container executions the read cost. One. */
+  execCount: Type.Integer(),
+  readMs: Type.Integer(),
+  analysisMs: Type.Integer(),
+  stack: Type.Object({
+    id: Type.String(),
+    label: Type.String(),
+    reason: Type.String(),
+    languages: Type.Array(Type.String()),
+    frameworks: Type.Array(Type.String()),
+    packageManager: Type.Union([Type.String(), Type.Null()]),
+    database: Type.Union([Type.String(), Type.Null()]),
+    styling: Type.Union([Type.String(), Type.Null()]),
+  }),
+  projectType: Type.String(),
+  scripts: Type.Object({
+    dev: Type.Optional(Type.String()),
+    build: Type.Optional(Type.String()),
+    typecheck: Type.Optional(Type.String()),
+    lint: Type.Optional(Type.String()),
+    test: Type.Optional(Type.String()),
+  }),
+  devServer: Type.Object({
+    command: Type.String(),
+    cwd: Type.String(),
+    expectedPort: Type.Integer(),
+    label: Type.String(),
+  }),
+  present: Type.Object({
+    routes: Type.Integer(),
+    clientCalls: Type.Integer(),
+    dbTables: Type.Integer(),
+    auth: Type.Union([Type.String(), Type.Null()]),
+    modules: Type.Array(Type.String()),
+  }),
+  gaps: Type.Array(ImportGapSchema),
+  analysis: Type.Any(),
+});
+
+/**
+ * WHAT `POST /workspaces` ACTUALLY ANSWERS, and it answers it in seconds.
+ *
+ * The create used to block until the dev server replied — one to twelve minutes
+ * — and the honest observation from T105 is that a request that long is a
+ * request a client can lose, after which the workspace exists, holds a
+ * container, and has an id nobody knows. So the row is written, the id goes
+ * out, and the boot happens behind it.
+ *
+ * `previewUrl` IS NULL HERE and it is declared rather than omitted, because the
+ * field is what a client would reach for and its absence would read as a bug in
+ * the response rather than as "there is no preview yet". There cannot be one: no
+ * container has been claimed at the moment this is sent, so no port has been
+ * assigned to build a URL out of. The same goes for `previewUrlWithToken` — a
+ * preview token is signed against a lane that does not exist yet.
+ *
+ * `provisioning: true` is the word the wire uses for a state the DATABASE calls
+ * `generating`. See `WorkspaceService.begin` for why no fifth status value was
+ * added to `workspaces_status_check` to make those two agree.
+ */
+export const CreateWorkspaceAcceptedResponseSchema = Type.Object({
+  workspace: CreatedWorkspaceSchema,
+  previewUrl: Type.Null(),
+  previewUrlWithToken: Type.Null(),
+  /** Always present: a workspace is created with the thread its agent panel opens. */
+  thread: Type.Object({ id: Type.String() }),
+  provisioning: Type.Boolean(),
+  /**
+   * Where to watch it come up. Named rather than left for the client to
+   * assemble, because the poll is now the only way anyone learns how the
+   * create went — and the hub's `workspace:status` frames say the same thing
+   * without a poll.
+   */
+  statusUrl: Type.String(),
 });
 
 /**

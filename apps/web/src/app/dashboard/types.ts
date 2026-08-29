@@ -146,9 +146,11 @@ export type WorkspaceTargetPlatform = 'web' | 'mobile' | 'both';
  * optional field has to be ABSENT, not empty. `buildCreateRequest` is what
  * guarantees that, and its unit test is what keeps it true.
  *
- * `kind: 'import'` is in the union because the API accepts it in the schema and
- * refuses it in the handler with `import_not_supported`, which says which path
- * is missing rather than implying it will never exist.
+ * `kind: 'import'` clones a public GitHub repository into the workspace instead
+ * of staging a template. `brief` is OPTIONAL for it: with one, the first agent
+ * turn runs against the existing code (the server prefixes it with what the
+ * analysis found, so the agent extends rather than scaffolds); without one, the
+ * workspace simply boots and waits.
  */
 export interface CreateWorkspaceRequest {
   name?: string;
@@ -157,6 +159,8 @@ export interface CreateWorkspaceRequest {
   brief?: string;
   target?: WorkspaceTargetPlatform;
   teamId?: string;
+  /** Required for `kind: 'import'`, and refused for every other kind. */
+  source?: { url: string; branch?: string };
 }
 
 /** `workspaces.run_config` — the dev command and the container-internal ports. */
@@ -182,30 +186,40 @@ export interface CreatedWorkspace {
   createdAt: string | null;
 }
 
+/**
+ * The 202 from `POST /workspaces`.
+ *
+ * IT ARRIVES IN MILLISECONDS AND THE WORKSPACE IS NOT BUILT YET. The create
+ * used to block for one to twelve minutes and answer 201 with a preview URL, a
+ * port, the first run's id and the timings; none of that can be known now,
+ * because none of it has happened when this is sent. What comes back is the
+ * only thing that is true at that moment — the row, its thread, and where to
+ * watch the rest.
+ *
+ * That is a strictly better trade for this page. The old response was one a
+ * browser on this build host could not reliably receive at all: claiming a
+ * container attaches a veth pair to the Docker bridge, Chromium's
+ * network-change notifier fires, and the in-flight POST is cancelled with
+ * `net::ERR_NETWORK_CHANGED` — three workspaces built for nobody, on three
+ * clicks, before this changed.
+ *
+ * `previewUrl` and `previewUrlWithToken` are declared and always null. The
+ * workbench mints its own preview token when the container is up; it never
+ * needed one from here.
+ */
 export interface CreateWorkspaceResponse {
   workspace: CreatedWorkspace;
-  /** The preview lane. PRIVATE — this URL alone answers 401. */
-  previewUrl: string | null;
-  /** The same lane with a signed preview token on it. */
-  previewUrlWithToken: string | null;
-  previewPort: number;
+  /** Always null: no container has been claimed, so there is no lane. */
+  previewUrl: null;
+  /** Always null: there is no lane to sign a token against yet. */
+  previewUrlWithToken: null;
   /**
    * Always present. The workspace is created with the thread its agent panel
-   * opens, which for a brief workspace is the thread the first run is in.
+   * opens, which for a brief workspace is the thread the first run will be in.
    */
   thread: { id: string };
-  /** The first run of a brief workspace, when one started. */
-  run: { id: string } | null;
-  /**
-   * `not_applicable` for a template workspace. `deferred` means the turns route
-   * is not in this build — the workspace is real and booted, but nothing is
-   * building in it yet.
-   */
-  firstRun: 'started' | 'deferred' | 'failed' | 'not_applicable';
-  /**
-   * `unprovisioned` is a NOTE, not a failure: a database-backed template still
-   * stages and boots without Neon configured, it just shows empty data.
-   */
-  database: 'none' | 'provisioned' | 'unprovisioned';
-  timings: { claimMs: number; stageMs: number; bootMs: number; totalMs: number };
+  /** Always true on a 202. The workspace is `generating` until the boot lands. */
+  provisioning: boolean;
+  /** `/workspaces/:id/status` — what the workbench already polls. */
+  statusUrl: string;
 }

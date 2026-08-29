@@ -1,5 +1,6 @@
-// Creating a workspace: what is refused, what is written, and what happens
-// when the container never boots. (T105.)
+// Creating a workspace: what is refused, what is written, what the caller is
+// told before any of it has happened, and what happens when the container never
+// boots. (T105, split into `begin`/`provision` by T108.)
 //
 // No database and no Docker here on purpose. Every one of these cases is a
 // decision the service makes BEFORE it claims a container — which template,
@@ -18,10 +19,13 @@ import {
   WorkspaceCreateError,
   WorkspaceService,
   checkCreateBudget,
+  firstTurnPrompt,
   type CreateLimiterRedis,
   type ProvisionResult,
+  type ResolvedPlan,
   type WorkspaceProvisioner,
 } from './workspace.service.js';
+import type { WorkspaceImportAnalysis } from '../ingestion/import-analysis.js';
 
 const WORKSPACE_ID = '11111111-1111-4111-8111-111111111111';
 const THREAD_ID = '22222222-2222-4222-8222-222222222222';
@@ -139,17 +143,18 @@ describe('WorkspaceService.plan', () => {
     h = harness();
   });
 
-  // The one kind the schema accepts and the handler does not. A schema-level
-  // rejection would say "kind must be template or brief", which reads as "there
-  // will never be an import"; this says which path is missing.
-  it('refuses an import with a code that names the missing path', () => {
+  // T105 refused this kind outright with `import_not_supported`, naming the path
+  // that would carry it. This is that path, and what is left to refuse is an
+  // import with nothing to import — which is a different code, and a 400 the
+  // caller can act on rather than a feature announcement.
+  it('refuses an import with no repository to import', () => {
     expect(() => h.service.plan({ userId: USER_ID, kind: 'import' })).toThrow(
       WorkspaceCreateError,
     );
     try {
       h.service.plan({ userId: USER_ID, kind: 'import' });
     } catch (err) {
-      expect((err as WorkspaceCreateError).code).toBe('import_not_supported');
+      expect((err as WorkspaceCreateError).code).toBe('missing_source');
       expect((err as WorkspaceCreateError).statusCode).toBe(400);
     }
   });
@@ -351,6 +356,7 @@ describe('WorkspaceService.create', () => {
 
   it('spends no budget on a request it was going to refuse anyway', async () => {
     const h = harness();
+    // An import with no `source` is refused in `plan`, before Redis is touched.
     await expect(
       h.service.create({ userId: USER_ID, kind: 'import' }),
     ).rejects.toBeInstanceOf(WorkspaceCreateError);
@@ -517,5 +523,379 @@ describe('WorkspaceService.create', () => {
       startFirstRun,
     });
     expect(startFirstRun).not.toHaveBeenCalled();
+  });
+});
+
+// ─── what the caller is told before the container exists ─────────────────────
+//
+// The half of the create that now answers the request. `begin` does everything
+// that can be decided without a container and stops; `provision` is the part
+// nobody waits for. The cases below are the ones that would otherwise only be
+// visible in a two-minute live run.
+
+describe('WorkspaceService.begin', () => {
+  it('answers with an id and a thread without claiming anything', async () => {
+    const h = harness();
+    const begun = await h.service.begin({
+      userId: USER_ID,
+      kind: 'template',
+      template: 'web-blank',
+    });
+
+    expect(begun.workspace.id).toBe(WORKSPACE_ID);
+    expect(begun.thread.id).toBe(THREAD_ID);
+    // The whole point: no warm container has been touched at the moment the
+    // response goes out.
+    expect(h.provision).not.toHaveBeenCalled();
+  });
+
+  // `generating`, not a fifth status value. `workspaces_status_check` already
+  // carries a word for "the platform is building this" and `ProjectStatusSchema`
+  // is a fast-json-stringify enum that 500s the whole project list on a value it
+  // has never heard of.
+  it('writes the row as generating, so nothing offers it as usable yet', async () => {
+    const h = harness();
+    await h.service.begin({ userId: USER_ID, kind: 'template', template: 'web-blank' });
+    const insert = h.query.mock.calls.find((c) => String(c[0]).includes('INSERT INTO workspaces'));
+    expect(String(insert?.[0])).toMatch(/'generating'/);
+    expect(String(insert?.[0])).not.toMatch(/'ready'/);
+  });
+
+  it('still refuses a team the caller is not in, before it writes anything', async () => {
+    const h = harness({ member: false });
+    await failsWith(
+      () =>
+        h.service.begin({
+          userId: USER_ID,
+          kind: 'template',
+          template: 'web-blank',
+          teamId: TEAM_ID,
+        }),
+      'team_not_found',
+      404,
+    );
+    expect(h.query.mock.calls.some((c) => String(c[0]).includes('INSERT'))).toBe(false);
+  });
+
+  // The budget protects the warm pool, and the warm pool is claimed by
+  // `provision`. Charging it in `begin` is still right: a caller that got a 202
+  // has already been promised a container.
+  it('spends the hourly budget at begin, not at provision', async () => {
+    const h = harness();
+    await h.service.begin({ userId: USER_ID, kind: 'template', template: 'web-blank' });
+    expect(h.redis.incr).toHaveBeenCalledTimes(1);
+  });
+
+  it('carries the resolved plan forward so the background never re-decides it', async () => {
+    const h = harness({ row: createdRow({ kind: 'generated', template: 'web-crud-db' }) });
+    const begun = await h.service.begin({
+      userId: USER_ID,
+      kind: 'brief',
+      brief: 'a recipe box where I can save recipes and search by ingredient',
+    });
+    expect(begun.plan.template).toBe('web-crud-db');
+    expect(begun.plan.brief).toMatch(/recipe box/);
+  });
+});
+
+describe('WorkspaceService.provision', () => {
+  it('flips the row to ready only from generating', async () => {
+    const h = harness();
+    const begun = await h.service.begin({
+      userId: USER_ID,
+      kind: 'template',
+      template: 'web-blank',
+    });
+    const out = await h.service.provision(begun, { userId: USER_ID });
+
+    const ready = h.query.mock.calls.find(
+      (c) => String(c[0]).includes('UPDATE workspaces') && String(c[0]).includes("'ready'"),
+    );
+    expect(ready).toBeDefined();
+    // Guarded, so a cancel or the stuck-generating janitor that made this row
+    // terminal while the boot ran is not walked back to healthy by a boot that
+    // landed afterwards.
+    expect(String(ready?.[0])).toMatch(/status = 'generating'/);
+    expect(out.workspace.status).toBe('ready');
+  });
+
+  it('marks the row failed and rethrows when the boot never lands', async () => {
+    const h = harness();
+    h.provision.mockRejectedValue(new Error('warm pool exhausted'));
+    const begun = await h.service.begin({
+      userId: USER_ID,
+      kind: 'template',
+      template: 'web-blank',
+    });
+    await failsWith(() => h.service.provision(begun, { userId: USER_ID }), 'provision_failed', 500);
+    const update = h.query.mock.calls.find(
+      (c) => String(c[0]).includes('UPDATE workspaces') && String(c[0]).includes("'failed'"),
+    );
+    expect(update).toBeDefined();
+    // And it never claims to be ready on the way out.
+    expect(
+      h.query.mock.calls.some(
+        (c) => String(c[0]).includes('UPDATE workspaces') && String(c[0]).includes("'ready'"),
+      ),
+    ).toBe(false);
+  });
+
+  it('starts the brief\'s first run after the boot, not before it', async () => {
+    const h = harness({ row: createdRow({ kind: 'generated' }) });
+    const order: string[] = [];
+    h.provision.mockImplementation(async () => {
+      order.push('boot');
+      return okProvision();
+    });
+    const begun = await h.service.begin({
+      userId: USER_ID,
+      kind: 'brief',
+      brief: 'a landing page for a bakery',
+    });
+    const out = await h.service.provision(begun, {
+      userId: USER_ID,
+      startFirstRun: async () => {
+        order.push('turn');
+        return { status: 'started', runId: 'run-9' };
+      },
+    });
+    expect(order).toEqual(['boot', 'turn']);
+    expect(out.firstRun).toBe('started');
+    expect(out.run).toEqual({ id: 'run-9' });
+  });
+
+  // `create` is what `POST /dev/workspaces` drives, and it has to keep meaning
+  // exactly what it meant: a workspace whose preview is already answering.
+  it('is what the blocking create is made of', async () => {
+    const h = harness();
+    const out = await h.service.create({
+      userId: USER_ID,
+      kind: 'template',
+      template: 'web-blank',
+    });
+    expect(out.containerId).toBe('c1');
+    expect(out.workspace.status).toBe('ready');
+    expect(out.timings.totalMs).toBeGreaterThanOrEqual(0);
+  });
+});
+
+// ─── importing a repository ──────────────────────────────────────────────────
+
+const ANALYSIS = (over: Partial<WorkspaceImportAnalysis> = {}): WorkspaceImportAnalysis =>
+  ({
+    repo: {
+      url: 'https://github.com/o/r',
+      fullName: 'o/r',
+      branch: 'main',
+      commit: 'a'.repeat(40),
+    },
+    fileCount: 42,
+    execCount: 1,
+    readMs: 120,
+    analysisMs: 30,
+    stack: {
+      id: 'vite',
+      label: 'React (TypeScript)',
+      reason: 'vite dependency',
+      languages: ['typescript'],
+      frameworks: ['react'],
+      packageManager: 'npm',
+      database: null,
+      styling: null,
+    },
+    projectType: 'frontend',
+    scripts: { dev: 'dev' },
+    devServer: { command: 'npm run dev', cwd: '/app', expectedPort: 3000, label: 'npm-dev' },
+    present: { routes: 0, clientCalls: 0, dbTables: 0, auth: null, modules: [] },
+    gaps: [],
+    analysis: {
+      stack: {
+        languages: ['typescript'],
+        frameworks: ['react'],
+        package_manager: 'npm',
+        database: null,
+        styling: null,
+        deploy_target: null,
+        confidence: 0.8,
+      },
+      project_type: 'frontend',
+      workspaces: [],
+      present: { routes: [], client_calls: [], db_schema: [], auth: null, modules: [] },
+      missing: [],
+      runtime: { ran: false, reason: 'static-only', services_started: [], health: [] },
+    },
+    ...over,
+  }) as WorkspaceImportAnalysis;
+
+describe('WorkspaceService.plan — import', () => {
+  const h = (): Harness => harness({ row: createdRow({ kind: 'imported', template: null }) });
+
+  it('accepts the shapes a person pastes and normalises them to one', () => {
+    for (const url of [
+      'https://github.com/vitejs/vite',
+      'https://github.com/vitejs/vite.git',
+      'git@github.com:vitejs/vite.git',
+    ]) {
+      const plan = h().service.plan({ userId: USER_ID, kind: 'import', source: { url } });
+      expect(plan.source).toEqual({
+        url: 'https://github.com/vitejs/vite',
+        repoFullName: 'vitejs/vite',
+      });
+      // The REPO's name, because that is what a person scans a dashboard for.
+      // A card titled with a URL is a card nobody can read.
+      expect(plan.title).toBe('vite');
+      expect(plan.template).toBeNull();
+      expect(plan.dbKind).toBe('imported');
+    }
+  });
+
+  it('refuses a host it cannot clone from, with a sentence rather than a pattern', () => {
+    const err = (() => {
+      try {
+        h().service.plan({
+          userId: USER_ID,
+          kind: 'import',
+          source: { url: 'https://gitlab.com/o/r' },
+        });
+        return null;
+      } catch (e) {
+        return e as WorkspaceCreateError;
+      }
+    })();
+    expect(err?.code).toBe('invalid_source_url');
+    expect(err?.message).toMatch(/public GitHub repositories/);
+  });
+
+  it('refuses a missing source and a branch the shell could not be trusted with', () => {
+    expect(() => h().service.plan({ userId: USER_ID, kind: 'import' })).toThrow(
+      /source\.url. is required/,
+    );
+    expect(() =>
+      h().service.plan({
+        userId: USER_ID,
+        kind: 'import',
+        source: { url: 'https://github.com/o/r', branch: 'main; rm -rf /' },
+      }),
+    ).toThrow(/branch/);
+  });
+
+  // The row goes in with no dev command because nobody has looked at the
+  // repository yet — `provision` fills it in from the analysis. `devCommand`
+  // must still be PRESENT: the migration's own predicate requires the key.
+  it('declares a run_config with the key present and the command unknown', () => {
+    const plan = h().service.plan({
+      userId: USER_ID,
+      kind: 'import',
+      source: { url: 'https://github.com/o/r' },
+    });
+    expect(plan.runConfig.devCommand).toBeNull();
+    expect(plan.runConfig.ports).toEqual([{ name: 'web', port: 3000, visibility: 'private' }]);
+    // An imported repository brings its own database or has none; reaching for
+    // Neon on its behalf would provision a branch nothing is wired to.
+    expect(plan.needsDatabase).toBe(false);
+  });
+});
+
+describe('WorkspaceService.provision — import', () => {
+  const h = (): Harness => harness({ row: createdRow({ kind: 'imported', template: null }) });
+
+  it('hands the repository to the provisioner instead of a template', async () => {
+    const t = h();
+    t.provision.mockResolvedValue(okProvision({ importAnalysis: ANALYSIS() }));
+    await t.service.create({
+      userId: USER_ID,
+      kind: 'import',
+      source: { url: 'https://github.com/o/r', branch: 'dev' },
+    });
+    expect(t.provision).toHaveBeenCalledWith(WORKSPACE_ID, USER_ID, {
+      engine: 'web',
+      importSource: {
+        url: 'https://github.com/o/r',
+        repoFullName: 'o/r',
+        branch: 'dev',
+      },
+    });
+  });
+
+  it('records the source on the row, and the analysis once it has one', async () => {
+    const t = h();
+    t.provision.mockResolvedValue(okProvision({ importAnalysis: ANALYSIS() }));
+    const out = await t.service.create({
+      userId: USER_ID,
+      kind: 'import',
+      source: { url: 'https://github.com/o/r' },
+    });
+
+    const insert = t.query.mock.calls.find((c) => String(c[0]).includes('INSERT INTO workspaces'));
+    const params = insert?.[1] as unknown[];
+    expect(params[7]).toBe('o/r');
+    // NULL, not "default": a word that is not a branch name has no business in
+    // a column that holds branch names. The clone resolves it.
+    expect(params[8]).toBeNull();
+
+    const persisted = t.query.mock.calls.find((c) => String(c[0]).includes('import_analysis'));
+    expect(persisted).toBeDefined();
+    // The dev command the rest of the platform reads — the resume path included
+    // — comes out of the analysis, not out of a guess made at insert time.
+    expect(String(persisted?.[0])).toMatch(/jsonb_set\(run_config, '\{devCommand\}'/);
+    expect((persisted?.[1] as unknown[])[3]).toBe('"npm run dev"');
+    expect(out.analysis?.repo.fullName).toBe('o/r');
+  });
+
+  it('starts no run, and spends nothing, for an import with no instruction', async () => {
+    const t = h();
+    t.provision.mockResolvedValue(okProvision({ importAnalysis: ANALYSIS() }));
+    const startFirstRun = vi.fn();
+    const out = await t.service.create({
+      userId: USER_ID,
+      kind: 'import',
+      source: { url: 'https://github.com/o/r' },
+      startFirstRun,
+    });
+    expect(startFirstRun).not.toHaveBeenCalled();
+    expect(out.firstRun).toBe('not_applicable');
+  });
+});
+
+// The failure this prevents is the expensive one: an agent given an instruction
+// in a workspace it has not read defaults to "build me this", and this workspace
+// is somebody's working repository.
+describe('the first turn in an imported workspace', () => {
+  const importPlan = (brief: string | null): ResolvedPlan => ({
+    template: null,
+    engine: 'web',
+    title: 'r',
+    dbKind: 'imported',
+    runConfig: { devCommand: null, ports: [] },
+    needsDatabase: false,
+    brief,
+    source: { url: 'https://github.com/o/r', repoFullName: 'o/r' },
+  });
+
+  it('puts the existing-code block in front of the instruction', () => {
+    const prompt = firstTurnPrompt(importPlan('add a footer'), ANALYSIS());
+    expect(prompt).toMatch(/^# Existing Codebase \(analysed — extend it, do NOT rebuild it\)/);
+    expect(prompt).toContain('o/r@main');
+    expect(prompt).toContain('# What you have been asked to do');
+    expect(prompt?.endsWith('add a footer')).toBe(true);
+  });
+
+  // That rule exists so the TS-only GATE can hold on code this platform
+  // generates. An imported repository is the user's and its language is theirs;
+  // the gate does not run here, so stating the rule would be an instruction with
+  // nothing behind it and a wrong answer in front of it.
+  it('does not tell the agent that every new file must be TypeScript', () => {
+    const prompt = firstTurnPrompt(importPlan('add a view'), ANALYSIS());
+    expect(prompt).not.toContain('every NEW file you create is TypeScript');
+    expect(prompt).toContain("this repository is the user's own".replace('this', 'this'));
+  });
+
+  it('leaves a brief workspace\'s prompt exactly as the user typed it', () => {
+    const plan: ResolvedPlan = { ...importPlan('a recipe box'), source: null, dbKind: 'generated' };
+    expect(firstTurnPrompt(plan, null)).toBe('a recipe box');
+  });
+
+  it('is null when there is nothing to say', () => {
+    expect(firstTurnPrompt(importPlan(null), ANALYSIS())).toBeNull();
   });
 });
