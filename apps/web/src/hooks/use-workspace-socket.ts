@@ -65,7 +65,9 @@ import {
 import { useWorkspaceStore } from '@/stores/workspace';
 
 /**
- * The `GET /projects/:id` body. The API still calls a workspace a project.
+ * The `GET /workspaces/:id` body. The route moved in T096; the FIELD names in
+ * it have not — `projectId`, `ProjectDetailResponse` — because renaming 2,484
+ * identifiers with no runtime effect is a separate task from moving a URL.
  *
  * IT IS THE PROJECT ROW, FLAT. This interface used to declare
  * `{ project: { projectId, name, teamId, type } }` — the shape of the platform
@@ -462,7 +464,7 @@ function buildHandlers(): Registration[] {
 /**
  * Connect to `workspaceId`, join it, and keep the store fed until unmount.
  *
- * Also does the pre-flight `GET /projects/:id`: the container's status decides
+ * Also does the pre-flight `GET /workspaces/:id`: the container's status decides
  * whether there is anything to connect TO, and opening a socket to an errored
  * workspace only produces a spinner that never resolves.
  */
@@ -499,7 +501,7 @@ export function useWorkspaceSocket(workspaceId: string): void {
       store().setConnection(isRetry ? 'reconnecting' : 'connecting');
 
       try {
-        const detail = await api.get<ProjectDetailResponse>(`/projects/${workspaceId}`);
+        const detail = await api.get<ProjectDetailResponse>(`/workspaces/${workspaceId}`);
         if (!mounted) return;
 
         store().setProject({

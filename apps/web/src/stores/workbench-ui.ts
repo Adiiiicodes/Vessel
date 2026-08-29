@@ -59,7 +59,7 @@ export interface WorkbenchUiStore {
   /**
    * True once the user has typed a port.
    *
-   * The workspace's declared port (from `GET /projects/:id/status`) is a better
+   * The workspace's declared port (from `GET /workspaces/:id/status`) is a better
    * default than 3000 and adopts itself when it arrives — but only while the
    * user has not chosen one, or a workspace reporting 3000 would silently undo
    * "show me 5173" on every poll.

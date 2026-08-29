@@ -62,14 +62,14 @@ describe('request() on 401', () => {
       // "Not implemented" stack for every assertion below.
       .mockImplementation(() => {});
 
-    await expect(client.api.get<{ projects: string[] }>('/projects')).resolves.toEqual({
+    await expect(client.api.get<{ projects: string[] }>('/workspaces')).resolves.toEqual({
       projects: ['p1'],
     });
 
     expect(seen.map((c) => c.url)).toEqual([
-      `${API}/projects`,
+      `${API}/workspaces`,
       `${API}/auth/refresh`,
-      `${API}/projects`,
+      `${API}/workspaces`,
     ]);
     expect(seen[2].auth).toBe('Bearer fresh-token');
     expect(localStorage.getItem('vessel-token')).toBe('fresh-token');
@@ -97,13 +97,13 @@ describe('request() on 401', () => {
       // "Not implemented" stack for every assertion below.
       .mockImplementation(() => {});
 
-    await expect(client.api.get('/projects')).rejects.toMatchObject({
+    await expect(client.api.get('/workspaces')).rejects.toMatchObject({
       status: 401,
       error: 'Session expired',
     });
 
     expect(urls.filter((u) => u === `${API}/auth/refresh`)).toHaveLength(1);
-    expect(urls.filter((u) => u === `${API}/projects`)).toHaveLength(2);
+    expect(urls.filter((u) => u === `${API}/workspaces`)).toHaveLength(2);
     expect(toLogin).toHaveBeenCalledTimes(1);
   });
 
@@ -127,7 +127,7 @@ describe('request() on 401', () => {
       // "Not implemented" stack for every assertion below.
       .mockImplementation(() => {});
 
-    await expect(client.api.get('/projects')).rejects.toMatchObject({ status: 401 });
+    await expect(client.api.get('/workspaces')).rejects.toMatchObject({ status: 401 });
 
     expect(calls).toContain(`POST ${API}/auth/logout`);
     expect(calls.filter((c) => c.endsWith('/auth/logout'))).toHaveLength(1);
@@ -163,7 +163,7 @@ describe('request() on 401', () => {
       .mockImplementation(() => {});
 
     const results = await Promise.allSettled([
-      client.api.get('/projects'),
+      client.api.get('/workspaces'),
       client.api.get('/teams/t1'),
     ]);
 

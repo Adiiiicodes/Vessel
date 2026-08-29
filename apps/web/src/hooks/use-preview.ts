@@ -11,7 +11,7 @@
  *
  * TWO ENDPOINTS, BECAUSE THEY ANSWER DIFFERENT QUESTIONS:
  *
- *   `GET /projects/:id/status`      — the project row and the container row:
+ *   `GET /workspaces/:id/status`    — the workspace row and the container row:
  *                                     `container.status`, `container.port` (the
  *                                     port the workspace actually declared) and
  *                                     `terminationReason`.
@@ -144,7 +144,7 @@ export function usePreview(workspaceId: string, enabled: boolean): PreviewStatus
 
       try {
         const status = await api.get<ProjectStatusResponse>(
-          `/projects/${workspaceId}/status`,
+          `/workspaces/${workspaceId}/status`,
         );
         if (cancelled) return;
         setProjectStatus(status.status);

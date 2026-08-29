@@ -8,7 +8,7 @@
  * - Provides typed request helpers
  *
  * Every path passed to these helpers is an API route as-is (`/auth/login`,
- * `/projects`, `/teams/:id`) — API_BASE_URL is the edge origin and carries no
+ * `/workspaces`, `/teams/:id`) — API_BASE_URL is the edge origin and carries no
  * prefix. See src/lib/constants.ts.
  */
 
@@ -332,7 +332,7 @@ async function request<T>(
     // `Access-Control-Allow-Origin` (never `*`, which the credentialed mode
     // forbids). The two hosts are same-SITE under `vessel.localhost`, so the
     // cookie's `SameSite=Lax` is satisfied, and its `Path=/auth` scope means it
-    // is never attached to `/teams`, `/projects` or `/workspaces` regardless.
+    // is never attached to `/teams` or `/workspaces` regardless.
     credentials: 'include',
     headers,
   });

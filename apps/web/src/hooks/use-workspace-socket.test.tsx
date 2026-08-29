@@ -20,7 +20,7 @@ import { useWorkspaceStore } from '@/stores/workspace';
 const harness = vi.hoisted(() => ({
   socket: null as FakeSocket | null,
   replace: (path: string) => void path,
-  // THE REAL `GET /projects/:id` BODY — the project row, flat. This stub used
+  // THE REAL `GET /workspaces/:id` BODY — the workspace row, flat. This stub used
   // to be `{projectId, name, teamId, type}` wrapped in a `project` key, which
   // is the shape of the platform apps/web was first built for and not the shape
   // apps/api sends (`ProjectDetailSchema`: `{id, title, status, engine,

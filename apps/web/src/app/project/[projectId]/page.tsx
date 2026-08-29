@@ -8,7 +8,8 @@
  * id out of the URL, open the connection, render the shell.
  *
  * The workspace id IS the project id. The REST API still calls the unit a
- * project (`GET /projects/:id`) and the socket contract calls it a workspace;
+ * project (the page route is still `/project/[projectId]`) and the socket
+ * contract calls it a workspace;
  * they name the same row.
  */
 

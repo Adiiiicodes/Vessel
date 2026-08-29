@@ -57,7 +57,7 @@ const LeaveDialog = forwardRef<LeaveDialogRef>((props, ref) => {
     setIsLeaving(true);
 
     try {
-      await api.post(`/projects/${projectId}/container/stop`, { pause: false });
+      await api.post(`/workspaces/${projectId}/container/stop`, { pause: false });
     } catch (error) {
       setIsLeaving(false);
       toast.error(

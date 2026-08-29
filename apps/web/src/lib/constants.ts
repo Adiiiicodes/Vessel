@@ -16,11 +16,11 @@ export const BASE_CLIENT_URL =
   process.env.NEXT_PUBLIC_CLIENT_URL || 'http://localhost:3000';
 
 /**
- * The edge origin of the TypeScript API — auth, projects, teams, workspaces.
+ * The edge origin of the TypeScript API — auth, workspaces, teams.
  *
  * There is no `/api` prefix any more: Caddy routes `api.vessel.localhost` to the
  * API directly, so the paths written at each call site (`/auth/login`,
- * `/projects`, `/teams/:id`, `/workspaces/:id/heartbeat`) are the API's own
+ * `/workspaces`, `/teams/:id`, `/workspaces/:id/heartbeat`) are the API's own
  * routes rather than routes-behind-a-prefix. The source platform pointed this
  * at `http://localhost:2000/api`.
  */

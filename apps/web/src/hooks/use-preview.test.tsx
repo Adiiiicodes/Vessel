@@ -2,7 +2,7 @@
  * Where the preview's boot state comes from — T088.
  *
  * Three endpoints, and the point of the hook is that it asks the right one for
- * each question. `GET /projects/:id/status` knows what the container row says
+ * each question. `GET /workspaces/:id/status` knows what the container row says
  * and which port the workspace declared; `GET /sandbox/:id/readiness` is the
  * only one that carries a REASON; `GET /sandbox/preview-token/:id` mints the
  * credential the private lane demands, and is not worth asking for before
