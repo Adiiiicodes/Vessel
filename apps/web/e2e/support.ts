@@ -40,7 +40,13 @@ import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 
-import { expect, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import {
+  expect,
+  type Browser,
+  type BrowserContext,
+  type Frame,
+  type Page,
+} from '@playwright/test';
 
 import {
   API_BASE,
@@ -637,4 +643,91 @@ export async function editorPaths(page: Page): Promise<string[]> {
       (editor.getModel()?.uri.toString() ?? '').replace('file:///app/', ''),
     );
   });
+}
+
+// ── the preview iframe, and a file opened by its path ────────────────────────
+//
+// Both of these existed as private helpers inside single specs — `frameHtml` in
+// `preview.spec.ts`, the explorer-click idiom copied between `editor.spec.ts`
+// and `agent.spec.ts`. T111 needs both against a workspace whose tree it does
+// not know in advance, so they move here rather than being copied a third time.
+
+/**
+ * The preview iframe's own frame, or `null` while it is not mounted.
+ *
+ * NOT `frameLocator`. The pane keys the iframe on `${reloadKey}:${src}`, so a
+ * reload, a port change or a path change REMOUNTS the element — and the frame
+ * is cross-origin (`<port>-<workspaceId>.live.vessel.localhost`) and
+ * re-navigates on every HMR update. A handle taken once and held is a handle
+ * pointing at a destroyed execution context. Every caller takes a fresh one.
+ */
+export async function previewFrame(page: Page): Promise<Frame | null> {
+  const handle = await page.$('[data-testid="preview-frame"]');
+  return (await handle?.contentFrame()) ?? null;
+}
+
+/** What the preview is actually showing, read from inside the frame. */
+export interface PreviewSnapshot {
+  title: string;
+  text: string;
+  html: string;
+}
+
+/**
+ * The preview's title, visible text and markup — or three empty strings while
+ * the frame is between navigations.
+ *
+ * The empty answer is deliberate and it is why every caller POLLS this rather
+ * than asserting on one reading: a frame that is mid-navigation throws
+ * "execution context was destroyed", which is a retry, not a failure. A page
+ * being rebuilt by a dev server does that several times a minute.
+ */
+export async function previewSnapshot(page: Page): Promise<PreviewSnapshot> {
+  const frame = await previewFrame(page);
+  if (!frame) return { title: '', text: '', html: '' };
+  try {
+    return await frame.evaluate(() => ({
+      title: document.title,
+      text: document.body?.innerText ?? '',
+      html: document.documentElement?.outerHTML ?? '',
+    }));
+  } catch {
+    return { title: '', text: '', html: '' };
+  }
+}
+
+/**
+ * Open one file in the editor, given only its workspace-relative path.
+ *
+ * There is no quick-open in this application — `commands/defaults.ts` has
+ * eighteen commands and none of them takes a path — so the only way in is the
+ * one a person has: expand each folder on the way down, then click the file.
+ * A spec that knows its fixture can click a single row; a spec driving a
+ * workspace an AGENT built cannot, because it learns the path at runtime.
+ *
+ * The activity-bar button is a TOGGLE, so it is pressed only when the explorer
+ * is not already showing — clicking it blind collapses the side bar half the
+ * time.
+ */
+export async function openFileByPath(page: Page, path: string): Promise<void> {
+  const explorer = page.getByTestId('activity-explorer');
+  if ((await explorer.getAttribute('aria-pressed')) !== 'true') await explorer.click();
+  await waitForTree(page);
+
+  const segments = path.split('/');
+  for (let depth = 1; depth < segments.length; depth += 1) {
+    const folder = segments.slice(0, depth).join('/');
+    const row = page.getByTestId(`tree-row-${folder}`);
+    await expect(row).toBeVisible({ timeout: 60_000 });
+    // `aria-expanded` is present on folders only, and it is the folder's own
+    // answer about itself — clicking one that is already open closes it.
+    if ((await row.getAttribute('aria-expanded')) !== 'true') await row.click();
+    await expect(
+      page.getByTestId(`tree-row-${segments.slice(0, depth + 1).join('/')}`),
+    ).toBeVisible({ timeout: 60_000 });
+  }
+
+  await page.getByTestId(`tree-row-${path}`).click();
+  await expect(page.getByTestId(`tab-${path}`)).toBeVisible({ timeout: 60_000 });
+  await clickIntoEditor(page, path);
 }

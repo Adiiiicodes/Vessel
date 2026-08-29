@@ -10,6 +10,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
+    "test:e2e:agent": "VESSEL_E2E_AGENT=1 playwright test --config e2e/agent-e2e.config.ts",
     "lint:check": "eslint",
     "lint:fix": "eslint --fix"
   },
