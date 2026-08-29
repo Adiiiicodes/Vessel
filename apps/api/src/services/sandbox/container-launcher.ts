@@ -101,6 +101,27 @@ export async function resolveSandboxContainer(
   return docker.getContainer(trackingId);
 }
 
+/**
+ * Where the in-container agent keeps everything it is allowed to remember.
+ *
+ * A sibling of the session DB, always: `OPENCODE_DB` is `/app/.opencode/…`, so
+ * this is `/app/.opencode/xdg-data`, and `Global.Path.data` inside the harness
+ * becomes `/app/.opencode/xdg-data/opencode`. Both are under the one directory
+ * that rides the workspace volume, and agent-server.sh already `mkdir -p`s the
+ * XDG dirs it is handed.
+ *
+ * Exported for its test: the whole behaviour is "the answer is under the same
+ * directory as the DB", and a wrong answer here is an undo that reports success
+ * and restores nothing — a failure with no error anywhere in it.
+ */
+export function agentDataHome(opencodeDbPath: string): string {
+  // A RELATIVE db path falls back rather than being made relative too. XDG_DATA_HOME
+  // resolves against the agent's cwd, and `opencode.db/xdg-data` would silently put
+  // the undo history somewhere no resume looks — the exact failure this replaces.
+  const dir = opencodeDbPath.startsWith('/') ? opencodeDbPath.replace(/\/+[^/]*$/, '') : '';
+  return `${dir || '/app/.opencode'}/xdg-data`;
+}
+
 export class ContainerLauncher {
   constructor(
     private readonly docker: Dockerode,
@@ -344,6 +365,31 @@ export class ContainerLauncher {
         plannerModel: this.config.agent.plannerModel || undefined,
       })}`,
       `OPENCODE_DB=${this.config.agent.opencodeDb}`,
+      // THE UNDO HISTORY GOES ON THE VOLUME TOO.
+      //
+      // `POST /runs/:id/undo` does not move a file itself — the AGENT owns the
+      // history, and it restores from a git repository it keeps at
+      // `$XDG_DATA_HOME/opencode/snapshot/<projectId>/<hash(worktree)>` with
+      // `--work-tree /app` (sandbox/agent/packages/opencode/src/snapshot).
+      // `Global.Path.data` resolves that from `XDG_DATA_HOME`, which
+      // agent-server.sh defaults to `$HOME/.local/share` — the container's own
+      // writable layer, which a resume does not carry.
+      //
+      // So undo worked until the workspace was stopped, and then silently did
+      // not: resuming claims a FRESH warm container and hydrates /app into it,
+      // the snapshot store is left behind on the dead container's layer, and
+      // `revert` answers 200 with `files: []`. That is exactly the shape of the
+      // defect T099 found from the other end, and the same reasoning that
+      // already pinned `OPENCODE_DB` to `/app/.opencode` applies unchanged: the
+      // only thing that survives a container is the volume.
+      //
+      // Derived from `OPENCODE_DB` rather than configured separately, because
+      // these two are the same decision — the session and the history it can
+      // undo have to live or die together, and a deployment that moved one
+      // without the other would resume a session whose undo is empty.
+      // agent-server.sh already defaults this var rather than setting it, so an
+      // injected value wins and the image needs no rebuild.
+      `XDG_DATA_HOME=${agentDataHome(this.config.agent.opencodeDb)}`,
       'OPENCODE_DISABLE_MODELS_FETCH=1',
       'OPENCODE_DISABLE_AUTOUPDATE=1',
       'OPENCODE_DISABLE_PROJECT_CONFIG=1',

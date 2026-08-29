@@ -17,6 +17,8 @@
 // picked" needed a container, a warm pool and an LLM before this move.
 
 import { buildBackendUrl } from '../../utils/preview-url.util.js';
+import { sandboxGitEnv, sandboxGit } from '../../utils/sandbox-git.util.js';
+import { cloneUserRepository, type ContainerExec } from '../ingestion/repo-clone.util.js';
 import { SOURCE_DATA_STAGE_DIR } from '../conversion/prompt-builder.js';
 import { buildTarArchive, type TarEntry } from '../figma/figma.service.js';
 import { resolveSandboxContainer } from '../sandbox/container-launcher.js';
@@ -127,6 +129,112 @@ export async function apiFetch<T = unknown>(path: string, init: RequestInit = {}
   throw lastErr instanceof Error ? lastErr : new Error('Network request failed');
 }
 `;
+
+/**
+ * WHAT A FRESH WORKSPACE IGNORES, and why this list is the same list twice over.
+ *
+ * It is a `.gitignore` for the staged tree, and it is also the reason undo stops
+ * offering to revert files nobody edited. opencode snapshots by running git over
+ * `/app` with its own gitdir, so the worktree's ignore rules are what bound a
+ * snapshot; before this existed every revert's file list opened with `.dev.log`
+ * — the dev server's own output, rewritten continuously by a process the user
+ * did not start — and four of the five "additions" in T099's live undo were it.
+ *
+ * APPENDED, NEVER WRITTEN OVER. Every one of the six templates ships a
+ * `.gitignore` of its own and the stage step copies it in, so a `>` here silently
+ * destroyed the app's real ignore rules — the first version of this did exactly
+ * that, and it was only visible as a `next-env.d.ts` turning up untracked in a
+ * live workspace. These lines are platform concerns and they belong BELOW
+ * whatever the template already said.
+ *
+ * NO TRAILING SLASHES, deliberately. `node_modules/` matches a directory and a
+ * staged workspace's `node_modules` is a SYMLINK into the baked template
+ * (`/opt/resources/templates/<id>/node_modules`, read-only, shared): the slashed
+ * pattern would miss it and git would happily record the link.
+ *
+ * `.opencode` is on the list because the agent's own session database and — as
+ * of this task — its snapshot store live there, inside `/app` so they survive a
+ * resume. A workspace that committed its own undo history into the history it
+ * can undo would be a loop with no bottom.
+ */
+export const WORKSPACE_GITIGNORE = [
+  '',
+  '# ── Added by Vessel when this workspace was staged. ──',
+  '# Regenerable output and platform scratch — none of it is your code, and',
+  '# none of it should turn up in an undo.',
+  'node_modules',
+  '.next',
+  '.next-verify',
+  '.expo',
+  '.expo-web.log',
+  '.metro-cache',
+  'web-build',
+  'dist',
+  'build',
+  '.turbo',
+  '.cache',
+  '.dev.log',
+  '.dev-server.*',
+  '.opencode',
+  '.attachments',
+  '.figma',
+  '.source',
+  // The platform's own markers, written into the workspace and read back off
+  // DISK — the motion tier a resume restores, the template identity two gates
+  // read, the defarm receipt. Not the user's code, and a revert that rolled one
+  // of them back would change what the platform believes about the workspace.
+  '.vessel-motion',
+  '.vessel-template',
+  '.vessel-defarmed',
+  '.env',
+  '.env.local',
+  '.env.*.local',
+] as const;
+
+/** The identity every commit this platform makes is authored by. */
+const VESSEL_GIT_IDENTITY = '-c user.name=vessel -c user.email=agent@vessel.local';
+
+/**
+ * Shell that turns a freshly staged `outputDir` into a git repository with one
+ * commit in it — and does NOTHING to a directory that is already one.
+ *
+ * WHY THIS IS NOT OPTIONAL. `POST /runs/:id/undo` reads as working and is inert
+ * without it. The agent refuses to snapshot a project that is not a git repo —
+ * one line, `if (state.vcs !== "git") return false`
+ * (sandbox/agent/packages/opencode/src/snapshot/index.ts) — and with snapshots
+ * off, `track()` records nothing, the session diff is `[]`, and `revert`
+ * restores no files while answering 200 the whole way. T099 shipped undo
+ * against a workspace where `/app` had no `.git`, watched it return
+ * `{"files":[],"patches":[]}`, and could only prove the route correct by
+ * running `git init` in the container by hand.
+ *
+ * The snapshot repo is the agent's OWN gitdir with `--work-tree /app`, so this
+ * is not about giving the agent somewhere to write: it is purely the detection
+ * gate. The repository created here is the user's, and it is a real one — an
+ * imported workspace keeps the clone's history instead, which is why the guard
+ * is `[ ! -e .git ]` rather than an unconditional init.
+ *
+ * NEVER FATAL. Every failure ends in a marker and the stage carries on: a
+ * workspace with a dev server and no undo is worth strictly more than no
+ * workspace, and the marker is what says which one this is.
+ */
+export function buildWorkspaceGitInitCmd(outputDir: string, template: string): string {
+  for (const line of WORKSPACE_GITIGNORE) {
+    if (line.includes("'")) throw new Error(`gitignore line is not shell-safe: ${line}`);
+  }
+  const ignore = WORKSPACE_GITIGNORE.map((l) => `'${l}'`).join(' ');
+  const git = `git ${VESSEL_GIT_IDENTITY}`;
+  return (
+    `if [ ! -e "${outputDir}/.git" ]; then ` +
+    sandboxGitEnv() +
+    `printf '%s\\n' ${ignore} >> "${outputDir}/.gitignore" && ` +
+    `${git} -c init.defaultBranch=main init -q "${outputDir}" && ` +
+    `${git} -C "${outputDir}" add -A && ` +
+    `${git} -C "${outputDir}" commit -q -m 'Vessel: staged the ${template} template' && ` +
+    `echo GIT_INITIALISED || echo GIT_INIT_FAILED; ` +
+    `else echo GIT_ALREADY_A_REPO; fi; `
+  );
+}
 
 /**
  * What this phase reaches for on the pipeline, and nothing else. A `Pick` so the
@@ -261,6 +369,11 @@ export async function runStagePhase(
       `else echo KEPT_EXISTING_SOURCE; fi; ` +
       `if [ ! -e "${outputDir}/node_modules" ]; then ln -sfn "${src}/node_modules" "${outputDir}/node_modules" && echo LINKED_NODE_MODULES; fi; ` +
       (adminPanel ? buildContentLayerStageCmd(outputDir) : '') +
+      // Last, so the commit captures everything above it — including the
+      // content layer an admin-panel build stages. One exec, not two: the
+      // round trip is the expensive part and there is nothing between them
+      // that could decide differently.
+      buildWorkspaceGitInitCmd(outputDir, template) +
       `printf 'MOTION_MARKER=%s\\n' "$(cat "${marker}" 2>/dev/null || echo standard)"; ` +
       `echo STAGE_DONE`;
     try {
@@ -277,6 +390,12 @@ export async function runStagePhase(
       // question to ask when a published edit does not appear on the site.
       const stagedContentHelper = res.includes('STAGED_CONTENT_HELPER');
       const stagedContentSeed = res.includes('STAGED_CONTENT_SEED');
+      const gitInitialised = res.includes('GIT_INITIALISED');
+      if (res.includes('GIT_INIT_FAILED')) {
+        // Loud, because the symptom is silent: undo will answer 200 with an
+        // empty file list for the whole life of this workspace.
+        deps.log.warn({ ...ctx, engine, outputDir }, 'workspace_git_init_failed');
+      }
       deps.log.info(
         {
           ...ctx,
@@ -291,9 +410,34 @@ export async function runStagePhase(
           motionDowngradedForDatabase,
           stagedContentHelper,
           stagedContentSeed,
+          gitInitialised,
         },
         stagedSource ? 'starter_template_staged' : 'starter_template_skipped',
       );
+      // THE AGENT HAS TO BE TOLD, and the only way to tell it is to restart it.
+      //
+      // `project.vcs` is resolved once per instance and cached
+      // (opencode's project/instance-store.ts), and a warm container resolved it
+      // against an EMPTY /app long before this staging ran — so the process
+      // serving this workspace still believes it is not a git repository, and
+      // will go on refusing to snapshot for as long as it lives. T099 hit this
+      // exactly: an edit turn taken after a by-hand `git init` but before a
+      // restart still snapshotted nothing.
+      //
+      // Best-effort and only when this call actually created the repo: the
+      // supervisor in entrypoint.sh relaunches the server, `restartOpencode`
+      // polls `/config` until it answers, and a workspace whose agent did not
+      // come back is a problem the boot after this will report far better than
+      // a failed stage would.
+      if (gitInitialised) {
+        const back = await deps.container
+          .restartOpencode(containerId)
+          .catch((err: unknown) => {
+            deps.log.warn({ ...ctx, err, containerId }, 'workspace_git_agent_restart_failed');
+            return false;
+          });
+        deps.log.info({ ...ctx, containerId, healthy: back }, 'workspace_git_agent_restarted');
+      }
       if (stagedSource) {
         ctx.onChunk?.(`[scaffold] staged ${template} starter into ${outputDir} — customizing it now\n`);
         if (motionDowngradedForDatabase) {
@@ -582,4 +726,198 @@ export async function mediaContainerIsLive(
     deps.log.warn({ err, projectId, containerId }, 'media_container_liveness_probe_failed');
     return false;
   }
+}
+
+
+// ─── staging by CLONE, not by copy (T108) ────────────────────────────────────
+
+/** A public repository, and which of its branches to check out. */
+export interface ImportSource {
+  /** The canonical https URL, for the row and the log. */
+  readonly url: string;
+  /** `owner/repo` — what `cloneUserRepository` takes and re-validates. */
+  readonly repoFullName: string;
+  /** Absent means "whatever the remote calls HEAD", resolved before the clone. */
+  readonly branch?: string | undefined;
+}
+
+export interface ImportStageResult {
+  /** The branch actually checked out, never the word "default". */
+  branch: string;
+  /** The commit the clone landed on, or null when it could not be read. */
+  commit: string | null;
+  cloneMs: number;
+}
+
+/**
+ * Scratch paths this platform writes INSIDE somebody else's worktree.
+ *
+ * They go into `.git/info/exclude` rather than into the repository's own
+ * `.gitignore`, and the difference is the whole point: `info/exclude` is
+ * per-clone and untracked, so an imported workspace's `git status` stays clean
+ * and the user's first commit from it does not silently carry a diff to a file
+ * this platform added. A `.gitignore` edit would be a change to their code,
+ * made without asking, in the very act of importing it.
+ *
+ * It is also what keeps `.dev.log` out of the agent's undo. opencode snapshots
+ * by running git over the worktree, so the worktree's exclusions bound a
+ * snapshot — and before this existed, four of the five "additions" in T099's
+ * live undo were the dev server's own log file.
+ */
+const IMPORT_EXCLUDES = [
+  '# Added by Vessel. Platform scratch inside your worktree — not your code,',
+  '# and not committed. This file is per-clone; your .gitignore is untouched.',
+  '.dev.log',
+  '.dev-server.*',
+  '.opencode/',
+  '.attachments/',
+  '.figma/',
+  '.source/',
+  '.next-verify/',
+] as const;
+
+/**
+ * Ask the remote what it calls HEAD.
+ *
+ * `cloneUserRepository` clones `--depth 50 --branch <b> --single-branch`, which
+ * needs a branch NAME — a shallow single-branch clone cannot later check out a
+ * ref it never fetched. Defaulting to `main` and retrying `master` would be two
+ * network round trips to guess something the remote will simply tell us, and it
+ * would be wrong for every repository that uses neither.
+ *
+ * Returns null rather than throwing: the caller falls back to `main`, which is
+ * a worse answer than the remote's and a better one than a failed import.
+ */
+async function resolveDefaultBranch(
+  exec: ContainerExec,
+  containerId: string,
+  url: string,
+): Promise<string | null> {
+  try {
+    const r = await exec(containerId, sandboxGit(`ls-remote --symref ${url} HEAD`));
+    if (r.exitCode !== 0) return null;
+    const m = /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(r.stdout);
+    return m?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Put somebody's repository in the workspace, instead of a template.
+ *
+ * WHY IT REUSES `cloneUserRepository`. That function already does the four
+ * things this needs and one this does not: it validates `owner/repo` and the
+ * branch against a shell-safe charset before interpolating them, it runs every
+ * git command through the sandbox's `safe.directory` guard, it reads and
+ * validates the base commit, and — for a PRIVATE repository — it authenticates
+ * with a GitHub App installation token and then scrubs that token out of
+ * `.git/config` and out of any error message. Writing a second, simpler clone
+ * here would mean a second place for all of that to be got wrong.
+ *
+ * PUBLIC ONLY, TODAY. `isPublic: true` is passed unconditionally, so
+ * `getInstallationToken` is never called and the deps entry below is a seam
+ * rather than a capability: this task assumes no GitHub App credentials. The
+ * shape private repositories need is exactly the closure
+ * `partial-gen.service.ts` already builds — resolve the token once with
+ * `GitHubService.getTokenForUser(userId)`, pass `isPublic: false` — and the
+ * only thing missing is the credential. Recorded rather than stubbed, because a
+ * stub that silently produced a public-only clone of a private URL would fail
+ * as "repository not found".
+ *
+ * THE CLONE RUNS AS THE WORKSPACE USER, which is not a detail. `/app` and its
+ * contents have to end up owned by uid 1100 or the agent cannot write the very
+ * files it is being asked to extend — a root-owned clone leaves an engine that
+ * can only ADD files, and a dual-layout restructure that fails every `mv` with
+ * EPERM. This is the ownership a staged template and a hydrated volume already
+ * have.
+ */
+export async function stageImportedRepository(
+  deps: StageDeps,
+  args: {
+    containerId: string;
+    userId: string;
+    outputDir: string;
+    source: ImportSource;
+    run: { projectId: string; runId: string; onChunk?: (t: string) => void };
+  },
+): Promise<ImportStageResult> {
+  const { containerId, outputDir, source } = args;
+  const t0 = Date.now();
+  const exec: ContainerExec = (cid, cmd) =>
+    deps.container.execCaptureAsUser(cid, WORKSPACE_USER, cmd);
+
+  const branch =
+    source.branch ?? (await resolveDefaultBranch(exec, containerId, source.url)) ?? 'main';
+  args.run.onChunk?.(`[import] cloning ${source.repoFullName}@${branch}\n`);
+
+  // /app must be EMPTY for a clone, and a warm container's /app is not: the
+  // agent's own boot creates `/app/.opencode` there. `resetAppDir` sweeps as
+  // both root and the workspace user, which a plain `rm` as root cannot do —
+  // the sandbox drops CAP_DAC_OVERRIDE.
+  await deps.container.resetAppDir(containerId);
+
+  const { baseCommitSha } = await cloneUserRepository(
+    {
+      exec,
+      getInstallationToken: (): Promise<string> =>
+        Promise.reject(
+          new Error(
+            'importing a private repository needs a GitHub App installation token, ' +
+              'which this deployment does not hold',
+          ),
+        ),
+    },
+    {
+      containerId,
+      userId: args.userId,
+      repoFullName: source.repoFullName,
+      branch,
+      isPublic: true,
+    },
+  );
+
+  // One exec for everything the clone does not do: the per-clone exclusions,
+  // and re-creating the agent's data directory that `resetAppDir` just removed
+  // (its session DB and its snapshot store both live under /app so they survive
+  // a resume — see container-launcher.ts).
+  const excludes = IMPORT_EXCLUDES.map((l) => `'${l}'`).join(' ');
+  await deps
+    .makeExec(containerId, WORKSPACE_USER)(
+      `mkdir -p "${outputDir}/.git/info" "${outputDir}/.opencode/xdg-data" && ` +
+        `printf '%s\\n' ${excludes} >> "${outputDir}/.git/info/exclude" && ` +
+        `echo IMPORT_PREPARED`,
+    )
+    .catch((err: unknown) => {
+      // Cosmetic on its own: the workspace is cloned and bootable either way.
+      deps.log.warn({ ...args.run, err, containerId }, 'import_prepare_failed');
+      return '';
+    });
+
+  // The agent resolved `project.vcs` against an EMPTY /app when the warm
+  // container booted, and caches it per instance — so without this it goes on
+  // believing this workspace is not a git repository and goes on refusing to
+  // snapshot, which is undo answering 200 and moving nothing forever. Same
+  // reason as the staged-template path; see `runStagePhase`.
+  const back = await deps.container.restartOpencode(containerId).catch((err: unknown) => {
+    deps.log.warn({ ...args.run, err, containerId }, 'workspace_git_agent_restart_failed');
+    return false;
+  });
+
+  const cloneMs = Date.now() - t0;
+  deps.log.info(
+    {
+      ...args.run,
+      containerId,
+      repo: source.repoFullName,
+      branch,
+      commit: baseCommitSha,
+      agentHealthy: back,
+      cloneMs,
+    },
+    'workspace_import_cloned',
+  );
+  args.run.onChunk?.(`[import] ${source.repoFullName}@${branch} at ${baseCommitSha.slice(0, 8)}\n`);
+
+  return { branch, commit: baseCommitSha, cloneMs };
 }

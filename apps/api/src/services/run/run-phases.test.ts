@@ -282,12 +282,23 @@ describe('the orchestrator sequences the phases and records what ran', () => {
  * a warm pool, a Docker daemon and an LLM — so the template-choice rules, which
  * are pure, were only ever exercised end to end.
  */
-function stageDeps(exec: (cmd: string) => Promise<string>): StageDeps {
+function stageDeps(
+  exec: (cmd: string) => Promise<string>,
+  restarts?: string[],
+): StageDeps {
   const log = fakeLogger();
   return {
     log,
     config: {} as StageDeps['config'],
-    container: {} as StageDeps['container'],
+    // Only `restartOpencode` is ever reached, and only when the stage actually
+    // created a repository — every case above leaves this an empty object and
+    // proves it by not crashing.
+    container: {
+      restartOpencode: async (id: string): Promise<boolean> => {
+        restarts?.push(id);
+        return true;
+      },
+    } as unknown as StageDeps['container'],
     makeExec: () => exec,
   };
 }
@@ -398,6 +409,76 @@ describe('the stage phase picks the template the workspace actually needs', () =
     // over, and nothing should be attributed to it.
     expect(ctx.failure).toBeNull();
     expect(ctx.timings[0]?.ok).toBe(true);
+  });
+
+  // ── the repository the undo route needs ────────────────────────────────────
+
+  it('makes the workspace a git repository in the SAME exec that stages it', async () => {
+    let seen = '';
+    await runStagePhase(
+      {
+        ctx: ctxFor(),
+        containerId: 'c1',
+        engine: 'web',
+        outputDir: '/app',
+        run: STAGE_RUN,
+      },
+      stageDeps((cmd) => {
+        seen = cmd;
+        return Promise.resolve('STAGED_SOURCE\nGIT_INITIALISED\nMOTION_MARKER=standard\nSTAGE_DONE');
+      }),
+    );
+    // One exec. The round trip is the expensive part, and nothing between the
+    // copy and the commit could decide differently.
+    expect(seen).toContain('/opt/resources/templates/web-blank');
+    expect(seen).toContain('init -q "/app"');
+    expect(seen).toContain('/app/.gitignore');
+    // AFTER the template copy, or the commit is of an empty directory.
+    expect(seen.indexOf('init -q "/app"')).toBeGreaterThan(seen.indexOf('/opt/resources/templates'));
+  });
+
+  // `project.vcs` is resolved once per instance and cached, and a warm
+  // container resolved it against an empty /app long before this ran. Without
+  // the restart the agent goes on believing this is not a repository and goes
+  // on refusing to snapshot — which is undo answering 200 and moving nothing,
+  // for the whole life of the workspace.
+  it('restarts the agent so it re-reads what kind of project this is', async () => {
+    const restarts: string[] = [];
+    await runStagePhase(
+      { ctx: ctxFor(), containerId: 'c1', engine: 'web', outputDir: '/app', run: STAGE_RUN },
+      stageDeps(
+        () => Promise.resolve('STAGED_SOURCE\nGIT_INITIALISED\nMOTION_MARKER=standard\nSTAGE_DONE'),
+        restarts,
+      ),
+    );
+    expect(restarts).toEqual(['c1']);
+  });
+
+  it('leaves a workspace that is already a repository alone', async () => {
+    const restarts: string[] = [];
+    await runStagePhase(
+      { ctx: ctxFor(), containerId: 'c1', engine: 'web', outputDir: '/app', run: STAGE_RUN },
+      stageDeps(
+        // What an IMPORTED workspace answers: the clone's own history is
+        // already there and it is the user's.
+        () => Promise.resolve('KEPT_EXISTING_SOURCE\nGIT_ALREADY_A_REPO\nMOTION_MARKER=standard\nSTAGE_DONE'),
+        restarts,
+      ),
+    );
+    expect(restarts).toEqual([]);
+  });
+
+  it('does not fail the stage when git is not there to run', async () => {
+    const out = await runStagePhase(
+      { ctx: ctxFor(), containerId: 'c1', engine: 'web', outputDir: '/app', run: STAGE_RUN },
+      stageDeps(() =>
+        Promise.resolve('STAGED_SOURCE\nGIT_INIT_FAILED\nMOTION_MARKER=standard\nSTAGE_DONE'),
+      ),
+    );
+    // A workspace with a dev server and no undo is worth strictly more than no
+    // workspace at all.
+    expect(out.stagedSource).toBe(true);
+    expect(out.template).toBe('web-blank');
   });
 
   it('a mobile lane is always standard, whatever the request said', async () => {
