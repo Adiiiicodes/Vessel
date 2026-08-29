@@ -11,15 +11,17 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// AuthRetryAfterSeconds is deliberately longer than the window it guards.
+// Limiter is a Redis-backed FIXED-window counter, per client IP per route.
 //
-// Copied from `plugins/rate-limit.ts`: a caller that has just been throttled on
-// a password-touching endpoint should not be invited back in a few seconds, and
-// a password-spraying script that honours Retry-After is slowed by exactly the
-// amount we tell it to wait.
-const AuthRetryAfterSeconds = 120
-
-// Limiter is a Redis-backed fixed-window counter, per client IP per route.
+// FIXED is the load-bearing word, and it is a property of WHEN THE EXPIRY IS
+// SET rather than of the counter. The window opens on the request that creates
+// the key and closes on schedule, whatever arrives in between — including the
+// requests this middleware itself refuses. A limiter that re-arms the expiry on
+// every request it sees can never let a polling client out: each 429 pushes the
+// deadline another full window into the future, so the client that retries most
+// obediently is the one that stays banned longest, and the Retry-After it was
+// handed is the advice that keeps it there. See `hit` below; the TypeScript
+// limiter had the identical bug and was fixed in cd9f091.
 //
 // > [!important]
 // > THE KEY FORMAT IS SHARED WITH THE TYPESCRIPT API ON PURPOSE.
@@ -50,7 +52,7 @@ func (l *Limiter) Middleware(path string, max int, window time.Duration) func(ht
 			ip := ClientIP(r)
 			key := "rl:" + ip + ":" + path
 
-			count, err := l.incr(r, key, window)
+			count, ttl, err := l.hit(r, key, window)
 			if err != nil {
 				// FAIL OPEN, LOUDLY. A rate limit is a mitigation, not an
 				// authorization decision: a Redis outage that makes every login
@@ -72,8 +74,13 @@ func (l *Limiter) Middleware(path string, max int, window time.Duration) func(ht
 			w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
 
 			if count > max {
-				w.Header().Set("Retry-After", strconv.Itoa(AuthRetryAfterSeconds))
-				l.log.Warn("rate_limited", "path", path, "ip", ip, "count", count, "max", max, "window_s", windowSecs)
+				// Measured off the key we just read, never a constant. This
+				// request did NOT extend anything: `hit` left the expiry alone,
+				// so the number below is the real deadline and it counts down.
+				retryAfter := retryAfterSeconds(ttl)
+				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+				l.log.Warn("rate_limited", "path", path, "ip", ip, "count", count, "max", max,
+					"window_s", windowSecs, "retry_after_s", retryAfter)
 				WriteError(w, l.log, TooManyRequests("Too many requests — please slow down"))
 				return
 			}
@@ -82,20 +89,72 @@ func (l *Limiter) Middleware(path string, max int, window time.Duration) func(ht
 	}
 }
 
-// incr is INCR plus EXPIRE in one round trip, as the TS plugin's pipeline is.
+// hit counts one request against `key` and reports how long the window it
+// landed in still has to run.
 //
-// The EXPIRE is unconditional rather than "only when the counter is new": a key
-// that somehow lost its TTL would otherwise count forever and lock the address
-// out permanently, and re-arming it costs nothing on a pipelined call.
-func (l *Limiter) incr(r *http.Request, key string, window time.Duration) (int, error) {
+// INCR and PTTL ride the same pipeline, so the ordinary path is one round trip,
+// exactly as the old INCR+EXPIRE was. What changed is that the EXPIRE is now
+// CONDITIONAL, and both of its arms are load-bearing:
+//
+//   - `count == 1` is the request that created the key. Under concurrency INCR
+//     hands 1 to exactly one racing request, so exactly one of them opens the
+//     window. This is the whole fix: every later request — including the ones
+//     the caller is about to answer 429 — leaves the deadline where it is.
+//     Re-arming on all of them is what let a throttled client keep its own ban
+//     alive by knocking, and the more obediently it retried the longer it
+//     stayed out. The T096 entry has the e2e helper doing precisely that:
+//     Sign In once a second for ninety seconds against a sixty-second window,
+//     adding sixty counts a minute to a counter that needed to drain.
+//
+//   - `ttl < 0` is a key that exists with no expiry on it — PTTL answers -1 —
+//     which is what a crash between the INCR and the EXPIRE leaves behind. A
+//     counter with no expiry never resets, so that is a permanent ban on an
+//     address, and the next request through repairs it. PTTL also answers -2
+//     for a key that does not exist, which cannot follow our own INCR; the same
+//     arm covers it harmlessly.
+//
+// The repair costs a second round trip, and only on the request that opens (or
+// rescues) a window.
+func (l *Limiter) hit(r *http.Request, key string, window time.Duration) (int, time.Duration, error) {
 	ctx := r.Context()
 	pipe := l.rdb.Pipeline()
 	n := pipe.Incr(ctx, key)
-	pipe.Expire(ctx, key, window)
+	pttl := pipe.PTTL(ctx, key)
 	if _, err := pipe.Exec(ctx); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return int(n.Val()), nil
+
+	count := int(n.Val())
+	ttl := pttl.Val()
+	if count == 1 || ttl < 0 {
+		if err := l.rdb.Expire(ctx, key, window).Err(); err != nil {
+			return 0, 0, err
+		}
+		ttl = window
+	}
+	return count, ttl, nil
+}
+
+// retryAfterSeconds is the time left on THIS window, rounded UP and floored at
+// one second.
+//
+// It replaces a flat `AuthRetryAfterSeconds = 120`. That constant was deliberate
+// — longer than the window it guarded, to deter password-spraying — but it was
+// wrong in both directions: it told a client to come back in two minutes when
+// the window had three seconds left, and it went on saying 120 at every
+// subsequent poll while the real deadline never moved. A header naming a
+// deadline the limiter is not consulting is a guess. Refusing for longer than
+// the counter lasts is a job for the per-account lockout in otp.go, which can
+// actually enforce it.
+//
+// The rounding is up and the floor is one second so a caller that asks in the
+// last few hundred milliseconds is never told to retry in zero seconds, and a
+// negative PTTL never becomes a negative header.
+func retryAfterSeconds(ttl time.Duration) int {
+	if ttl <= 0 {
+		return 1
+	}
+	return int((ttl + time.Second - 1) / time.Second)
 }
 
 // ClientIP resolves the address a limit is counted against.
