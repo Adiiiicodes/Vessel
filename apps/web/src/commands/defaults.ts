@@ -23,6 +23,7 @@ import { toast } from 'sonner';
 
 import { getModel } from '@/components/code-editor/model-registry';
 import { createTerminal } from '@/hooks/use-terminal-stream';
+import { selectRunning, useAgentStore } from '@/stores/agent';
 import { useWorkbenchUi } from '@/stores/workbench-ui';
 import { useWorkspaceStore, type GroupId } from '@/stores/workspace';
 
@@ -30,6 +31,7 @@ import { registerCommands, type Command } from './registry';
 
 const ui = () => useWorkbenchUi.getState();
 const ws = () => useWorkspaceStore.getState();
+const agent = () => useAgentStore.getState();
 
 /**
  * Write one open file to disk.
@@ -235,6 +237,52 @@ export function buildDefaultCommands(openPalette: () => void): Command[] {
         createTerminal(id, 80, 24, `Terminal ${store.terminalOrder.length + 1}`);
         store.setActiveTerminal(id);
         ui().revealPanelTab('terminal');
+      },
+    },
+
+    // ── the agent ──
+    //
+    // All three REVEAL the view before acting. A command that starts a turn in
+    // a panel the user cannot see is a command whose effect is invisible, and
+    // `revealView` is the action that opens the side bar as well as selecting
+    // the view — which `selectView` deliberately does not, because it is a
+    // toggle.
+    {
+      id: 'agent.newThread',
+      title: 'New Agent Thread',
+      category: 'Agent',
+      scope: 'global',
+      // The workspace id arrives when the Agent view first mounts. Before that
+      // there is nothing to create a thread ON, and a command that answers a
+      // click with a 404 is worse than one that is not offered.
+      enablement: () => agent().workspaceId !== null,
+      handler: () => {
+        ui().revealView('agent');
+        void agent().newThread();
+      },
+    },
+    {
+      id: 'agent.stopRun',
+      title: 'Stop Agent Run',
+      category: 'Agent',
+      scope: 'global',
+      enablement: () => selectRunning(useAgentStore.getState()),
+      handler: () => {
+        ui().revealView('agent');
+        void agent().stop();
+      },
+    },
+    {
+      id: 'agent.focusComposer',
+      title: 'Focus Agent Composer',
+      category: 'Agent',
+      // Mod+Alt+I, because Mod+Shift+I is the browser's developer tools and a
+      // chord an IDE cannot actually receive is not a chord.
+      keybinding: 'Mod+Alt+I',
+      scope: 'global',
+      handler: () => {
+        ui().revealView('agent');
+        agent().focusComposer();
       },
     },
 

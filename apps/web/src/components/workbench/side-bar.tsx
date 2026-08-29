@@ -48,7 +48,7 @@ function ActiveView({ workspaceId }: { workspaceId: string }) {
     case 'explorer':
       return <ExplorerPanel />;
     case 'agent':
-      return <AgentPanel />;
+      return <AgentPanel workspaceId={workspaceId} />;
     case 'voice':
       return <VoiceView />;
     case 'notes':

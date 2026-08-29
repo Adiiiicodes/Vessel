@@ -1,0 +1,271 @@
+/**
+ * What a turn is DOING, as opposed to what it eventually said.
+ *
+ * Three surfaces, and the split between them is the whole design:
+ *
+ *   THE THINKING STRIP is collapsed by default and shows its last line while
+ *   the turn is live. Reasoning is the highest-volume thing on the stream and
+ *   the least useful to re-read; a strip that is open by default pushes the
+ *   answer off the bottom of a 260-pixel panel, and one that shows nothing at
+ *   all makes a thinking model look hung. So: one line, live, expandable.
+ *
+ *   THE TOOL TIMELINE is one row per `callId`, updated in place by
+ *   `tool_result` — never a second row. That is the reason `callId` is in the
+ *   contract at all: the engine's own two `tool_call` frames are correlated by
+ *   tool name and arrival order, which breaks the moment two tools run at once,
+ *   and a timeline that double-counts is a timeline that lies about how much
+ *   work happened.
+ *
+ *   FILE WRITES ARE CHIPS, inline in the same timeline. A file the agent
+ *   touched is the fact a user scans for after a build, and a path in a chip is
+ *   findable in a way a path inside a log line is not.
+ *
+ * Rows are keyed by `callId` and by an arrival sequence, not by array index: a
+ * `tool_result` replaces exactly one row object and leaves the rest pointing
+ * where they were, so React reconciles one row rather than fifty.
+ */
+
+'use client';
+
+import { useState } from 'react';
+
+import {
+  AlertTriangle,
+  Brain,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  Loader2,
+  Wrench,
+} from 'lucide-react';
+
+import { cn } from '@/lib/utils';
+import type { RunView, TimelineEntry } from '@/stores/agent';
+
+import { Markdown } from './markdown';
+
+function lastLine(text: string): string {
+  const lines = text.trimEnd().split('\n');
+  return lines[lines.length - 1] ?? '';
+}
+
+export function ThinkingStrip({ text, live }: { text: string; live: boolean }) {
+  const [open, setOpen] = useState(false);
+  if (!text) return null;
+
+  return (
+    <div
+      data-testid="agent-thinking"
+      data-open={open}
+      className="rounded-lg border border-white/[0.06] bg-white/[0.02]"
+    >
+      <button
+        type="button"
+        data-testid="agent-thinking-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-[11px] text-vessel-muted hover:text-vessel-text"
+      >
+        {open ? (
+          <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
+        ) : (
+          <ChevronRight className="size-3 shrink-0" aria-hidden="true" />
+        )}
+        <Brain
+          className={cn('size-3 shrink-0 text-vessel-accent/70', live && 'animate-pulse')}
+          aria-hidden="true"
+        />
+        <span className="shrink-0 font-medium">Thinking</span>
+        {!open && (
+          // The last line, live. Truncated rather than wrapped: the strip is a
+          // sign of life, and one that changes height on every frame makes the
+          // transcript under it jump.
+          <span className="min-w-0 flex-1 truncate text-vessel-muted/60">
+            {lastLine(text)}
+          </span>
+        )}
+      </button>
+      {open && (
+        <p
+          data-testid="agent-thinking-body"
+          className="max-h-52 overflow-auto whitespace-pre-wrap border-t border-white/[0.06] px-2 py-1.5 font-mono text-[11px] leading-relaxed text-vessel-muted"
+        >
+          {text}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function ToolIcon({ status }: { status: string }) {
+  if (status === 'completed') {
+    return <Check className="size-3 shrink-0 text-vessel-ok" aria-hidden="true" />;
+  }
+  if (status === 'error') {
+    return <AlertTriangle className="size-3 shrink-0 text-vessel-danger" aria-hidden="true" />;
+  }
+  return <Loader2 className="size-3 shrink-0 animate-spin text-vessel-accent" aria-hidden="true" />;
+}
+
+/** The one thing a tool's arguments are worth on a 260-pixel panel: a path. */
+function toolSubject(input: Record<string, unknown> | null): string | null {
+  if (!input) return null;
+  for (const key of ['path', 'file', 'filePath', 'filename', 'command', 'query', 'pattern']) {
+    const value = input[key];
+    if (typeof value === 'string' && value.trim()) return value;
+  }
+  return null;
+}
+
+function Row({ entry }: { entry: TimelineEntry }) {
+  if (entry.kind === 'file') {
+    return (
+      <div
+        data-testid="agent-file-chip"
+        data-path={entry.path}
+        className="flex items-center gap-1.5 rounded-md bg-vessel-accent/10 px-1.5 py-1 text-[11px] text-vessel-text"
+      >
+        <FileText className="size-3 shrink-0 text-vessel-accent" aria-hidden="true" />
+        <span className="truncate font-mono" title={entry.path}>
+          {entry.path}
+        </span>
+      </div>
+    );
+  }
+
+  if (entry.kind === 'note') {
+    return (
+      <div
+        data-testid="agent-note"
+        data-tone={entry.tone}
+        className={cn(
+          'px-1.5 py-1 text-[11px]',
+          entry.tone === 'error' ? 'text-vessel-danger' : 'text-vessel-muted',
+        )}
+      >
+        {entry.href ? (
+          <a
+            href={entry.href}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="text-vessel-accent underline underline-offset-2"
+          >
+            {entry.text}
+          </a>
+        ) : (
+          entry.text
+        )}
+      </div>
+    );
+  }
+
+  const subject = toolSubject(entry.input);
+  return (
+    <div
+      data-testid="agent-tool-row"
+      data-call-id={entry.key}
+      data-status={entry.status}
+      className="flex items-center gap-1.5 px-1.5 py-1 text-[11px]"
+    >
+      <ToolIcon status={entry.status} />
+      <Wrench className="size-3 shrink-0 text-vessel-muted/50" aria-hidden="true" />
+      <span className="shrink-0 font-medium text-vessel-text">{entry.name}</span>
+      {subject && (
+        <span className="min-w-0 flex-1 truncate font-mono text-vessel-muted" title={subject}>
+          {subject}
+        </span>
+      )}
+      {entry.durationMs !== null && (
+        <span className="ml-auto shrink-0 tabular-nums text-vessel-muted/60">
+          {entry.durationMs < 1000
+            ? `${entry.durationMs} ms`
+            : `${(entry.durationMs / 1000).toFixed(1)} s`}
+        </span>
+      )}
+      {entry.error && (
+        <span className="min-w-0 truncate text-vessel-danger" title={entry.error}>
+          {entry.error}
+        </span>
+      )}
+    </div>
+  );
+}
+
+export function Timeline({ entries }: { entries: TimelineEntry[] }) {
+  if (!entries.length) return null;
+  return (
+    <div
+      data-testid="agent-timeline"
+      className="space-y-0.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-1"
+    >
+      {entries.map((entry) => (
+        <Row key={`${entry.kind}-${entry.key}-${entry.seq}`} entry={entry} />
+      ))}
+    </div>
+  );
+}
+
+function costLabel(run: RunView): string | null {
+  if (!run.cost) return null;
+  const { costUsd, tokens } = run.cost;
+  const total = tokens.input + tokens.output + tokens.reasoning;
+  return `$${costUsd.toFixed(4)} · ${total.toLocaleString()} tokens`;
+}
+
+/**
+ * A turn's working surface. `live` decides two things and nothing else: whether
+ * the prose is shown here (while it streams) or by the assistant message that
+ * replaced it (once the turn ended), and whether the footer animates.
+ */
+export function RunDetail({ run, live }: { run: RunView; live: boolean }) {
+  const cost = costLabel(run);
+
+  // A turn stopped in its first second has no thinking, no tools and no cost.
+  // The wrapper would then be an empty box under the message that already says
+  // "Stopped." — so it is not rendered at all.
+  const empty =
+    !live && !run.resumed && !run.thinking && run.timeline.length === 0 && !cost;
+  if (empty) return null;
+
+  return (
+    <div
+      data-testid="agent-run"
+      data-run-id={run.runId}
+      data-terminal={run.terminal}
+      data-frames={run.frames}
+      className="space-y-1.5"
+    >
+      {run.resumed && (
+        <p data-testid="agent-replayed" className="text-[10px] text-vessel-muted/70">
+          {run.replayedFrom > 0
+            ? `resumed from event ${run.replayedFrom}`
+            : 'resumed — the turn was replayed from the start'}
+        </p>
+      )}
+
+      <ThinkingStrip text={run.thinking} live={live} />
+      <Timeline entries={run.timeline} />
+
+      {live && run.prose && <Markdown text={run.prose} />}
+
+      {(live || cost) && (
+        <div className="flex items-center gap-1.5 px-0.5 text-[10px] text-vessel-muted/70">
+          {live && (
+            <Loader2 className="size-3 shrink-0 animate-spin text-vessel-accent" aria-hidden="true" />
+          )}
+          {live && (
+            <span className="min-w-0 flex-1 truncate" data-testid="agent-phase">
+              {run.phase ?? 'working'}
+            </span>
+          )}
+          {cost && (
+            <span className="shrink-0 tabular-nums" data-testid="agent-cost">
+              {cost}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
