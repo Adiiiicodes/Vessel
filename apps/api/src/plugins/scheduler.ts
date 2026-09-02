@@ -54,7 +54,6 @@ import fp from 'fastify-plugin';
 import type { FastifyInstance } from 'fastify';
 import { runMonthlyPaygBilling } from '../services/billing/jobs/monthly-payg-billing.job.js';
 import { runSubscriptionExpiry } from '../services/billing/jobs/subscription-expiry.job.js';
-import { runAbandonedCheckoutSweep } from '../services/billing/jobs/abandoned-checkout.job.js';
 import { ProjectsJanitor } from '../services/project/jobs/janitor.job.js';
 import { ProjectsRepository } from '../services/project/project.repository.js';
 import { AttachmentJanitor } from '../services/generation/jobs/attachment-janitor.job.js';
@@ -75,14 +74,6 @@ const MONTHLY_PAYG_INTERVAL_MS = 60 * 60 * 1000;
 // PM5 landed) carried rollover credits would never expire either. Registering
 // it here is a bug fix, not just new wiring.
 const SUBSCRIPTION_EXPIRY_INTERVAL_MS = 60 * 60 * 1000;
-// Abandoned-checkout sweep. Much finer than the hourly billing jobs on purpose:
-// this one is what stops a user being LOCKED OUT of buying anything (a stuck
-// `pending` row trips the one-non-terminal-subscription-per-user index), so the
-// window between "checkout went wrong" and "billing page works again" should be
-// minutes, not an hour. The work is idempotent and reads the gateway only for
-// rows already past ABANDONED_CHECKOUT_STALE_MS, so a 5-minute tick is cheap.
-const ABANDONED_CHECKOUT_INTERVAL_MS = 5 * 60 * 1000;
-const ABANDONED_CHECKOUT_STALE_MS = 30 * 60 * 1000;
 const PROJECTS_JANITOR_INTERVAL_MS = 5 * 60 * 1000;
 // Generation-attachment orphan GC (BACKEND.md entry 8) — the TTL is ~24h, so a
 // half-hour tick is plenty; no reason to poll as aggressively as the projects
@@ -171,23 +162,10 @@ async function schedulerPlugin(fastify: FastifyInstance): Promise<void> {
   );
 
 
-  // ── Abandoned-checkout sweep (5-minute tick) ──────────────────────────────
-  const abandonedCheckoutTick = leaderTick(
-    'abandoned_checkout',
-    ABANDONED_CHECKOUT_INTERVAL_MS,
-    () =>
-      runAbandonedCheckoutSweep(
-        fastify.db,
-        fastify.log,
-        ABANDONED_CHECKOUT_STALE_MS,
-      ).catch((err: unknown) => {
-        fastify.log.error({ err }, 'abandoned_checkout_job_unhandled_error');
-      }),
-  );
-  const abandonedCheckoutInterval = setInterval(
-    abandonedCheckoutTick,
-    ABANDONED_CHECKOUT_INTERVAL_MS,
-  );
+  // The abandoned-checkout sweep was registered here and is gone with the
+  // gateway (ADR-0008). It existed to unstick a `pending` subscription row
+  // whose checkout never came back — and with nothing that starts a checkout,
+  // no row can ever be in that state.
 
 
   // (B7 retry-poller removed in demolition — Kafka surface; Wave-2 will rebuild
@@ -308,7 +286,6 @@ async function schedulerPlugin(fastify: FastifyInstance): Promise<void> {
   fastify.addHook('onClose', async () => {
     clearInterval(monthlyInterval);
     clearInterval(subscriptionExpiryInterval);
-    clearInterval(abandonedCheckoutInterval);
     clearInterval(janitorInterval);
     clearInterval(attachmentJanitorInterval);
     clearInterval(containerReaperInterval);

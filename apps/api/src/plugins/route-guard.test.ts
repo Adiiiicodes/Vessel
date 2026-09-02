@@ -70,8 +70,9 @@ async function buildApp(): Promise<{ app: FastifyInstance; authenticate: Mock }>
   app.get('/metrics', async () => 'metrics');
   app.get('/billing/plans', async () => ({ plans: [] }));
 
-  // Self-authenticating prefixes (they verify their own credential).
-  app.post('/webhooks/dodo', async () => ({ selfAuth: true }));
+  // Self-authenticating prefixes (they verify their own credential). The
+  // `/webhooks/` prefix went with the payment gateway (ADR-0008); the GitHub
+  // App webhook is a different mount and still verifies its own HMAC.
   app.post('/github/webhook', async () => ({ selfAuth: true }));
   app.get('/preview/:projectId/info', async () => ({ selfAuth: true }));
   app.get('/sandbox/files/:projectId/tree', async () => ({ selfAuth: true }));
@@ -138,7 +139,6 @@ describe('route guard — public allow-list', () => {
 describe('route guard — self-authenticating prefixes', () => {
   it('lets webhook and preview-token surfaces verify their own credential', async () => {
     const { app, authenticate } = await buildApp();
-    await app.inject({ method: 'POST', url: '/webhooks/dodo' });
     await app.inject({ method: 'POST', url: '/github/webhook' });
     await app.inject({ method: 'GET', url: '/preview/p1/info' });
     await app.inject({ method: 'GET', url: '/sandbox/files/p1/tree' });

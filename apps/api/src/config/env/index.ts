@@ -104,27 +104,14 @@ export function validateProductionSecrets(env: Env): void {
     'GITHUB_WEBHOOK_SECRET',
     'GITHUB_TOKEN_ENCRYPTION_KEY',
     'PREVIEW_TOKEN_SECRET',
-    // Payment processors — Dodo Payments (international, Merchant-of-Record,
-    // replacing Stripe) and Razorpay (India). Without these, paid-plan
-    // subscriptions / topups will silently skip the checkout call and return
-    // no payment_url to the frontend.
-    'DODO_PAYMENTS_API_KEY',
-    'DODO_PAYMENTS_WEBHOOK_KEY',
-    // Used by both gateway clients to build payment-return URLs. Missing
-    // value throws "APP_BASE_URL is not configured" at first checkout
-    // (uncaught — surfaces as a 500).
-    'APP_BASE_URL',
+    // No payment-processor credentials. `DODO_PAYMENTS_API_KEY`,
+    // `DODO_PAYMENTS_WEBHOOK_KEY`, the environment-dependent Razorpay trio and
+    // `APP_BASE_URL` (which existed to build payment-return URLs) were all
+    // demanded here, and every one of them was demanded on behalf of the
+    // gateway ADR-0008 removed. A production boot check that insists on
+    // credentials for a system that is not installed teaches operators to
+    // invent values, which is worse than not checking.
   ];
-
-  // Razorpay's required trio follows RAZORPAY_ENVIRONMENT. Demanding the live
-  // keys while running test_mode would force an operator to keep live
-  // credentials in a test deployment purely to satisfy a boot check — which is
-  // how live keys end up on staging boxes in the first place.
-  required.push(
-    ...(env.RAZORPAY_ENVIRONMENT === 'test_mode'
-      ? (['RAZORPAY_KEY_ID_TEST', 'RAZORPAY_KEY_SECRET_TEST', 'RAZORPAY_WEBHOOK_SECRET_TEST'] as const)
-      : (['RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET'] as const)),
-  );
 
   const blank = required.filter((key) => !env[key]);
 

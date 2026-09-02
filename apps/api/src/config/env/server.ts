@@ -28,12 +28,6 @@ export const serverEnvSchema = {
   // Frontend base URL — used to redirect users after OAuth completes
   // e.g. https://app.microdolphin.com  (no trailing slash)
   APP_FRONTEND_URL: Type.String({ default: 'http://localhost:5173' }),
-  // App base URL — used by Stripe and Cashfree gateway clients to build
-  // return URLs (success/cancel/webhook). Same value as APP_FRONTEND_URL in
-  // most setups; kept distinct so payment-return paths can point to a
-  // dedicated landing page if needed. Without this set, both gateways throw
-  // "APP_BASE_URL is not configured" at first checkout attempt.
-  APP_BASE_URL: Type.String({ default: '' }),
 
   // Anything but 'false' lets pino-pretty run (subject to a TTY check). Matches the
   // pre-existing `!== 'false'` read in utils/logger.ts.

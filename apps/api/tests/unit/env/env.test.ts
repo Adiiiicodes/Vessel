@@ -315,12 +315,18 @@ describe('validateProductionSecrets', () => {
     expect(() => validateProductionSecrets(env)).not.toThrow();
   });
 
-  // ── Payment processor secrets ─────────────────────────────────────────────
+  // ── NO PAYMENT-PROCESSOR SECRETS ARE REQUIRED ────────────────────────────
+  //
+  // Seven assertions lived here, one per credential: DODO_PAYMENTS_API_KEY,
+  // DODO_PAYMENTS_WEBHOOK_KEY, the Razorpay trio, APP_BASE_URL, and one that
+  // they are all listed together. Every one of them demanded a secret on
+  // behalf of the payment gateway ADR-0008 removed, and a production boot check
+  // that insists on credentials for a system that is not installed teaches
+  // operators to invent values — which is worse than not checking. The
+  // assertion that replaces them is that NONE of it is demanded any more.
 
-  /** Build a production env with EVERYTHING set, then individual tests can blank one. */
-  function fullProductionEnv(): Record<string, string> {
-    return {
-      ...minimalEnv(),
+  it('does not require any payment-processor secret in production', () => {
+    Object.assign(process.env, minimalEnv(), {
       NODE_ENV: 'production',
       INTERNAL_SHARED_SECRET: 'a-strong-secret',
       GITHUB_APP_ID: 'app-12345',
@@ -332,91 +338,21 @@ describe('validateProductionSecrets', () => {
       VERCEL_CLIENT_ID: 'vercel-id',
       VERCEL_CLIENT_SECRET: 'vercel-secret',
       VERCEL_TOKEN_ENCRYPTION_KEY: 'vercel-enc-key',
-      DODO_PAYMENTS_API_KEY: 'dodo_live_xxxxx',
-      DODO_PAYMENTS_WEBHOOK_KEY: 'whsec_xxxxx',
-      RAZORPAY_KEY_ID: 'rzp_live_key_id',
-      RAZORPAY_KEY_SECRET: 'rzp_live_key_secret',
-      RAZORPAY_WEBHOOK_SECRET: 'rzp-webhook-secret',
-      APP_BASE_URL: 'https://app.microdolphin.com',
-    };
-  }
-
-  it('throws in production when DODO_PAYMENTS_API_KEY is empty', () => {
-    Object.assign(process.env, fullProductionEnv(), { DODO_PAYMENTS_API_KEY: '' });
-    const env = parseEnv();
-    expect(() => validateProductionSecrets(env)).toThrow(/DODO_PAYMENTS_API_KEY/);
-  });
-
-  it('throws in production when DODO_PAYMENTS_WEBHOOK_KEY is empty', () => {
-    Object.assign(process.env, fullProductionEnv(), { DODO_PAYMENTS_WEBHOOK_KEY: '' });
-    const env = parseEnv();
-    expect(() => validateProductionSecrets(env)).toThrow(/DODO_PAYMENTS_WEBHOOK_KEY/);
-  });
-
-  it('throws in production when RAZORPAY_KEY_ID is empty', () => {
-    Object.assign(process.env, fullProductionEnv(), { RAZORPAY_KEY_ID: '' });
-    const env = parseEnv();
-    expect(() => validateProductionSecrets(env)).toThrow(/RAZORPAY_KEY_ID/);
-  });
-
-  it('throws in production when RAZORPAY_KEY_SECRET is empty', () => {
-    Object.assign(process.env, fullProductionEnv(), { RAZORPAY_KEY_SECRET: '' });
-    const env = parseEnv();
-    expect(() => validateProductionSecrets(env)).toThrow(/RAZORPAY_KEY_SECRET/);
-  });
-
-  it('throws in production when RAZORPAY_WEBHOOK_SECRET is empty', () => {
-    Object.assign(process.env, fullProductionEnv(), { RAZORPAY_WEBHOOK_SECRET: '' });
-    const env = parseEnv();
-    expect(() => validateProductionSecrets(env)).toThrow(/RAZORPAY_WEBHOOK_SECRET/);
-  });
-
-  it('throws in production when APP_BASE_URL is empty (would crash gateway clients at runtime)', () => {
-    Object.assign(process.env, fullProductionEnv(), { APP_BASE_URL: '' });
-    const env = parseEnv();
-    expect(() => validateProductionSecrets(env)).toThrow(/APP_BASE_URL/);
-  });
-
-  it('lists ALL missing payment-related secrets in one error when several are blank', () => {
-    Object.assign(process.env, fullProductionEnv(), {
-      DODO_PAYMENTS_API_KEY: '',
-      RAZORPAY_KEY_ID: '',
-      APP_BASE_URL: '',
-    });
-    const env = parseEnv();
-    try {
-      validateProductionSecrets(env);
-      expect.fail('should have thrown');
-    } catch (e) {
-      const msg = (e as Error).message;
-      expect(msg).toContain('DODO_PAYMENTS_API_KEY');
-      expect(msg).toContain('RAZORPAY_KEY_ID');
-      expect(msg).toContain('APP_BASE_URL');
-    }
-  });
-
-  it('does not require payment secrets in development', () => {
-    Object.assign(process.env, minimalEnv(), {
-      NODE_ENV: 'development',
-      // STRIPE_*, RAZORPAY_*, APP_BASE_URL all unset → defaults to ''
+      // No DODO_*, no RAZORPAY_*, no APP_BASE_URL. This used to throw.
     });
     const env = parseEnv();
     expect(() => validateProductionSecrets(env)).not.toThrow();
   });
 
-  // ── APP_BASE_URL parsing ──────────────────────────────────────────────────
-
-  it('APP_BASE_URL defaults to empty string in dev', () => {
-    Object.assign(process.env, minimalEnv());
-    const env = parseEnv();
-    expect(env.APP_BASE_URL).toBe('');
-  });
-
-  it('APP_BASE_URL is read from env when set', () => {
-    Object.assign(process.env, minimalEnv(), {
-      APP_BASE_URL: 'https://app.microdolphin.com',
-    });
-    const env = parseEnv();
-    expect(env.APP_BASE_URL).toBe('https://app.microdolphin.com');
+  it('has no APP_BASE_URL in the schema at all', async () => {
+    // The variable existed to build payment-return URLs and had no other
+    // reader, so it left the schema with the gateway. `APP_FRONTEND_URL` is the
+    // OAuth redirect base and stays. Asserted against the SLICE rather than a
+    // parsed env: `parseEnv` passes unknown keys through, so a value set in the
+    // environment would still be visible on the object either way — what
+    // changed is that nothing declares or reads it.
+    const { serverEnvSchema } = await import('../../../src/config/env/server.js');
+    expect(Object.keys(serverEnvSchema)).not.toContain('APP_BASE_URL');
+    expect(Object.keys(serverEnvSchema)).toContain('APP_FRONTEND_URL');
   });
 });

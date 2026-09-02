@@ -680,6 +680,38 @@ export class BillingRepository {
     return result.rows[0]!;
   }
 
+  /**
+   * Open a wallet ONLY if the user does not have one, and say which happened.
+   *
+   * Returns the inserted row, or `null` when a wallet was already there — and
+   * that return value is the whole point. `createWallet` above uses
+   * `ON CONFLICT DO UPDATE`, which is right for a subscription refill (it
+   * OVERWRITES the monthly balance with the plan's) and catastrophic for a
+   * grant: two concurrent first-charges would each reset the balance to the
+   * grant, and a user who had spent 400 of 500 credits would be topped back up
+   * by their own second request. `DO NOTHING` makes the insert the winner-take-
+   * all gate, so exactly one caller sees a row back and exactly one grant is
+   * written. The unique constraint it conflicts on is `wallets_user_id_key`,
+   * from the 0001 baseline.
+   */
+  async createWalletIfAbsent(
+    userId: string,
+    monthlyCredits: number,
+    client?: PoolClient,
+  ): Promise<WalletRecordWithRollover | null> {
+    const exec = client ?? this.db;
+    const id = randomUUID();
+    const result = await exec.query<WalletRecordWithRollover>(
+      `INSERT INTO wallets (id, user_id, monthly_credits_remaining, topup_credits_remaining, frozen, updated_at)
+       VALUES ($1, $2, $3, 0, FALSE, NOW())
+       ON CONFLICT (user_id) DO NOTHING
+       RETURNING id, user_id, monthly_credits_remaining, topup_credits_remaining, frozen, updated_at,
+                 rollover_credits_remaining, rollover_expires_at`,
+      [id, userId, monthlyCredits],
+    );
+    return result.rows[0] ?? null;
+  }
+
   async resetMonthlyCredits(userId: string, credits: number, client: PoolClient): Promise<void> {
     await client.query(
       `UPDATE wallets SET monthly_credits_remaining = $1, updated_at = NOW() WHERE user_id = $2`,

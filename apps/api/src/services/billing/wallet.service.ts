@@ -10,6 +10,10 @@ import { Wallet } from './models/wallet.model.js';
 import { Subscription } from './models/subscription.model.js';
 import { applyPaygMultiplier } from './utils/payg.util.js';
 import { getBaseCreditCost, getTransactionType } from './utils/credit-calculator.util.js';
+import { starterGrantCredits } from '../../config/env/billing.js';
+
+/** Postgres `unique_violation`. */
+const UNIQUE_VIOLATION = '23505';
 
 /**
  * Credit rollover (plan §14.5): `DeductionResult` (billing.types.ts) has no
@@ -39,6 +43,85 @@ export class WalletService {
     private readonly log: FastifyBaseLogger,
   ) {
     this.repo = new BillingRepository(db);
+  }
+
+  /**
+   * Make sure this user has a wallet, opening it with the starter grant if not.
+   *
+   * WHY LAZILY, AND HERE. Users are created by the Go auth service; wallets are
+   * a table in this API's schema. Teaching authd about wallets would put a
+   * second service inside this one's billing invariants for the sake of one
+   * INSERT, so the wallet is instead opened by whoever first needs it — the
+   * first charge, or the first read of the balance. That also retro-fixes every
+   * user who registered before this existed, with no backfill to run and
+   * nothing to remember: the three wallet-less accounts on this deployment get
+   * their wallet on their next request that touches one.
+   *
+   * IDEMPOTENT AND RACE-SAFE, in three layers, because two concurrent first
+   * charges are the normal case and not the exotic one (a run finishing while
+   * the dashboard polls the balance):
+   *
+   *   1. `wallets_user_id_key` (0001 baseline) + `ON CONFLICT DO NOTHING`. The
+   *      insert is the gate: exactly one caller gets a row back, and only that
+   *      caller writes the grant. A loser writes nothing at all.
+   *   2. The wallet row and its ledger entry are ONE transaction. There is no
+   *      moment where a funded wallet has no ledger row explaining where the
+   *      credits came from — which is the property that keeps
+   *      `SUM(direction-signed amount_credits)` reconcilable with the balance.
+   *   3. `ledger_starter_grant_once` (migration 0013), a partial unique index on
+   *      `(user_id) WHERE transaction_type = 'starter_grant'`. Layers 1 and 2
+   *      already make a double grant impossible through this method; this one
+   *      makes it impossible through ANY of them, including a future caller
+   *      that inserts the ledger row itself. A unique violation here is caught
+   *      and treated as "somebody else granted it", not as an error.
+   *
+   * Never throws for a wallet that already exists, and never funds one twice.
+   */
+  async ensureWallet(userId: string): Promise<void> {
+    const existing = await this.repo.findWalletByUserId(userId);
+    if (existing) return;
+
+    const grant = starterGrantCredits();
+    const client = await this.repo.beginTransaction();
+    try {
+      const created = await this.repo.createWalletIfAbsent(userId, grant, client);
+      if (!created) {
+        // Lost the race. The winner's transaction owns the grant; there is
+        // nothing here to write and nothing to report.
+        await this.repo.rollbackTransaction(client);
+        return;
+      }
+      if (grant > 0) {
+        await this.repo.insertLedgerTransaction({
+          userId,
+          walletId: created.id,
+          subscriptionId: null,
+          amountCredits: grant,
+          direction: 'credit',
+          transactionType: 'starter_grant',
+          // The grant lands in the monthly bucket, so the ledger says monthly.
+          // It is not plan-included credit and there is no plan — but the four
+          // `credit_source` values name BUCKETS, and this is the bucket.
+          creditSource: 'monthly',
+          paygMultiplier: 1.0,
+          metadata: { reason: 'starter_grant', credits: grant },
+          client,
+        });
+      }
+      await this.repo.commitTransaction(client);
+      this.log.info(
+        { user_id: userId, wallet_id: created.id, credits: grant },
+        'wallet_opened_with_starter_grant',
+      );
+    } catch (err) {
+      await this.repo.rollbackTransaction(client).catch(() => undefined);
+      if ((err as { code?: string })?.code === UNIQUE_VIOLATION) {
+        // Layer 3 fired: a grant for this user already exists. Not an error.
+        this.log.info({ user_id: userId }, 'wallet_starter_grant_already_issued');
+        return;
+      }
+      throw err;
+    }
   }
 
   /**
@@ -147,6 +230,19 @@ export class WalletService {
      */
     metadata?: Record<string, unknown>;
   }): Promise<DeductionResultWithRollover> {
+    // Every charge is also the moment a user without a wallet gets one. Users
+    // are created by the GO auth service, which knows nothing about wallets and
+    // deliberately still does not — so the seam is here, on the read that
+    // needed the wallet, rather than in a signup hook across a service boundary.
+    // Best-effort: a grant that fails must not take the charge down with it, and
+    // the locked read below refuses the charge on its own if there is still no
+    // wallet.
+    try {
+      await this.ensureWallet(params.userId);
+    } catch (err) {
+      this.log.warn({ err, user_id: params.userId }, 'wallet_ensure_failed');
+    }
+
     const client = await this.repo.beginTransaction();
 
     try {
@@ -157,7 +253,10 @@ export class WalletService {
         await this.repo.acquireRevisionAdvisoryLock(params.appId, client);
       }
 
-      // Lock wallet row to prevent concurrent deductions
+      // Lock wallet row to prevent concurrent deductions. `ensureWallet` above
+      // has already opened one if this user had none, so an empty read here is
+      // now genuinely exceptional — a wallet deleted between the two, or a
+      // grant that failed — and still refuses the charge rather than assuming.
       const walletRecord = await this.repo.findWalletByUserIdForUpdate(params.userId, client);
       if (!walletRecord) {
         await this.repo.rollbackTransaction(client);

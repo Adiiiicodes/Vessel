@@ -14,16 +14,17 @@ vi.mock('../../../src/services/billing/billing.repository.js', () => ({
   })),
 }));
 
+// `ensureWallet` is what opens a wallet with the starter grant (ADR-0008), so
+// the mock has to have it: `getWallet` delegates the no-subscription case to it.
 vi.mock('../../../src/services/billing/wallet.service.js', () => ({
-  WalletService: vi.fn().mockImplementation(() => ({})),
-}));
-
-vi.mock('../../../src/services/billing/gateway.service.js', () => ({
-  GatewayService: vi.fn().mockImplementation(() => ({})),
+  WalletService: vi.fn().mockImplementation(() => ({
+    ensureWallet: vi.fn().mockResolvedValue(undefined),
+  })),
 }));
 
 import { BillingService } from '../../../src/services/billing/billing.service.js';
 import { BillingRepository } from '../../../src/services/billing/billing.repository.js';
+import { WalletService } from '../../../src/services/billing/wallet.service.js';
 
 function getMockRepo(): {
   findWalletByUserId: ReturnType<typeof vi.fn>;
@@ -106,25 +107,38 @@ describe('BillingService.getWallet', () => {
     });
   });
 
-  it('keeps zero credits for users without an active subscription (no ledger entry written)', async () => {
+  // A user with no subscription is now the NORMAL case, not the empty one: this
+  // deployment sells nothing, so nobody has a subscription and everybody gets
+  // the starter grant instead (ADR-0008). `getWallet` hands that case to
+  // `WalletService.ensureWallet` — the same call the charge path makes, so a
+  // wallet is identical whether the dashboard or the first run opened it — and
+  // does NOT run the subscription bootstrap, which would write a
+  // `subscription_credit_reset` row for a subscription that does not exist.
+  it('opens a wallet through ensureWallet for a user without a subscription', async () => {
     const repo = getMockRepo();
 
-    repo.findWalletByUserId.mockResolvedValueOnce(null);
+    // Absent on the first read (nothing there yet), present on the second
+    // (ensureWallet just opened it with the grant).
+    repo.findWalletByUserId
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(makeWalletRecord(500, 0));
     repo.findActiveSubscriptionByUserId.mockResolvedValueOnce(null);
-    repo.createWallet.mockResolvedValueOnce(makeWalletRecord(0, 0));
 
     const wallet = await service.getWallet('user-1');
 
-    expect(repo.createWallet).toHaveBeenCalledWith('user-1', 0, expect.anything());
-    // Zero credits → nothing to record; no ledger entry should be written.
+    const walletSvc = vi.mocked(WalletService).mock.results.at(-1)!.value as {
+      ensureWallet: ReturnType<typeof vi.fn>;
+    };
+    expect(walletSvc.ensureWallet).toHaveBeenCalledWith('user-1');
+    // The subscription bootstrap must NOT also run.
+    expect(repo.createWallet).not.toHaveBeenCalled();
     expect(repo.insertLedgerTransaction).not.toHaveBeenCalled();
-    expect(repo.commitTransaction).toHaveBeenCalled();
     expect(wallet).toEqual({
-      monthly_credits_remaining: 0,
+      monthly_credits_remaining: 500,
       topup_credits_remaining: 0,
       rollover_credits_remaining: 0,
       rollover_expires_at: null,
-      total_credits: 0,
+      total_credits: 500,
     });
   });
 

@@ -285,19 +285,8 @@ export interface AppConfig {
     orgId: string;
   };
   billing: {
-    healthCheckIntervalMs: number;
-    razorpay: {
-      webhookSecret: string;
-      /** 'test_mode' selects the RAZORPAY_*_TEST credential set; anything else is live. */
-      environment: string;
-    };
-    /** Dodo Payments — Merchant-of-Record gateway replacing Stripe. */
-    dodo: {
-      apiKey: string;
-      webhookKey: string;
-      environment: string;
-      brandId: string;
-    };
+    // No `razorpay`, `dodo` or `healthCheckIntervalMs` — the gateway they
+    // configured was removed in ADR-0008, and they had no other reader.
     pricing: {
       /** Margin on main-gen LLM cost, in basis points. 3000 = 30%. */
       marginBps: number;
@@ -687,24 +676,6 @@ export const config = {
     orgId: env.NEON_ORG_ID,
   },
   billing: {
-    healthCheckIntervalMs: parseInt(env.BILLING_HEALTH_CHECK_INTERVAL_MS, 10),
-    razorpay: {
-      // Follows RAZORPAY_ENVIRONMENT alongside the API keys. Verifying a
-      // test-mode webhook against the live signing secret rejects every
-      // callback — the subscription then never leaves `pending` and the
-      // customer is wedged, with nothing in the logs but a signature warning.
-      webhookSecret:
-        env.RAZORPAY_ENVIRONMENT === 'test_mode'
-          ? env.RAZORPAY_WEBHOOK_SECRET_TEST
-          : env.RAZORPAY_WEBHOOK_SECRET,
-      environment: env.RAZORPAY_ENVIRONMENT,
-    },
-    dodo: {
-      apiKey: env.DODO_PAYMENTS_API_KEY,
-      webhookKey: env.DODO_PAYMENTS_WEBHOOK_KEY,
-      environment: env.DODO_ENVIRONMENT,
-      brandId: env.DODO_BRAND_ID,
-    },
     pricing: {
       marginBps: parseInt(env.BILLING_MARGIN_BPS, 10),
       // Read the same way loadPricingConfigFromEnv() does (cost-pricing.util.ts):

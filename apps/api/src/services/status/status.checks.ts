@@ -154,24 +154,11 @@ const integrationChecks: CheckDef[] = [
     critical: false,
     run: async () => reach('https://accounts.google.com', 'Google OAuth'),
   },
-  {
-    key: 'payments',
-    label: 'Payments',
-    group: 'integrations',
-    critical: false,
-    run: async () => {
-      const dodoHost = config.billing.dodo.environment === 'test_mode'
-        ? 'test.dodopayments.com'
-        : 'live.dodopayments.com';
-      const [dodo, razorpay] = await Promise.all([
-        probeHttp(`https://${dodoHost}`),
-        probeHttp('https://api.razorpay.com'),
-      ]);
-      if (dodo && razorpay) return { status: 'operational', detail: 'Razorpay / Dodo' };
-      if (!dodo && !razorpay) return { status: 'degraded', detail: 'payment gateways unreachable' };
-      return { status: 'degraded', detail: dodo ? 'Razorpay unreachable' : 'Dodo unreachable' };
-    },
-  },
+  // There is no `payments` row. It probed Razorpay's and Dodo's public API
+  // hosts and reported them as an integration of this platform, which stopped
+  // being true when the gateway was removed (ADR-0008): a status page that
+  // reports on a dependency nothing calls is telling the operator about
+  // somebody else's uptime.
 ];
 
 /** Full ordered registry — infra rows first, then integrations. */

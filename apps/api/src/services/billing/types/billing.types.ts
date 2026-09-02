@@ -35,6 +35,19 @@ export type TransactionType =
    */
   | 'monthly_credit_rollover'
   | 'topup_purchase'
+  /**
+   * The starter grant (ADR-0008) — the credits a wallet is OPENED with, and in
+   * this deployment the only way credit ever enters one, because nothing here
+   * accepts payment. Written once per user, in the same transaction that
+   * inserts the `wallets` row, and held to once by a partial unique index
+   * (migration 0013) rather than by anybody remembering to check first.
+   *
+   * A DEDICATED TERM rather than reusing `subscription_credit_reset`: that one
+   * means "a plan refilled this wallet" and carries a `subscription_id`, and a
+   * grant has no plan, no subscription and no recurrence. Reusing it would make
+   * every "what did subscriptions pay out" query count money nobody paid.
+   */
+  | 'starter_grant'
   | 'generation_charge'
   | 'revision_charge'
   | 'bugfix_charge'

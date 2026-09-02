@@ -89,8 +89,6 @@ const SELF_AUTH_PREFIXES: readonly string[] = [
   // Internal service-to-service callbacks — guarded by `validateIncomingInternal`
   // (X-Internal-Secret / mTLS) inside an onRequest hook on every `/internal/*` route.
   '/internal/',
-  // Payment webhooks — Dodo / Razorpay verify an HMAC signature header.
-  '/webhooks/',
   // GitHub App webhook — verifies the x-hub-signature-256 HMAC.
   '/github/webhook',
   // Sandbox internal container management — guarded by an x-internal-secret header.

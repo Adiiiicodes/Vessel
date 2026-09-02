@@ -1,56 +1,52 @@
-// Billing route handlers — plans, wallet, subscription, topup, ledger, gateway
-// All user-facing billing endpoints require authentication
+// Billing route handlers — plans, wallet, subscription (read), deduct, ledger.
+//
+// WHAT IS NOT HERE ANY MORE, AND WHY (ADR-0008). Checkout, the customer portal,
+// top-up purchase, plan changes, the PAYG cap and gateway resolution all lived
+// on this router and are gone with the payment gateway itself: this deployment
+// accepts no money, so every one of them was a route that could only fail. What
+// stays is the metering surface — the wallet, what a run costs, what it charged,
+// and the ledger that reconciles the two.
+//
+// `GET /subscription` stays and reads the database only. `subscriptions` and
+// `plans` are still in the schema (they are 0001 baseline tables) and both are
+// empty here, so it answers 404 for everyone — which is the honest answer and
+// the one the day something sells a plan again.
+//
+// All user-facing billing endpoints require authentication, except /plans.
 
 import type { FastifyInstance } from 'fastify';
 import { BillingService } from '../billing.service.js';
-import { GatewayService } from '../gateway.service.js';
 import {
-  ResolveGatewayBodySchema,
-  CreateSubscriptionBodySchema,
   DeductCreditsBodySchema,
-  InitiateTopupBodySchema,
-  UpdatePaygCapBodySchema,
   PlansListResponseSchema,
   WalletDtoSchema,
   SubscriptionDtoSchema,
-  CancelPlanChangeResponseSchema,
-  ReconcileSubscriptionResponseSchema,
-  ResolveGatewayResponseSchema,
   DeductCreditsResponseSchema,
-  TopupResponseSchema,
-  TopupStatusResponseSchema,
   LedgerListResponseSchema,
   LedgerQuerySchema,
-  MessageResponseSchema,
   InsufficientCreditsErrorSchema,
   WalletCheckQuerySchema,
   WalletCheckResponseSchema,
-  PlanChangePreviewQuerySchema,
-  PlanChangePreviewResponseSchema,
-  PortalUrlResponseSchema,
 } from '../types/billing.dto.js';
 import type {
-  ResolveGatewayBody,
-  CreateSubscriptionBody,
   DeductCreditsBody,
-  InitiateTopupBody,
-  UpdatePaygCapBody,
   LedgerQuery,
   WalletCheckQuery,
-  PlanChangePreviewQuery,
 } from '../types/billing.dto.js';
 
 const CREDIT_ERROR_MESSAGES: Record<string, string> = {
-  NOT_ENOUGH_CREDITS:   'Not enough credits. Please buy a top-up to continue.',
-  PAYG_CAP_EXCEEDED:    'You have reached your monthly spending cap. Increase your cap or wait until next billing cycle.',
-  PAYG_NOT_AVAILABLE:   'Not enough credits. Buy a top-up pack or upgrade to Pro for more credits.',
-  WALLET_FROZEN:        'Your wallet is temporarily frozen due to a payment dispute. Please contact support.',
-  SUBSCRIPTION_PAST_DUE:'Your subscription renewal payment failed. Update your payment method to continue.',
+  // No top-up to point at any more (ADR-0008): credit enters a wallet exactly
+  // once, as the starter grant, and there is nothing to sell somebody who has
+  // spent it. The message says so rather than offering a purchase that 404s.
+  NOT_ENOUGH_CREDITS:   'Not enough credits. This deployment issues a one-time starter grant and sells no top-ups.',
+  PAYG_CAP_EXCEEDED:    'You have reached your monthly spending cap.',
+  PAYG_NOT_AVAILABLE:   'Not enough credits.',
+  WALLET_FROZEN:        'Your wallet is frozen. Please contact support.',
+  SUBSCRIPTION_PAST_DUE:'Your subscription is not active.',
 };
 
 export async function billingRoutes(fastify: FastifyInstance): Promise<void> {
   const billingSvc = new BillingService(fastify.db, fastify.log, fastify.redis);
-  const gatewaySvc = new GatewayService(fastify.db);
 
   // ─── GET /billing/plans ────────────────────────────────────────────────────
   fastify.get(
@@ -62,22 +58,11 @@ export async function billingRoutes(fastify: FastifyInstance): Promise<void> {
     },
   );
 
-  // ─── POST /billing/gateway/resolve ────────────────────────────────────────
-  fastify.post<{ Body: ResolveGatewayBody }>(
-    '/gateway/resolve',
-    {
-      schema: {
-        body: ResolveGatewayBodySchema,
-        response: { 200: ResolveGatewayResponseSchema },
-      },
-    },
-    async (request, reply) => {
-      const result = await gatewaySvc.resolveGateway(request.body.country_code);
-      return reply.send(result);
-    },
-  );
-
   // ─── GET /billing/wallet (auth required) ──────────────────────────────────
+  // Also the route that OPENS a wallet: a user who has never been charged has
+  // no `wallets` row until something asks for one, and this is one of the two
+  // things that ask (the other is the charge itself). See
+  // `WalletService.ensureWallet`.
   fastify.get(
     '/wallet',
     {
@@ -87,25 +72,6 @@ export async function billingRoutes(fastify: FastifyInstance): Promise<void> {
     async (request, reply) => {
       const wallet = await billingSvc.getWallet(request.userId!);
       return reply.send(wallet);
-    },
-  );
-
-  // ─── GET /billing/portal (auth required) ──────────────────────────────────
-  // Dodo customer portal — payment-method updates, invoice history and
-  // cancellation, all handled by Dodo (plan §7.11). `getCustomerPortalUrl`
-  // throws NO_DODO_CUSTOMER (404) when the user has never checked out; the
-  // global error handler (src/plugins/error-handler.ts) maps that
-  // AppError/code+statusCode-carrying error to the right HTTP response, so
-  // this route does no special-casing of its own.
-  fastify.get(
-    '/portal',
-    {
-      preHandler: [fastify.authenticate],
-      schema: { response: { 200: PortalUrlResponseSchema } },
-    },
-    async (request, reply) => {
-      const result = await billingSvc.getCustomerPortalUrl(request.userId!);
-      return reply.send(result);
     },
   );
 
@@ -120,91 +86,6 @@ export async function billingRoutes(fastify: FastifyInstance): Promise<void> {
       const sub = await billingSvc.getActiveSubscription(request.userId!);
       if (!sub) return reply.status(404).send({ error: { code: 'NO_SUBSCRIPTION', message: 'No active subscription found' } });
       return reply.send(sub);
-    },
-  );
-
-  // ─── POST /billing/subscription (auth required) ───────────────────────────
-  fastify.post<{ Body: CreateSubscriptionBody }>(
-    '/subscription',
-    {
-      preHandler: [fastify.authenticate],
-      schema: { body: CreateSubscriptionBodySchema },
-    },
-    async (request, reply) => {
-      const sub = await billingSvc.createSubscription(request.userId!, request.body);
-      return reply.status(201).send(sub);
-    },
-  );
-
-  // ─── PATCH /billing/subscription (auth required) ─────────────────────────
-  fastify.patch<{ Body: CreateSubscriptionBody }>(
-    '/subscription',
-    {
-      preHandler: [fastify.authenticate],
-      schema: { body: CreateSubscriptionBodySchema },
-    },
-    async (request, reply) => {
-      const result = await billingSvc.changePlan(request.userId!, request.body);
-      const sub = await billingSvc.getActiveSubscription(request.userId!);
-      return reply.send({
-        ...sub,
-        ...(result.payment_url ? { payment_url: result.payment_url } : {}),
-      });
-    },
-  );
-
-  // ─── POST /billing/subscription/reconcile (auth required) ─────────────────
-  // Ask the gateway what became of a still-`pending` checkout, instead of
-  // waiting on a webhook. The webhook remains the primary path; this is the
-  // safety net under it, and it is what the subscribe-return page polls.
-  //
-  // POST rather than GET because it can mutate (activating a subscription and
-  // granting credits), even though it is idempotent — repeated calls dedupe on
-  // the synthesised event id and on the already-active guard in
-  // handleSubscriptionActivated.
-  fastify.post(
-    '/subscription/reconcile',
-    {
-      preHandler: [fastify.authenticate],
-      schema: { response: { 200: ReconcileSubscriptionResponseSchema } },
-    },
-    async (request, reply) => {
-      const result = await billingSvc.reconcilePendingSubscription(request.userId!);
-      return reply.send(result);
-    },
-  );
-
-  // ─── DELETE /billing/subscription/plan-change (auth required) ───────────────
-  fastify.delete(
-    '/subscription/plan-change',
-    {
-      preHandler: [fastify.authenticate],
-      schema: { response: { 200: CancelPlanChangeResponseSchema } },
-    },
-    async (request, reply) => {
-      const result = await billingSvc.cancelPendingPlanChange(request.userId!);
-      return reply.send(result);
-    },
-  );
-
-  // ─── GET /billing/subscription/plan-change/preview (auth required) ───────
-  // Exact proration amount before the user confirms an upgrade/downgrade/
-  // cadence switch (plan §7.7). Dodo mutates the subscription in place via
-  // PATCH .../change-plan instead of the Razorpay shadow-subscription
-  // mechanism, so there is no checkout redirect to preview against — this
-  // hits Dodo's preview-change-plan endpoint instead, via billingSvc.
-  fastify.get<{ Querystring: PlanChangePreviewQuery }>(
-    '/subscription/plan-change/preview',
-    {
-      preHandler: [fastify.authenticate],
-      schema: {
-        querystring: PlanChangePreviewQuerySchema,
-        response: { 200: PlanChangePreviewResponseSchema },
-      },
-    },
-    async (request, reply) => {
-      const preview = await billingSvc.previewPlanChange(request.userId!, request.query);
-      return reply.send(preview);
     },
   );
 
@@ -228,22 +109,6 @@ export async function billingRoutes(fastify: FastifyInstance): Promise<void> {
         ...(request.query.prompt ? { prompt: request.query.prompt } : {}),
       });
       return reply.send(result);
-    },
-  );
-
-  // ─── PATCH /billing/subscription/payg-cap (auth required) ────────────────
-  fastify.patch<{ Body: UpdatePaygCapBody }>(
-    '/subscription/payg-cap',
-    {
-      preHandler: [fastify.authenticate],
-      schema: {
-        body: UpdatePaygCapBodySchema,
-        response: { 200: MessageResponseSchema },
-      },
-    },
-    async (request, reply) => {
-      await billingSvc.updatePaygCap(request.userId!, request.body.payg_monthly_cap_cents);
-      return reply.send({ message: 'PAYG cap updated successfully' });
     },
   );
 
@@ -281,35 +146,6 @@ export async function billingRoutes(fastify: FastifyInstance): Promise<void> {
         monthly_credits_remaining: wallet.monthly_credits_remaining,
         topup_credits_remaining: wallet.topup_credits_remaining,
       });
-    },
-  );
-
-  // ─── POST /billing/topup (auth required) ──────────────────────────────────
-  fastify.post<{ Body: InitiateTopupBody }>(
-    '/topup',
-    {
-      preHandler: [fastify.authenticate],
-      schema: {
-        body: InitiateTopupBodySchema,
-        response: { 200: TopupResponseSchema },
-      },
-    },
-    async (request, reply) => {
-      const result = await billingSvc.initiateTopup(request.userId!, request.body);
-      return reply.send(result);
-    },
-  );
-
-  // ─── GET /billing/topup/:topupId (auth required) ──────────────────────────
-  fastify.get<{ Params: { topupId: string } }>(
-    '/topup/:topupId',
-    {
-      preHandler: [fastify.authenticate],
-      schema: { response: { 200: TopupStatusResponseSchema } },
-    },
-    async (request, reply) => {
-      const result = await billingSvc.getTopupStatus(request.userId!, request.params.topupId);
-      return reply.send(result);
     },
   );
 

@@ -80,9 +80,6 @@ function makeConfig(overrides: Partial<AppConfig['github']> = {}): AppConfig {
       inactivityStopMinutes: 15,
     },
     billing: {
-      healthCheckIntervalMs: 0,
-      razorpay: { webhookSecret: '' },
-      dodo: { apiKey: '', webhookKey: '', environment: 'test_mode', brandId: '' },
       pricing: {
         marginBps: 3000,
         costCentsPerCredit: 4,

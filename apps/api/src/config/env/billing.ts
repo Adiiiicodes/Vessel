@@ -6,78 +6,20 @@
 import { Type } from '@sinclair/typebox';
 
 export const billingEnvSchema = {
-  // ─── Razorpay (India gateway) ──────────────────────────────────────────────
+  // ─── NOTHING HERE ACCEPTS MONEY ───────────────────────────────────────────
   //
-  // Two credential sets, selected by RAZORPAY_ENVIRONMENT, mirroring the
-  // DODO_ENVIRONMENT switch below. Razorpay has no separate API host for test
-  // mode — the key pair itself decides, which is exactly why holding both sets
-  // and flipping one variable is safer than hand-editing live keys in and out
-  // of a production file every time someone needs to test a checkout.
+  // The Razorpay and Dodo credential sets lived at the top of this slice —
+  // fifteen keys: two environment switches, two key pairs and their test
+  // twins, two webhook secrets and their test twins, three INR-per-credit
+  // top-up rates, a brand id and a gateway health-check interval. ADR-0008
+  // removed the gateway they configured, so they are gone: an unused
+  // credential is not free, it is a secret somebody has to keep, rotate and
+  // explain, and a webhook route verifying a signature against a secret this
+  // deployment does not have was the only unauthenticated surface on the API.
   //
-  // DEFAULT IS live_mode, deliberately the opposite of Dodo's. Dodo defaults to
-  // test because an unset value there costs nothing (a loud "product not
-  // found"). Here the base RAZORPAY_KEY_* vars are the ones already populated
-  // on every existing deployment, so defaulting to test would silently
-  // switch India checkout off on upgrade. Selecting test_mode with blank test
-  // keys fails LOUDLY rather than falling back to live — see
-  // resolveRazorpayCredentials() in gateway/razorpay.client.ts.
-  RAZORPAY_ENVIRONMENT: Type.String({ default: 'live_mode' }),
-  // Live set — used when RAZORPAY_ENVIRONMENT is anything but 'test_mode'.
-  RAZORPAY_KEY_ID: Type.String({ default: '' }),
-  RAZORPAY_KEY_SECRET: Type.String({ default: '' }),
-  RAZORPAY_WEBHOOK_SECRET: Type.String({ default: '' }),
-  // Test set — used when RAZORPAY_ENVIRONMENT=test_mode. A Razorpay test key id
-  // starts with `rzp_test_`; a live one with `rzp_live_`.
-  RAZORPAY_KEY_ID_TEST: Type.String({ default: '' }),
-  RAZORPAY_KEY_SECRET_TEST: Type.String({ default: '' }),
-  RAZORPAY_WEBHOOK_SECRET_TEST: Type.String({ default: '' }),
-  // Real INR-paise-per-credit top-up rate, one per Plan.topupRateTier (best|mid|high).
-  // Empty = not configured — Razorpay top-ups fail closed (503) rather than
-  // charging the wrong amount. See razorpay-topup.util.ts and the "paise bug"
-  // note in roadmap/PROGRESS.md; this must come from a real product/finance
-  // exchange-rate decision, not a guessed constant.
-  RAZORPAY_TOPUP_PAISE_PER_CREDIT_BEST: Type.String({ default: '' }),
-  RAZORPAY_TOPUP_PAISE_PER_CREDIT_MID: Type.String({ default: '' }),
-  RAZORPAY_TOPUP_PAISE_PER_CREDIT_HIGH: Type.String({ default: '' }),
-  // Dodo Payments — Merchant-of-Record gateway (international), replacing Stripe.
-  // API key authenticates server-to-server calls (checkout, subscriptions,
-  // usage-events ingest); webhook key verifies inbound webhook signatures
-  // (payment.succeeded, dispute.opened, etc — see handlePaymentDisputed). Both
-  // empty = Dodo checkout/webhooks fail closed (503), same fail-closed posture
-  // Stripe had. DODO_ENVIRONMENT selects Dodo's 'test_mode' vs 'live_mode' API
-  // base; DODO_BRAND_ID scopes checkout sessions to the configured storefront
-  // brand when Dodo's account has more than one.
-  DODO_PAYMENTS_API_KEY: Type.String({ default: '' }),
-  DODO_PAYMENTS_WEBHOOK_KEY: Type.String({ default: '' }),
-  DODO_ENVIRONMENT: Type.String({ default: 'test_mode' }),
-  DODO_BRAND_ID: Type.String({ default: '' }),
-  BILLING_HEALTH_CHECK_INTERVAL_MS: Type.String({ default: '30000' }),
-  // Cost-based credit pricing — applied per generation in cost-pricing.util.ts
-  // MARGIN_BPS is basis points (3000 = 30%), applied only to main-gen LLM cost.
-  // Summary + classifier costs are passed through to the user without margin.
-  // COST_CENTS_PER_CREDIT is the marked-up LLM COST (not the customer sale
-  // price) that equals one credit: 4 = 4 cents of cost per credit (≈3.08
-  // cents of raw LLM spend before the 30% margin). See
-  // CREDIT_COST_RATIO_AND_METERING_PLAN.md §3 for the derivation — the
-  // published action-table (microdolphin-pricing.md, $0.158-$0.25/credit
-  // SALE price) only reconciles with real measured generation costs at
-  // this basis (verified against the ACTUAL integer-flooring formula in
-  // cost-pricing.util.ts, not just the plan's continuous-math approximation
-  // — an earlier draft of this basis, 5, was checked against real computed
-  // output and found to mis-predict its own flagship number). Do NOT set
-  // this to a sale-price-like value (e.g. 25) — that divides charged
-  // credits by ~6x and silently guts margin.
-  // BILLING_CREDIT_PRICE_CENTS is the DEPRECATED old name for the same
-  // knob (was defaulted to 10, i.e. 2.5x the calibrated value). Kept as a
-  // fallback alias for one release — read only when
-  // BILLING_COST_CENTS_PER_CREDIT is unset — then remove it.
-  // METERED_MODE selects the charging path: 'off' = action-table only
-  // (credit-calculator.util.ts); 'shadow' = compute + persist metered
-  // credits but still charge the table (for calibration/observation);
-  // 'full' = charge the metered/cost-derived credits (pure metered — the
-  // decided model, see plan §5). ANTON_FALLBACK_COST_CENTS is charged when
-  // Anton's response omits cost data (also used as the action-table
-  // fallback trigger).
+  // What remains is metering: what a run costs, what that is in credits, what
+  // a running container costs per interval, and what a wallet is opened with.
+
   BILLING_MARGIN_BPS: Type.String({ default: '3000' }),
   BILLING_COST_CENTS_PER_CREDIT: Type.String({ default: '4' }),
   /** @deprecated removed next release — use BILLING_COST_CENTS_PER_CREDIT */
@@ -141,6 +83,34 @@ export const billingEnvSchema = {
   COMPUTE_METER_INTERVAL_MINUTES: Type.String({ default: '15' }),
   COMPUTE_CREDITS_PER_INTERVAL: Type.String({ default: '1' }),
 
+  // ─── The starter grant (ADR-0008) ─────────────────────────────────────────
+  //
+  // Credits a wallet is opened with. This is the funding model, not a bonus:
+  // this deployment accepts no payment, so a grant is the ONLY way credit ever
+  // enters a wallet, and without it every run was refused for credit
+  // (`run_charge_refused` / `NOT_ENOUGH_CREDITS`) and then executed anyway on
+  // real provider money — the ADR-0007 gap.
+  //
+  // WHY 500. At the calibrated basis next door (`BILLING_COST_CENTS_PER_CREDIT`
+  // = 4, `BILLING_MARGIN_BPS` = 3000) one credit is four cents of marked-up
+  // provider cost, so 500 credits is ~2,000 cents of it — about $15 of raw LLM
+  // spend. In the numbers this platform has actually measured: a $0.02 chat
+  // turn bills 1 credit (the `BILLING_MIN_CREDITS_PER_GENERATION` floor), a
+  // first generation measured between $0.13 and $0.89 bills 5 to 29, and a
+  // running workspace bills `COMPUTE_CREDITS_PER_INTERVAL` every
+  // `COMPUTE_METER_INTERVAL_MINUTES` — 4 credits an hour at the defaults. So
+  // the grant is roughly 500 chat turns, or 17 of the most expensive
+  // generations on record, or 125 hours of container time. Comfortably many
+  // runs for somebody trying the thing out, and a CEILING on how much of the
+  // operator's money one stranger can spend, which is the half that matters
+  // when nobody is ever going to pay it back.
+  //
+  // 0 switches the grant off: wallets are still opened, with nothing in them,
+  // and the platform is back to refusing every charge. It is not a way to make
+  // runs free — a refused charge does not stop the run (see
+  // `run-charge.service.ts`), it only stops the bookkeeping.
+  STARTER_GRANT_CREDITS: Type.String({ default: '500' }),
+
   // Per-tier cost ceilings for the prompt classifier, in cents. The classifier
   // buckets a prompt by expected work and these cap what each bucket may spend.
   // Defaults match the values that were inline in prompt-classifier.util.ts.
@@ -192,6 +162,24 @@ export function resolvePriceBasis(
  */
 export function currentPriceBasis(): PriceBasis {
   return resolvePriceBasis(process.env.BILLING_PRICE_BASIS, process.env.CREDITS_METERED);
+}
+
+/**
+ * Credits a new wallet is opened with, read from `process.env`.
+ *
+ * Reads the environment directly rather than `config.billing`, for the reason
+ * `loadPricingConfigFromEnv()` and `loadComputeMeterConfigFromEnv()` both give
+ * above: the wallet service and its unit tests must not pull `app.config.ts`
+ * — and its module-scope `parseEnv()` — into the import graph.
+ *
+ * A non-numeric or negative value resolves to 0 (no grant) rather than to NaN,
+ * which would be written into `wallets.monthly_credits_remaining` as a null and
+ * make every later balance arithmetic wrong instead of loud.
+ */
+export function starterGrantCredits(): number {
+  const parsed = parseInt(process.env.STARTER_GRANT_CREDITS ?? '', 10);
+  if (!Number.isFinite(parsed)) return 500;
+  return parsed < 0 ? 0 : parsed;
 }
 
 /** The compute meter's two knobs, read straight from `process.env`. */
