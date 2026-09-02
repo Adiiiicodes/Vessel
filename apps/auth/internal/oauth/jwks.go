@@ -136,26 +136,27 @@ func (j *jwks) refreshLocked(ctx context.Context, now time.Time) error {
 
 	res, err := j.hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("fetch jwks: %w", err)
+		return fmt.Errorf("%w: fetch jwks: %v", ErrProviderUnavailable, err)
 	}
 	defer func() { _ = res.Body.Close() }()
 
 	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("fetch jwks: unexpected status %d", res.StatusCode)
+		return fmt.Errorf("%w: fetch jwks: unexpected status %d", ErrProviderUnavailable, res.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, jwksMaxBytes))
 	if err != nil {
-		return fmt.Errorf("read jwks: %w", err)
+		return fmt.Errorf("%w: read jwks: %v", ErrProviderUnavailable, err)
 	}
 	keys, err := parseJWKS(raw)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %v", ErrProviderUnavailable, err)
 	}
 	if len(keys) == 0 {
 		// Replacing a working key set with an empty one would break every
 		// sign-in until the next refresh; keeping the old one and reporting the
 		// failure lets the stale-key fallback above do its job.
-		return fmt.Errorf("jwks at %s contained no usable RSA signing key", j.url)
+		return fmt.Errorf("%w: jwks at %s contained no usable RSA signing key",
+			ErrProviderUnavailable, j.url)
 	}
 
 	j.keys = keys

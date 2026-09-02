@@ -39,6 +39,16 @@ const (
 // HTTP status it also gets when Postgres is down.
 const CodeOAuthNotConfigured = "OAUTH_PROVIDER_NOT_CONFIGURED"
 
+// CodeOAuthProviderUnavailable is the OTHER 503: the credentials are present
+// and the provider itself would not answer.
+//
+// Two codes on one status because the two demand opposite reactions. On
+// NOT_CONFIGURED the frontend should HIDE the button — this deployment is never
+// going to serve it — and the operator should edit an env file. On UNAVAILABLE
+// the button is right, the credentials are right, and the correct action for
+// both of them is to try again in a minute.
+const CodeOAuthProviderUnavailable = "OAUTH_PROVIDER_UNAVAILABLE"
+
 // notConfigured is 503, per provider.
 //
 // 503 rather than 501 or 500: the route EXISTS and will work the moment an
@@ -49,6 +59,18 @@ func notConfigured(provider string) *Error {
 		Status:  http.StatusServiceUnavailable,
 		Code:    CodeOAuthNotConfigured,
 		Message: provider + " sign-in is not configured",
+	}
+}
+
+// providerUnavailable is 503 with a Retry-After's worth of honesty in the
+// message. It deliberately does not name the provider's error: a caller cannot
+// act on GitHub's status code, and the cause is logged for the operator who
+// can.
+func providerUnavailable(provider string) *Error {
+	return &Error{
+		Status:  http.StatusServiceUnavailable,
+		Code:    CodeOAuthProviderUnavailable,
+		Message: provider + " could not be reached. Please try again in a moment.",
 	}
 }
 
@@ -322,6 +344,16 @@ func (o *oauthHandler) providerError(provider string, err error) error {
 			return notConfigured("Google")
 		}
 		return notConfigured("GitHub")
+
+	case errors.Is(err, oauth.ErrProviderUnavailable):
+		// Logged at ERROR, unlike the rejections below: this one is an
+		// operator's problem — an outage, a firewall, a proxy eating the JWKS
+		// fetch — and nothing the user does will change it.
+		o.Log.Error("oauth_provider_unavailable", "provider", provider, "err", err)
+		if provider == "google" {
+			return providerUnavailable("Google")
+		}
+		return providerUnavailable("GitHub")
 
 	case errors.Is(err, oauth.ErrEmailNotVerified):
 		return Unauthorized(msgGoogleEmailUnverif)

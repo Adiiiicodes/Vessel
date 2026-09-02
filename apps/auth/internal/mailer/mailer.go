@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -155,6 +156,25 @@ const resendEndpoint = "https://api.resend.com/emails"
 // for as long as that third party felt like holding the socket.
 const sendTimeout = 10 * time.Second
 
+// The retry policy, and the line it draws between the two kinds of failure.
+//
+// > [!important] A 5xx AND A 4xx ARE NOT THE SAME EVENT.
+// > A dead socket, a timeout, a 429 or a 5xx is the PROVIDER having a bad
+// > moment: the request is fine and the same bytes a moment later may well be
+// > accepted. A 4xx is Resend telling us the request itself is wrong — an
+// > unverified sending domain, a malformed address, a revoked key — and
+// > retrying it earns the identical rejection three times, three times slower.
+// > The first is worth another attempt; the second never is.
+//
+// Three attempts and half a second is deliberately modest. Nothing WAITS on
+// this send — the callers dispatch it off the request path — but the user is
+// waiting on the mail, and a policy generous enough to ride out a real outage
+// would deliver a verification code well after its ten minutes were up.
+const (
+	defaultMaxAttempts = 3
+	defaultBackoff     = 500 * time.Millisecond
+)
+
 // ResendMailer posts to Resend's REST API.
 //
 // A plain HTTPS POST rather than a client library: the whole surface used here
@@ -168,6 +188,12 @@ type ResendMailer struct {
 	Endpoint string
 	// HTTP is overridden by tests. Nil means a client with sendTimeout.
 	HTTP *http.Client
+
+	// MaxAttempts and Backoff override the retry policy; zero or less means
+	// the defaults above. Tests set a tiny Backoff so that proving the policy
+	// costs no wall clock.
+	MaxAttempts int
+	Backoff     time.Duration
 }
 
 // resendRequest is Resend's `POST /emails` body.
@@ -185,6 +211,15 @@ type resendRequest struct {
 // and a production log full of live OTPs is a credential store nobody meant to
 // create.
 func (m *ResendMailer) Send(ctx context.Context, msg Message) error {
+	// Reachable only by assembling this struct by hand — New selects the stub
+	// on an empty key — but an explicit refusal beats putting a bare `Bearer `
+	// on the wire and reporting Resend's 401 as if a real key had been
+	// rejected.
+	if strings.TrimSpace(m.APIKey) == "" {
+		return errors.New("resend mailer has no API key: set RESEND_API_KEY, " +
+			"or leave it unset and mailer.New selects the log-only mailer")
+	}
+
 	body, err := json.Marshal(resendRequest{
 		From:    m.From,
 		To:      []string{msg.To},
@@ -195,6 +230,49 @@ func (m *ResendMailer) Send(ctx context.Context, msg Message) error {
 		return fmt.Errorf("encode resend request: %w", err)
 	}
 
+	attempts := m.MaxAttempts
+	if attempts <= 0 {
+		attempts = defaultMaxAttempts
+	}
+	backoff := m.Backoff
+	if backoff <= 0 {
+		backoff = defaultBackoff
+	}
+
+	var last error
+	for attempt := 1; ; attempt++ {
+		retryable, err := m.attempt(ctx, msg, body)
+		if err == nil {
+			return nil
+		}
+		last = err
+		if !retryable || attempt >= attempts {
+			return last
+		}
+		if m.Log != nil {
+			// The address and the attempt number, never the body and never the
+			// key: this line is written on the unhappy path, which is exactly
+			// where a log accidentally becomes a credential store.
+			m.Log.Warn("email_send_retrying",
+				"to", msg.To, "attempt", attempt, "attempts", attempts, "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("resend: %w after %d attempt(s); last failure: %v",
+				ctx.Err(), attempt, last)
+		case <-time.After(backoff):
+		}
+	}
+}
+
+// attempt makes ONE delivery attempt and reports whether trying again could
+// plausibly help.
+//
+// The timeout is PER ATTEMPT. A single deadline across all three would let one
+// slow attempt eat the budget of the retries meant to rescue it, which is the
+// same as having no retries at all on precisely the failure they were added
+// for.
+func (m *ResendMailer) attempt(ctx context.Context, msg Message, body []byte) (retryable bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
 
@@ -204,7 +282,7 @@ func (m *ResendMailer) Send(ctx context.Context, msg Message) error {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("build resend request: %w", err)
+		return false, fmt.Errorf("build resend request: %w", err)
 	}
 	req.Header.Set("authorization", "Bearer "+m.APIKey)
 	req.Header.Set("content-type", "application/json")
@@ -215,7 +293,9 @@ func (m *ResendMailer) Send(ctx context.Context, msg Message) error {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("resend request: %w", err)
+		// A transport error names the METHOD and the URL and nothing else —
+		// net/http never puts headers in it — so this cannot carry the key.
+		return true, fmt.Errorf("resend request: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -226,12 +306,13 @@ func (m *ResendMailer) Send(ctx context.Context, msg Message) error {
 		// Resend's errors are JSON with a `message`, but a proxy or an outage
 		// can return anything; the raw body is truncated into the error rather
 		// than parsed, so a 502 from something in the middle is still legible.
-		return fmt.Errorf("resend returned %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		err := fmt.Errorf("resend returned %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests, err
 	}
 	if m.Log != nil {
 		m.Log.Info("email_sent", "to", msg.To, "subject", msg.Subject)
 	}
-	return nil
+	return false, nil
 }
 
 // Stub is false: this mailer really sends.

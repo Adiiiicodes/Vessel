@@ -69,6 +69,19 @@ var (
 	// ErrProfileUnreadable means the exchange succeeded but the provider's API
 	// would not tell us who the token belongs to.
 	ErrProfileUnreadable = errors.New("could not read the provider account profile")
+
+	// ErrProviderUnavailable is the PROVIDER failing, not the credential: a
+	// refused connection, a timeout, a 5xx, a key set that would not download.
+	//
+	// > [!important] IT IS A DIFFERENT SENTINEL BECAUSE IT IS A DIFFERENT
+	// > SENTENCE TO THE USER.
+	// > Without it every one of those outcomes arrives at the HTTP layer
+	// > indistinguishable from a forged token, and the route answers 401
+	// > "Invalid or expired Google token" — telling a user their account was
+	// > rejected by Google when Google was never reached, and telling the
+	// > operator to go and check credentials that are perfectly good. The
+	// > route answers 503 instead: nobody's fault, try again.
+	ErrProviderUnavailable = errors.New("the sign-in provider could not be reached")
 )
 
 // Config is the credential surface these providers need.

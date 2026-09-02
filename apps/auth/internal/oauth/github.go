@@ -138,7 +138,13 @@ func (c *GitHub) redeemCode(ctx context.Context, code, redirectURI string) (stri
 
 	raw, status, err := c.do(req)
 	if err != nil {
-		return "", fmt.Errorf("%w: github token exchange: %v", ErrInvalidToken, err)
+		// The socket, not the code. Reporting this as ErrInvalidToken would
+		// tell a user their authorization code was rejected by a GitHub that
+		// never answered the phone.
+		return "", fmt.Errorf("%w: github token exchange: %v", ErrProviderUnavailable, err)
+	}
+	if status >= 500 {
+		return "", fmt.Errorf("%w: github token exchange returned %d", ErrProviderUnavailable, status)
 	}
 
 	var out struct {
@@ -169,9 +175,14 @@ func (c *GitHub) redeemCode(ctx context.Context, code, redirectURI string) (stri
 func (c *GitHub) profile(ctx context.Context, accessToken string) (id, name string, err error) {
 	raw, status, err := c.apiGet(ctx, accessToken, "/user")
 	if err != nil {
-		return "", "", fmt.Errorf("%w: %v", ErrProfileUnreadable, err)
+		return "", "", fmt.Errorf("%w: GET /user: %v", ErrProviderUnavailable, err)
+	}
+	if status >= 500 {
+		return "", "", fmt.Errorf("%w: GET /user returned %d", ErrProviderUnavailable, status)
 	}
 	if status != http.StatusOK {
+		// A 4xx here is about THIS token — revoked, or scoped too narrowly —
+		// and a retry will produce it again, so it stays the caller's problem.
 		return "", "", fmt.Errorf("%w: GET /user returned %d", ErrProfileUnreadable, status)
 	}
 	var p struct {
@@ -211,7 +222,10 @@ func (c *GitHub) profile(ctx context.Context, accessToken string) (id, name stri
 func (c *GitHub) primaryVerifiedEmail(ctx context.Context, accessToken string) (string, error) {
 	raw, status, err := c.apiGet(ctx, accessToken, "/user/emails")
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrProfileUnreadable, err)
+		return "", fmt.Errorf("%w: GET /user/emails: %v", ErrProviderUnavailable, err)
+	}
+	if status >= 500 {
+		return "", fmt.Errorf("%w: GET /user/emails returned %d", ErrProviderUnavailable, status)
 	}
 	if status != http.StatusOK {
 		// Most often a token without the `user:email` scope. From the user's

@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -118,6 +119,13 @@ func (g *Google) Verify(ctx context.Context, idToken string) (*GoogleIdentity, e
 		return nil, ErrNotConfigured
 	}
 
+	// The key-set failure is captured HERE rather than read back out of what
+	// ParseWithClaims returns, because the library wraps a keyfunc error in its
+	// own and this service must not depend on that wrapping staying unwrappable
+	// -- getting it wrong turns a Google outage back into "your token is
+	// invalid", which is the exact bug ErrProviderUnavailable exists to fix.
+	var keyErr error
+
 	var claims googleClaims
 	parser := jwt.NewParser(
 		// RS256 ONLY. Without this the parser honours the token's own `alg`
@@ -130,7 +138,10 @@ func (g *Google) Verify(ctx context.Context, idToken string) (*GoogleIdentity, e
 		jwt.WithIssuedAt(),
 		jwt.WithLeeway(googleLeeway),
 	)
-	if _, err := parser.ParseWithClaims(idToken, &claims, g.keyFunc(ctx)); err != nil {
+	if _, err := parser.ParseWithClaims(idToken, &claims, g.keyFunc(ctx, &keyErr)); err != nil {
+		if keyErr != nil && errors.Is(keyErr, ErrProviderUnavailable) {
+			return nil, keyErr
+		}
 		return nil, fmt.Errorf("%w: %v", ErrInvalidToken, err)
 	}
 
@@ -155,8 +166,9 @@ func (g *Google) Verify(ctx context.Context, idToken string) (*GoogleIdentity, e
 	}, nil
 }
 
-// keyFunc resolves the token's `kid` against the cached key set.
-func (g *Google) keyFunc(ctx context.Context) jwt.Keyfunc {
+// keyFunc resolves the token's `kid` against the cached key set, recording
+// what went wrong in *out for the caller to classify.
+func (g *Google) keyFunc(ctx context.Context, out *error) jwt.Keyfunc {
 	return func(t *jwt.Token) (any, error) {
 		kid, _ := t.Header["kid"].(string)
 		if kid == "" {
@@ -165,6 +177,10 @@ func (g *Google) keyFunc(ctx context.Context) jwt.Keyfunc {
 			// signature-oracle guessing game.
 			return nil, fmt.Errorf("%w: id token has no kid header", ErrInvalidToken)
 		}
-		return g.keys.keyFor(ctx, kid)
+		key, err := g.keys.keyFor(ctx, kid)
+		if err != nil {
+			*out = err
+		}
+		return key, err
 	}
 }
