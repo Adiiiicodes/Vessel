@@ -66,7 +66,10 @@ describe('parseEnv — valid environment', () => {
     // Defaults from the schema
     expect(env.PORT).toBe('3000');
     expect(env.HOST).toBe('0.0.0.0');
-    expect(env.JWT_ISSUER).toBe('microdolphin');
+    // `vessel`, not the old `microdolphin`: the same literal both Go
+    // services compile in, so the three processes agree with no .env at all.
+    // See src/config/env/jwt-issuer.test.ts.
+    expect(env.JWT_ISSUER).toBe('vessel');
     expect(env.LOG_LEVEL).toBe('info');
     expect(env.WARM_POOL_TARGET_SIZE).toBe('5');
   });

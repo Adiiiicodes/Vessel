@@ -14,10 +14,14 @@
 // >      inferred from the token. A verifier that trusts the token's own `alg`
 // >      header accepts `alg: none` and `alg: HS256` signed with the public key
 // >      — the two oldest JWT vulnerabilities there are.
-// >   2. **The issuer is pinned** to `config.jwt.issuer`, which is
-// >      `microdolphin` in this deployment and NOT the Go service's compiled-in
-// >      default of `vessel`. That mismatch is why `JWT_ISSUER` is passed to
-// >      the auth container in `infra/compose/docker-compose.yml`.
+// >   2. **The issuer is pinned** to `config.jwt.issuer`, which defaults to
+// >      `vessel` — the same value both Go services compile in, so the three
+// >      halves of this authentication system agree with no environment at all.
+// >      They did not always: this default was `microdolphin` until the
+// >      post-M6 fix, and reconciling it took a hand-written repo-root `.env`
+// >      that a fresh clone did not have (sign-in succeeded, every request
+// >      after it was 401). `JWT_ISSUER` overrides it, and must then be set on
+// >      the API, authd AND the hub together.
 // >   3. **`type` must be `access`.** Both tokens are signed by the same key
 // >      with the same issuer, so nothing but this claim stops a 168-hour
 // >      refresh token being spent as a one-hour access token.

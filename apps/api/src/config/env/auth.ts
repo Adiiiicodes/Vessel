@@ -23,8 +23,7 @@ import { Type } from '@sinclair/typebox';
 export const authEnvSchema = {
   // JWT — VERIFICATION ONLY. The public key must be the pair of the private key
   // apps/auth signs with (one api.env, so there is nothing to drift), and the
-  // issuer must match what apps/auth is configured with: `microdolphin` here,
-  // NOT the Go service's compiled-in default of `vessel`.
+  // issuer must match what apps/auth is configured with.
   JWT_PUBLIC_KEY: Type.String({ description: 'RS256 public key (PEM)' }),
   // NO LONGER THE TOKEN LIFETIME. apps/auth mints one-hour access tokens
   // (JWT_ACCESS_EXPIRY is pinned to 1h on the auth container); this value is
@@ -34,7 +33,20 @@ export const authEnvSchema = {
   // safe direction (a revocation outliving the token it revokes) and should be
   // brought down to the real access TTL when one number can serve both.
   JWT_ACCESS_EXPIRY: Type.String({ default: '7d' }),
-  JWT_ISSUER: Type.String({ default: 'microdolphin' }),
+  // Must be the SAME value on the API, apps/auth and apps/hub. Default `vessel`.
+  //
+  // `vessel` is what both Go services compile in
+  // (`apps/auth/internal/config/config.go` and `apps/hub/internal/config/config.go`,
+  // `default:"vessel"` in each). This default used to be `microdolphin`, and the
+  // disagreement was load-bearing in the worst way: authd signs the issuer, the
+  // API and the hub both PIN it when they verify, and nothing fails at boot. A
+  // fresh clone without the hand-written repo-root `.env` that reconciled the two
+  // signed in successfully and then answered 401 to every subsequent request —
+  // T117 decoded one freshly minted token and read `iss=microdolphin type=access
+  // ttl_seconds=3600` off it. Three defaults that agree mean `.env` is now an
+  // override rather than a prerequisite; deployments that still want the
+  // old name set JWT_ISSUER explicitly, on all three services at once.
+  JWT_ISSUER: Type.String({ default: 'vessel' }),
   // THE internal shared secret. One value authenticates every hop that does not
   // carry a user JWT: sandbox -> API callbacks, the preview-registration
   // callback, and the API -> in-container agent direction. Optional at boot so

@@ -1768,7 +1768,24 @@ export class ContainerService {
 
   // ── Delete project container ──────────────────────────────────────────────
 
-  async deleteProjectContainer(projectId: string): Promise<void> {
+  /**
+   * Stop + remove a project's container, whatever status its row is in.
+   *
+   * `removeVolume` is OFF by default and that default is deliberate. This method
+   * is the teardown on the CANCEL paths too (`run/cancel.ts`,
+   * `POST /generations/:id/cancel`), which remove a mid-clone container and must
+   * leave `/app` — the user's code, which IS the `vsl-ws-<id>` volume (ADR-0002)
+   * — exactly where it is. Only a caller that is deleting the WORKSPACE, not
+   * just the container, passes `{ removeVolume: true }`.
+   *
+   * The volume goes AFTER the container is removed, never before: Docker refuses
+   * to delete a volume a container still references, so the other order fails
+   * every time and fails silently (removeProjectVolume never throws).
+   */
+  async deleteProjectContainer(
+    projectId: string,
+    opts: { removeVolume?: boolean } = {},
+  ): Promise<void> {
     if (!this.db) throw new Error('ContainerService: db not initialized');
 
     const result = await this.db.query<ProjectContainerRow>(
@@ -1776,18 +1793,30 @@ export class ContainerService {
       [projectId],
     );
     const row = result.rows[0];
-    if (!row) return;
 
-    const container = await resolveSandboxContainer(this.docker, row.container_id);
-    await container.stop().catch(() => undefined);
-    await container.remove({ force: true }).catch(() => undefined);
+    if (row) {
+      const container = await resolveSandboxContainer(this.docker, row.container_id);
+      await container.stop().catch(() => undefined);
+      await container.remove({ force: true }).catch(() => undefined);
 
-    // Release port allocations in Redis (project deleted — ports are free again).
-    // Ports may be NULL on a row that was previously stopped.
+      // Release port allocations in Redis (project deleted — ports are free again).
+      // Ports may be NULL on a row that was previously stopped.
 
-    await this.transitionStatus({ projectId }, 'destroyed');
+      await this.transitionStatus({ projectId }, 'destroyed');
 
-    this.log?.info({ projectId }, 'project_container_deleted');
+      this.log?.info({ projectId }, 'project_container_deleted');
+    }
+
+    // No row is NOT a reason to skip this. The row and the volume are removed by
+    // different systems and can already have diverged — a reconcile that dropped
+    // the row, a delete retried after a half-failure — and the volume is the half
+    // that survives on disk forever if nobody claims it. `removeProjectVolume`
+    // swallows its own failures (a 404 `no such volume`, or a volume some other
+    // container still holds) and logs them, so a workspace delete never fails
+    // because of the volume.
+    if (opts.removeVolume) {
+      await this.volumes.removeProjectVolume(projectId);
+    }
   }
 
   // ── State reconciliation ──────────────────────────────────────────────────

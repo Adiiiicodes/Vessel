@@ -244,8 +244,15 @@ export async function devRoutes(fastify: FastifyInstance): Promise<void> {
   fastify.delete(
     '/workspaces/:id',
     async (request: FastifyRequest<{ Params: { id: string } }>, reply) => {
-      // The ONLY path that removes the container.
-      await fastify.containerService.deleteProjectContainer(request.params.id);
+      // The ONLY path that removes the container — and, since this is a
+      // workspace DELETE rather than a cancel, its `vsl-ws-<id>` volume too.
+      // Without `removeVolume` the container went and the volume stayed on disk
+      // forever; T115 caught it in the docker-proxy access log, where the API
+      // never issued a `DELETE /volumes/…` at all, and `scripts/docker-clean.sh`
+      // has a stanza for orphaned `vsl-ws-*` volumes only because of this.
+      await fastify.containerService.deleteProjectContainer(request.params.id, {
+        removeVolume: true,
+      });
       return reply.send({ workspaceId: request.params.id, deleted: true });
     },
   );
