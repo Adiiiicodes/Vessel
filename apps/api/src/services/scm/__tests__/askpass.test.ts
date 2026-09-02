@@ -6,7 +6,6 @@
 // convenience — so it is asserted against the exact calls the module makes.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type Dockerode from 'dockerode';
 
 interface ExecOpts {
   argv: string[];
@@ -36,7 +35,10 @@ const {
 } = await import('../askpass.js');
 
 const TOKEN = 'ghs_FAKEfakeFAKEfakeFAKEfakeFAKEfake0000';
-const docker = {} as Dockerode;
+// The transport is now passed in rather than built from a Docker handle, so
+// the fake IS the seam. `null` stands where the old Dockerode argument was so
+// the assertions below still read the options off `calls[n][2]`.
+const exec = (c: string, o: ExecOpts): Promise<ExecOut> => execMock(null, c, o);
 
 beforeEach(() => {
   execMock.mockReset();
@@ -72,7 +74,7 @@ describe('the helper script', () => {
 
 describe('createAskpass', () => {
   it('sends the token on STDIN and never in argv', async () => {
-    const handle = await createAskpass(docker, 'ctr-1', TOKEN);
+    const handle = await createAskpass(exec, 'ctr-1', TOKEN);
 
     expect(execMock).toHaveBeenCalledTimes(1);
     const call = execMock.mock.calls[0]![2];
@@ -85,7 +87,7 @@ describe('createAskpass', () => {
   });
 
   it('builds an env that names the helper and carries no credential', async () => {
-    const handle = await createAskpass(docker, 'ctr-1', TOKEN);
+    const handle = await createAskpass(exec, 'ctr-1', TOKEN);
 
     expect(handle.env).toContain(`GIT_ASKPASS=${handle.path}`);
     // Without this, a push whose helper answered nothing HANGS on a tty prompt
@@ -100,21 +102,21 @@ describe('createAskpass', () => {
     // Two people pushing one workspace at the same moment would otherwise share
     // a file: the second write replaces the first's token mid-push, and the
     // first's finally deletes the second's helper out from under a live push.
-    const a = await createAskpass(docker, 'ctr-1', TOKEN);
-    const b = await createAskpass(docker, 'ctr-1', TOKEN);
+    const a = await createAskpass(exec, 'ctr-1', TOKEN);
+    const b = await createAskpass(exec, 'ctr-1', TOKEN);
     expect(a.path).not.toBe(b.path);
   });
 
   it('throws when the helper could not be written', async () => {
     execMock.mockResolvedValue({ stdout: '', stderr: 'no space left', exitCode: 1, truncated: false });
-    await expect(createAskpass(docker, 'ctr-1', TOKEN)).rejects.toThrow(/askpass/i);
+    await expect(createAskpass(exec, 'ctr-1', TOKEN)).rejects.toThrow(/askpass/i);
   });
 });
 
 describe('destroyAskpass', () => {
   it('removes the file by its path', async () => {
     const handle = { path: '/tmp/vessel-askpass-abc', env: [] };
-    const res = await destroyAskpass(docker, 'ctr-1', handle);
+    const res = await destroyAskpass(exec, 'ctr-1', handle);
 
     expect(res.removed).toBe(true);
     const call = execMock.mock.calls[0]![2];
@@ -125,7 +127,7 @@ describe('destroyAskpass', () => {
     // An exception here would replace the REAL error — the reason the push
     // failed — with "could not delete a temporary file".
     execMock.mockRejectedValue(new Error('the daemon went away'));
-    const res = await destroyAskpass(docker, 'ctr-1', { path: '/tmp/x', env: [] });
+    const res = await destroyAskpass(exec, 'ctr-1', { path: '/tmp/x', env: [] });
     expect(res.removed).toBe(false);
     expect(res.error).toBeInstanceOf(Error);
   });

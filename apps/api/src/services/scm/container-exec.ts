@@ -54,6 +54,20 @@ export interface ExecOptions {
   maxOutputBytes?: number;
 }
 
+/**
+ * ONE COMMAND, RUN SOMEWHERE, as a value.
+ *
+ * `execInWorkspace` below is the only implementation this platform ships and
+ * the only one it constructs — `docker exec` into a workspace container, as the
+ * sandbox user. The TYPE exists so the transport can be named in a signature
+ * rather than passed as a Dockerode handle that every layer has to forward: the
+ * askpass helper and the git commands both need "run this argv over there", and
+ * neither of them needs a Docker client to say so.
+ *
+ * It is also the seam the push path is provable through. See `ScmDeps.exec`.
+ */
+export type WorkspaceExec = (containerId: string, options: ExecOptions) => Promise<ExecResult>;
+
 /** 12 MiB. A source diff is kilobytes; this is the "somebody committed a CSV"
  *  bound, and hitting it is REPORTED rather than silently absorbed. */
 export const DEFAULT_MAX_OUTPUT = 12 * 1024 * 1024;

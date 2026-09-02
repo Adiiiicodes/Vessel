@@ -42,8 +42,7 @@
 // misconfigured push hangs until the exec times out rather than failing.
 
 import { randomBytes } from 'node:crypto';
-import type Dockerode from 'dockerode';
-import { execInWorkspace } from './container-exec.js';
+import type { WorkspaceExec } from './container-exec.js';
 
 /** The username half of a GitHub App installation token's basic auth. Not a
  *  secret — GitHub documents it — and it is what makes the token the password. */
@@ -113,13 +112,13 @@ export function removeHelperArgv(path: string): string[] {
  * second's helper out from under a live push.
  */
 export async function createAskpass(
-  docker: Dockerode,
+  exec: WorkspaceExec,
   containerId: string,
   token: string,
 ): Promise<AskpassHandle> {
   const path = `/tmp/vessel-askpass-${randomBytes(12).toString('hex')}`;
 
-  const res = await execInWorkspace(docker, containerId, {
+  const res = await exec(containerId, {
     argv: writeHelperArgv(path),
     // THE TOKEN TRAVELS ON STDIN. It is never an argument of `sh`, of `cat`, or
     // of `docker exec`.
@@ -154,12 +153,12 @@ export async function createAskpass(
  * loudly, which it does: a helper left behind is a token on a filesystem.
  */
 export async function destroyAskpass(
-  docker: Dockerode,
+  exec: WorkspaceExec,
   containerId: string,
   handle: AskpassHandle,
 ): Promise<{ removed: boolean; error?: unknown }> {
   try {
-    const res = await execInWorkspace(docker, containerId, { argv: removeHelperArgv(handle.path) });
+    const res = await exec(containerId, { argv: removeHelperArgv(handle.path) });
     return { removed: res.exitCode === 0 };
   } catch (error) {
     return { removed: false, error };

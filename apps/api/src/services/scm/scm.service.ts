@@ -67,7 +67,12 @@ import {
   GitHubNotConfiguredError,
   GitHubNotConnectedError,
 } from '../github/utils/github-errors.js';
-import { execInWorkspace, DEFAULT_MAX_OUTPUT, type ExecResult } from './container-exec.js';
+import {
+  execInWorkspace,
+  DEFAULT_MAX_OUTPUT,
+  type ExecResult,
+  type WorkspaceExec,
+} from './container-exec.js';
 import { createAskpass, destroyAskpass } from './askpass.js';
 import { scanPushDiff, type PushFinding } from './pre-push-scan.js';
 
@@ -153,14 +158,48 @@ export interface ScmDeps {
   github?: Pick<GitHubService, 'getTokenForUser'>;
   /** The container to push from. Overridable for the same reason. */
   resolveContainer?: (workspaceId: string) => Promise<{ containerId: string } | null>;
+  /**
+   * WHERE THE COMMANDS RUN. Absent — which is every construction in this
+   * repository outside a test — means `docker exec` into the workspace
+   * container, exactly as before.
+   *
+   * WHY IT EXISTS. Nothing had ever pushed. T109 built this path against a
+   * mocked exec and the deployment answers `GITHUB_NOT_CONFIGURED`, so the
+   * askpass helper had never been written by a real shell, git had never been
+   * asked for a credential, `--porcelain` had never printed a line this parser
+   * read, and the scan had never stood between a real diff and a real remote.
+   * With this seam the whole path runs against a bare repository over loopback
+   * HTTP — real helper file, real git, real porcelain, real scan.
+   *
+   * WHY IT CANNOT BE A BYPASS, which is the only question worth asking about a
+   * seam on a security path:
+   *
+   *   IT IS THE TRANSPORT, NOT THE POLICY. Every step of `push` — the HEAD
+   *   check, `git diff`, the push itself — goes through this one function. A
+   *   substitute exec does not sit BETWEEN the scan and the push; it IS both of
+   *   them. Something that lied to the push would lie to the scan first, and a
+   *   diff it fabricated is a diff the scanner still reads. There is no
+   *   argument to `push`, no request body and no database row that reaches it.
+   *
+   *   IT IS CONSTRUCTOR-SCOPED. `scm.routes.ts` and `scm-internal.routes.ts`
+   *   are the only two places that build a `ScmService`, and neither passes it,
+   *   so on a running deployment this is always `docker exec`. Nothing at
+   *   request time can set it, and `scm-seam-is-not-a-bypass.test.ts` asserts
+   *   both of those properties against the source.
+   */
+  exec?: WorkspaceExec;
 }
 
 export class ScmService {
   private readonly github: Pick<GitHubService, 'getTokenForUser'>;
+  private readonly exec: WorkspaceExec;
 
   constructor(private readonly deps: ScmDeps) {
     this.github =
       deps.github ?? new GitHubService(deps.db, deps.redis, deps.config, deps.log);
+    this.exec =
+      deps.exec ??
+      ((containerId, options) => execInWorkspace(deps.docker, containerId, options));
   }
 
   /** The deployment's answer, for a precondition endpoint that must not push to
@@ -170,7 +209,7 @@ export class ScmService {
   }
 
   async push(req: PushRequest): Promise<PushSuccess> {
-    const { docker, log } = this.deps;
+    const { log } = this.deps;
 
     // ── 1. THE CONTAINER ────────────────────────────────────────────────────
     const container = await this.container(req.workspaceId);
@@ -293,11 +332,11 @@ export class ScmService {
     }
 
     // ── 7. THE PUSH ─────────────────────────────────────────────────────────
-    const askpass = await createAskpass(docker, cid, token);
+    const askpass = await createAskpass(this.exec, cid, token);
     // The local no longer holds it: everything past this point reads the helper.
     token = '';
     try {
-      const res = await execInWorkspace(docker, cid, {
+      const res = await this.exec(cid, {
         argv: [
           'timeout',
           String(PUSH_BACKSTOP_SECONDS),
@@ -351,7 +390,7 @@ export class ScmService {
       // ALWAYS, on every exit from the block above — the success, the throw, and
       // an exception from inside dockerode alike. A helper left behind is a live
       // GitHub token sitting in a filesystem.
-      const removal = await destroyAskpass(docker, cid, askpass);
+      const removal = await destroyAskpass(this.exec, cid, askpass);
       if (!removal.removed) {
         // LOUD. This is the one failure on this path that leaves something
         // dangerous behind, and it must not be a debug line.
@@ -501,7 +540,7 @@ export class ScmService {
 
   /** One read-only git command, with the same guards the hub's git commands use. */
   private git(containerId: string, args: string[]): Promise<ExecResult> {
-    return execInWorkspace(this.deps.docker, containerId, {
+    return this.exec(containerId, {
       argv: ['timeout', String(GIT_BACKSTOP_SECONDS), ...gitArgv(args)],
     });
   }
