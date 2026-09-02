@@ -5,7 +5,7 @@
 // pre-push. Everything the harness does NOT do (safety, spend, secrets, event-map,
 // session persistence) lives here. See INTEGRATION.md for the exact wiring recipe.
 
-export { runAstraOverHttp } from './session.js';
+export { runAstraOverHttp, turnFailedWithNothingToShow } from './session.js';
 export type { RunAstraDeps } from './session.js';
 export { OpencodeClient } from './opencode-client.js';
 export { mapAstraEvent, flattenForLog, WRITE_TOOLS, extractPath } from './event-map.js';

@@ -352,6 +352,37 @@ export interface RunAstraDeps {
 }
 
 /**
+ * A turn that ACCEPTED the prompt, went idle, and has nothing to show for it
+ * but the error that stopped it.
+ *
+ * THE DEFECT THIS CLOSES. A chat turn on a fresh workspace was recorded
+ * `succeeded / completed` and billed a credit while the container's agent had
+ * failed on its very first model call: the provider answered
+ * `AI_APICallError: User not found.`, the agent published `session.error` and
+ * went idle, and `sawTerminal` — which on the `prompt_async` path is the ONLY
+ * proof of success — was true. The reason was captured in `errorMessage` and
+ * read by nothing that decided the outcome, so the `runs` row said the turn
+ * worked, `RunChargeService` saw a billable status, and the user paid the
+ * 1-credit floor for a turn that produced no bytes.
+ *
+ * THE TEST IS DELIBERATELY NARROW, because an error is not by itself a failed
+ * turn: an agent that hits a rate limit, retries and then answers has published
+ * a `session.error` on a turn that genuinely succeeded, and failing that turn
+ * would be the same defect pointing the other way. A turn is failed here only
+ * when it errored AND said nothing AND metered nothing — no prose, no tokens,
+ * no spend. There is no reading of that state in which the user got an answer.
+ */
+export function turnFailedWithNothingToShow(
+  r: Pick<AstraRunResult, 'errorMessage' | 'text' | 'tokens' | 'spentUsd'>,
+): boolean {
+  if (!r.errorMessage) return false;
+  if (r.text.trim().length > 0) return false;
+  if (r.spentUsd > 0) return false;
+  const t = r.tokens;
+  return t.input + t.output + t.reasoning + t.cache.read + t.cache.write === 0;
+}
+
+/**
  * Drive one Astra generation turn. Never throws on an engine-reported failure —
  * failures come back as `outcome: 'failed'` (mirrors the runEngineOverHttp contract).
  */
@@ -1349,6 +1380,13 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
     result.cancelled = true;
   } else if (watchdog.breachReason) {
     outcome = 'failed'; // spend/no-progress/wallclock/tool/no-write breach
+  } else if (promptAccepted && result.sawTerminal && turnFailedWithNothingToShow(result)) {
+    // IDLE IS NOT SUCCESS WHEN THE TURN'S ONLY OUTPUT WAS ITS ERROR. The
+    // engine reported a failure, the turn said nothing and metered nothing, and
+    // it then went idle exactly as a finished turn does — so the terminal
+    // proves only that the agent stopped, not that it answered. See
+    // `turnFailedWithNothingToShow` for why the condition is this narrow.
+    outcome = 'failed';
   } else if (promptAccepted && result.sawTerminal) {
     // THE TERMINAL IS THE ONLY PROOF NOW.
     //
