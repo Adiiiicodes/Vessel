@@ -10,6 +10,21 @@ export type BillingMode = 'prepaid' | 'postpaid';
  * exhaustiveness check — it will not build until every provider here has an
  * adapter.
  */
+// ── A NOTE ON THE NAMES BELOW (ADR-0008) ────────────────────────────────────
+//
+// The payment gateway is gone: no client, no checkout, no webhook, no
+// credential. What is left is the SCHEMA it wrote into, and every `stripe_*`,
+// `razorpay_*` and `dodo_*` field in this file is a COLUMN of a 0001 baseline
+// table (`plans`, `subscriptions`, `payments`), read by `SELECT`s that name it.
+// They are deliberately NOT renamed: a migration to make dead columns read
+// nicer is a schema change with a rollback, a deploy ordering and a chance of
+// getting it wrong, bought for tidiness. They are inert — `plans` and
+// `subscriptions` are empty on this deployment and nothing writes them — and a
+// TypeScript field whose name differs from the column it maps is worse than a
+// stale one, because then neither name is searchable.
+//
+// The rule this file follows: a name PINNED BY A COLUMN stays and is marked;
+// a name that is only ours is either gone already or says what it means.
 export type PaymentGateway = 'razorpay' | 'dodo';
 export type SubscriptionStatus = 'pending' | 'active' | 'past_due' | 'canceled' | 'expired';
 export type LedgerDirection = 'credit' | 'debit';

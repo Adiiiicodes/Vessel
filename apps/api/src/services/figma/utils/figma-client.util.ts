@@ -305,7 +305,7 @@ export class FigmaClient {
         res = await this.fetchImpl(`${this.apiBase}${path}`, {
           headers: {
             ...figmaAuthHeaders(token),
-            'User-Agent': 'microdolphin-dev',
+            'User-Agent': 'vessel',
           },
           signal: AbortSignal.timeout(API_FETCH_TIMEOUT_MS),
         });

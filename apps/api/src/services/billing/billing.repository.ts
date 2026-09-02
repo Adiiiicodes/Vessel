@@ -207,7 +207,7 @@ export class BillingRepository {
 
   /**
    * Dodo catalog lookup (plan §6.2). A missing row throws
-   * `DODO_PRODUCT_NOT_CONFIGURED` (503) — never returns null for the caller
+   * `BILLING_CATALOG_ROW_MISSING` (503) — never returns null for the caller
    * to silently ignore. This is the exact failure mode migration 013
    * documents for Razorpay (a gateway call skipped, leaving the frontend a
    * `pending` row with no `payment_url`), and the reason this table exists
@@ -251,9 +251,18 @@ export class BillingRepository {
         params.credits !== undefined ? `credits=${params.credits}` : null,
         params.rateTier ? `tier=${params.rateTier}` : null,
       ].filter(Boolean).join(', ');
+      // NAMES THE CONDITION, NOT A VENDOR. This is a 503 because the row is
+      // the operator's to create and there is nothing the caller can do about
+      // it — but `DODO_PRODUCT_NOT_CONFIGURED` told a user about a payment
+      // gateway that was deleted with ADR-0008, which is a sentence they cannot
+      // act on and cannot verify. The catalog table is still called
+      // `dodo_products` (a 0001 baseline name; renaming a column for cosmetics
+      // is not worth a migration) and the query above says so in as many words,
+      // which is where somebody debugging this should be looking anyway.
       throw new AppError(
-        `Dodo product not configured for ${params.kind} (${descriptors})`,
-        { code: 'DODO_PRODUCT_NOT_CONFIGURED', statusCode: 503 },
+        `No billing catalog entry for ${params.kind} (${descriptors}). ` +
+          'This deployment has no priced product for that combination.',
+        { code: 'BILLING_CATALOG_ROW_MISSING', statusCode: 503 },
       );
     }
     return row;

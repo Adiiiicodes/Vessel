@@ -12,7 +12,7 @@ export const integrationsEnvSchema = {
   GITHUB_CLIENT_SECRET: Type.String({ default: '' }),
   GITHUB_PRIVATE_KEY: Type.String({ default: '' }),
   GITHUB_WEBHOOK_SECRET: Type.String({ default: '' }),
-  GITHUB_APP_SLUG: Type.String({ default: 'microdolphin-dev' }),
+  GITHUB_APP_SLUG: Type.String({ default: 'vessel-dev' }),
   GITHUB_TOKEN_ENCRYPTION_KEY: Type.String({ default: '' }),
   // Backend base URL — used to build the OAuth callback URL sent to GitHub
   // e.g. https://api.microdolphin.com  (no trailing slash)

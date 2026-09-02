@@ -157,7 +157,7 @@ export async function githubFetch<T>(
 ): Promise<T> {
   const headers: Record<string, string> = {
     Accept: options.accept ?? 'application/vnd.github+json',
-    'User-Agent': 'microdolphin-dev',
+    'User-Agent': 'vessel',
     Authorization: `Bearer ${token}`,
   };
   if (options.body) {
@@ -1097,8 +1097,12 @@ export class GitHubService {
             date: now,
           },
           committer: {
-            name: 'microdolphin-dev[bot]',
-            email: `${this.config.github.appId}+microdolphin-dev[bot]@users.noreply.github.com`,
+            // The App's OWN slug, not a literal. GitHub derives a bot
+            // identity from the installed App, so a deployment whose App is
+            // not called `vessel-dev` was signing its commits with somebody
+            // else's name.
+            name: `${this.config.github.appSlug}[bot]`,
+            email: `${this.config.github.appId}+${this.config.github.appSlug}[bot]@users.noreply.github.com`,
             date: now,
           },
         },
@@ -1140,7 +1144,7 @@ export class GitHubService {
    * default-branch tip and does NOT move an existing ref — it forks from
    * `baseSha` (the commit the repo was analysed at), builds a tree of changed
    * blobs PLUS deletion entries (tree entry with `sha: null` removes a path),
-   * creates a commit (author = the user, committer = microdolphin-dev[bot]), and
+   * creates a commit (author = the user, committer = the App bot), and
    * CREATEs `refs/heads/microdolphin/<gap>-<slug>-<8sha>`, suffixing on collision.
    * The PR (B-M1-28) is opened against this branch.
    */
@@ -1239,8 +1243,12 @@ export class GitHubService {
             date: now,
           },
           committer: {
-            name: 'microdolphin-dev[bot]',
-            email: `${this.config.github.appId}+microdolphin-dev[bot]@users.noreply.github.com`,
+            // The App's OWN slug, not a literal. GitHub derives a bot
+            // identity from the installed App, so a deployment whose App is
+            // not called `vessel-dev` was signing its commits with somebody
+            // else's name.
+            name: `${this.config.github.appSlug}[bot]`,
+            email: `${this.config.github.appId}+${this.config.github.appSlug}[bot]@users.noreply.github.com`,
             date: now,
           },
         },
