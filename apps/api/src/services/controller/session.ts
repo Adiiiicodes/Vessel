@@ -369,14 +369,38 @@ export interface RunAstraDeps {
  * turn: an agent that hits a rate limit, retries and then answers has published
  * a `session.error` on a turn that genuinely succeeded, and failing that turn
  * would be the same defect pointing the other way. A turn is failed here only
- * when it errored AND said nothing AND metered nothing — no prose, no tokens,
- * no spend. There is no reading of that state in which the user got an answer.
+ * when it errored AND METERED NOTHING — no tokens on any counter, no spend.
+ *
+ * WHAT IS NOT PART OF THE TEST, AND WHY: `result.text`. The obvious extra
+ * clause is "and it said nothing", and it was written that way first and did
+ * not work. The live turn this exists for came back with `text` set to the
+ * RENDERED PROMPT — the `listMessages` fallback read an assistant message whose
+ * only content was the instruction block the turn was sent, and the run stored
+ * that as the assistant's reply:
+ *
+ *   role: assistant
+ *   content: "You are answering a question about the project at /app. This turn
+ *             is READ-ONLY … Reply with exactly the word OK and do nothing else."
+ *
+ * So "it said something" was TRUE for a turn that never reached a model. That
+ * echo is its own defect and is not fixed here. What it settles is that `text`
+ * cannot be the evidence: the METER can. Every completed model call publishes a
+ * `step-finish` with token counts, and the message fallback recovers them from
+ * the assistant message when the stream misses them — so a turn with an answer
+ * and a turn with zero on every token counter are not the same turn, whatever
+ * prose is hanging off it.
+ *
+ * THE ONE CASE THIS CALLS WRONG, named rather than hidden: a turn that really
+ * did answer, on a deployment where BOTH meters produced nothing (the
+ * `astra_turn_completed_unmetered` warning), that ALSO reported a
+ * `session.error`. It is marked failed. That is the safe direction — a turn
+ * nobody can account for is not one to bill — and the warning it needs is
+ * already loud.
  */
 export function turnFailedWithNothingToShow(
-  r: Pick<AstraRunResult, 'errorMessage' | 'text' | 'tokens' | 'spentUsd'>,
+  r: Pick<AstraRunResult, 'errorMessage' | 'tokens' | 'spentUsd'>,
 ): boolean {
   if (!r.errorMessage) return false;
-  if (r.text.trim().length > 0) return false;
   if (r.spentUsd > 0) return false;
   const t = r.tokens;
   return t.input + t.output + t.reasoning + t.cache.read + t.cache.write === 0;

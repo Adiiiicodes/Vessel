@@ -86,10 +86,9 @@ const PROVIDER_AUTH_FAILURE: AstraEvent[] = [
 
 const result = (over: Partial<AstraRunResult> = {}): Pick<
   AstraRunResult,
-  'errorMessage' | 'text' | 'tokens' | 'spentUsd'
+  'errorMessage' | 'tokens' | 'spentUsd'
 > => ({
   errorMessage: 'User not found.',
-  text: '',
   tokens: emptyTokens(),
   spentUsd: 0,
   ...over,
@@ -105,8 +104,8 @@ describe('a turn whose only output was its error', () => {
     // alone decided the outcome.
     expect(res.sawTerminal).toBe(true);
     expect(res.errorMessage).toBe('User not found.');
-    expect(res.text).toBe('');
     expect(res.spentUsd).toBe(0);
+    expect(res.tokens.input + res.tokens.output).toBe(0);
 
     expect(res.outcome).toBe('failed');
   });
@@ -158,10 +157,6 @@ describe('turnFailedWithNothingToShow', () => {
     expect(turnFailedWithNothingToShow(result({ errorMessage: null }))).toBe(false);
   });
 
-  it('is false when the turn produced prose — the model answered despite the error', () => {
-    expect(turnFailedWithNothingToShow(result({ text: 'OK' }))).toBe(false);
-  });
-
   it('is false when the turn spent money — real work was done and must bill', () => {
     expect(turnFailedWithNothingToShow(result({ spentUsd: 0.0004 }))).toBe(false);
   });
@@ -178,7 +173,16 @@ describe('turnFailedWithNothingToShow', () => {
     }
   });
 
-  it('treats whitespace-only prose as nothing said', () => {
-    expect(turnFailedWithNothingToShow(result({ text: '   \n ' }))).toBe(true);
+  it('IGNORES prose entirely, because the live failure came back with the prompt in it', () => {
+    // The run this file exists for stored an assistant message whose content
+    // was the instruction block the turn was SENT. "It said something" was true
+    // for a turn that never reached a model, which is why the meter — and only
+    // the meter — decides.
+    const echoed =
+      'You are answering a question about the project at /app. This turn is ' +
+      'READ-ONLY … Reply with exactly the word OK and do nothing else.';
+    expect(
+      turnFailedWithNothingToShow({ ...result(), ...({ text: echoed } as object) }),
+    ).toBe(true);
   });
 });
