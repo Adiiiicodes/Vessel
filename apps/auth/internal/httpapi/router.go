@@ -128,6 +128,11 @@ func NewRouter(h *Handler, lim *Limiter, log *slog.Logger) http.Handler {
 	r.With(lim.Middleware(PathResetPassword, resetPasswordMax, resetPasswordWindow)).
 		Post(PathResetPassword, handle(log, h.ResetPassword))
 
+	// What this deployment can actually do, as booleans — see capabilities.go.
+	// Unauthenticated and unmetered by design: the sign-in page reads it before
+	// anybody has a token, and it touches no datastore.
+	r.Get(PathCapabilities, handle(log, h.GetCapabilities))
+
 	// Google and GitHub sign-in, registered in oauth.go — which owns their
 	// credentials, their rate limit and the 503 a deployment without them serves.
 	mountOAuth(r, h, lim, log)
