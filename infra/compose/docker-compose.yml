@@ -308,6 +308,27 @@ services:
       APPARMOR_PROFILE_NAME: ""
       PREVIEW_PROXY_ENABLED: "true"
       PREVIEW_PROXY_PORT: "3100"
+      # 300 s, not the previous 180 s, and the reason is CONTAINER_CPU_QUOTA.
+      #
+      # A workspace container is capped at HALF A CORE (`CONTAINER_CPU_QUOTA`
+      # defaults to 50000 against a 100000 period), and a `web-blank` first
+      # compile is CPU-bound webpack: T116 measured `Compiled / in 153.5s` plus
+      # a 4.9 s first GET, inside a `devserver_ready` step that took 278 s end
+      # to end. The default budget is 180 s, so the create depends entirely on
+      # the progress-extension path in `waitForDevServerReady` — and that path
+      # only extends when the bundler LOG MOVED in the last ~7.5 s, which a
+      # single `○ Compiling / ...` line does not do for two and a half minutes.
+      #
+      # Both outcomes were observed back to back on this host: one create failed
+      # at 206 s with "Dev server did not become ready on port 3000 within
+      # 180000ms" and marked the workspace `failed`; the next succeeded at 278 s.
+      # A budget that sits inside the measured range of the thing it is timing
+      # is a coin toss, and losing it costs a container, a volume and one of the
+      # five workspaces an hour a user is allowed to create.
+      #
+      # 300 s covers the 278 s that was measured; the three 60 s progress
+      # extensions remain on top of it for a genuinely slower template.
+      PREVIEW_READY_TIMEOUT_MS: "300000"
       # REQUIRED for the proxy to bind at all. Without it the server logs
       # `preview_proxy_no_host_suffix_set_skipping_bind` and never listens, so
       # the edge's *.live route answers 502 — the proxy derives the project id

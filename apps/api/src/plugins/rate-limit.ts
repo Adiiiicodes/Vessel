@@ -15,12 +15,10 @@ import fp from 'fastify-plugin';
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config/index.js';
 import { AuthContract } from '../contracts/v1/auth.contract.js';
+import { isRateLimitBypassed } from './rate-limit-bypass.js';
 
 const GLOBAL_MAX = config.rateLimit.max;       // default: 100
 const GLOBAL_WINDOW_MS = config.rateLimit.windowMs; // default: 60000
-
-// Routes that bypass global rate limiting entirely (internal or health)
-const BYPASSED_PREFIXES = ['/health'];
 
 function parseTimeWindow(tw: string): number {
   const m = /^(\d+)(s|m|h)$/.exec(tw);
@@ -44,8 +42,8 @@ for (const entry of Object.values(AuthContract)) {
 
 async function rateLimitPlugin(fastify: FastifyInstance): Promise<void> {
   fastify.addHook('onRequest', async (request, reply) => {
-    // Skip health probes to avoid cluttering Redis with probe traffic
-    if (BYPASSED_PREFIXES.some((p) => request.url.startsWith(p))) return;
+    // Skip health probes and authenticated service-to-service calls.
+    if (isRateLimitBypassed(request.url)) return;
 
     // Lab test token bypasses rate limiting entirely so the lab UI is never
     // throttled during test runs.
