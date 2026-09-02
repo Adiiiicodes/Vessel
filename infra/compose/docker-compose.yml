@@ -46,6 +46,16 @@ services:
 
   # Object storage for build artifacts. Stands in for S3 locally so no cloud
   # account is needed to run the stack.
+  #
+  # TWO BUCKETS, and their LIFECYCLE RULES are code, not console clicks:
+  # scripts/backup-lifecycle.sh imports a whole lifecycle document per bucket
+  # (an import replaces, where `mc ilm rule add` would leave a duplicate on every
+  # run), and docs/runbook-restore.md section 5 is the table of what is set and
+  # why. In short: `vessel-artifacts` aborts incomplete multipart uploads after
+  # 7 days, expires `figma/` after 90 and `attachments/` after 365; and
+  # `vessel-backups` — written by the `backup` service below, never by the API —
+  # expires `db/` after 14 days behind that job's own count-based prune. Apply
+  # or re-apply them with `docker compose run --rm backup lifecycle`.
   minio:
     image: minio/minio:latest
     command: ["server", "/data", "--console-address", ":9001"]
@@ -403,6 +413,94 @@ services:
       interval: 10s
       timeout: 3s
       retries: 10
+    networks: [backend]
+
+  # ── the backup job ─────────────────────────────────────────────────────────
+  # Nightly `pg_dump -Fc` of the `vessel` database into MinIO, the 14-dump
+  # retention window, the restore drill that proves the dumps are restorable,
+  # and the object-storage lifecycle rules. Added by T113, because until then
+  # this deployment had NO backups: the only copy of every user, workspace,
+  # thread, run, wallet and ledger row was the `pgdata` volume above, one
+  # `docker volume rm` from gone.
+  #
+  #   docker compose run --rm backup backup-now       one dump, exits non-zero on failure
+  #   bash scripts/restore-drill.sh                   restore + verify, from the repo root
+  #   docker compose run --rm backup lifecycle        (re-)apply the bucket rules
+  #   docker compose logs backup                      the schedule and one line per run
+  #
+  # A SLEEP LOOP AND NOT CRON, which is the choice the task offered and this is
+  # the reason: alpine's crond writes job output to syslog, a one-process
+  # container has no syslog, and `docker compose logs backup` would therefore be
+  # EMPTY whether the job ran, failed, or was never scheduled — which is exactly
+  # the failure this task exists to remove. The loop prints its next run time
+  # when it arms and one line per run, so the schedule is observable with the
+  # command an operator already knows.
+  #
+  # AND THAT IS WHY `unless-stopped` IS SAFE HERE. A dump that fails does not
+  # exit the process (scripts/backup-loop.sh logs it and sleeps to the next
+  # slot), so there is no crash for the restart policy to amplify into a hot
+  # loop against a database that is already having a bad day. The on-demand verb
+  # is deliberately the opposite and exits non-zero, because a human at a
+  # terminal needs the status code.
+  backup:
+    build:
+      # infra/backup, NOT the repo root — the image is a two-line Dockerfile and
+      # copies nothing out of the tree, so its context is four hundred bytes
+      # rather than a node_modules. The scripts arrive by bind mount below.
+      context: ../backup
+    image: vessel-backup:dev
+    depends_on:
+      postgres: {condition: service_healthy}
+      minio: {condition: service_healthy}
+    environment:
+      # UTC, and the scripts read `date -u` rather than trusting this. A dump
+      # named in local time repeats an hour once a year — and the second dump of
+      # a repeated 01:30 silently overwrites the first, at the same key.
+      TZ: UTC
+      # The same database, on the same network, with the same credentials the
+      # `postgres` service above declares and the api service already uses.
+      # PGPASSWORD is the libpq variable pg_dump, pg_restore and psql all read,
+      # so there is no ~/.pgpass in the image and nothing on disk to leak.
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: vessel
+      PGPASSWORD: vessel
+      PGDATABASE: vessel
+      # The same three variables, by the same names, that the api service reads.
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: vessel
+      MINIO_SECRET_KEY: vessel-dev-secret
+      # The artifact bucket, named here only so scripts/backup-lifecycle.sh has
+      # one place to read it from. Nothing in this service writes to it.
+      MINIO_BUCKET: vessel-artifacts
+      # NOT vessel-artifacts. Backups get a bucket of their own so a lifecycle
+      # rule written for build output can never reach them, and so that widening
+      # access to artifacts is not widening access to a dump containing every
+      # password hash in the system.
+      BACKUP_BUCKET: vessel-backups
+      # Fourteen DUMPS, counted — not fourteen DAYS, aged. A laptop closed for
+      # three weeks comes back with every dump older than a 14-day window, and
+      # an age-based prune would delete all of them: zero copies, at exactly the
+      # moment somebody is looking for one. Counting can only ever leave the
+      # newest fourteen, whatever the clock says.
+      BACKUP_KEEP: "14"
+      # 24-hour UTC. 03:30 rather than 03:00 because every other scheduler in
+      # the world fires on the hour.
+      BACKUP_AT: "03:30"
+      # Marks the inside of this container for scripts/restore-drill.sh, which
+      # is ONE file that runs both on the host and in here: without the marker
+      # it re-executes itself in here through `docker compose run`.
+      VESSEL_IN_BACKUP_CONTAINER: "1"
+    volumes:
+      # The scripts are mounted, not baked in. The image's context is
+      # infra/backup precisely so it does not have to be the repo root, and on a
+      # host at 95% disk a one-character fix to a backup script should not cost
+      # a docker build. Read-only: this container has a credential to the whole
+      # database and no reason at all to write to the working tree.
+      - ../../scripts:/opt/vessel/scripts:ro
+    restart: unless-stopped
+    # backend only. It talks to postgres and minio and to nothing else; it has
+    # no port, no socket mount and no business on the sandbox network.
     networks: [backend]
 
 volumes:
