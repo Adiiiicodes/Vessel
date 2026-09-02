@@ -36,3 +36,6 @@ test-results/
 .DS_Store
 .idea/
 .vscode/
+
+# Figma faithful-render cache written by tests and by the ingest at runtime
+.figma-faithful-cache/
