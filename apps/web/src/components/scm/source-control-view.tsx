@@ -18,6 +18,17 @@
  * once. Its own comment records why there is no Monaco diff editor here —
  * 260 pixels, and a second Monaco instance per file.
  *
+ * PUSH IS ASKED ABOUT BEFORE IT IS OFFERED. `GET /workspaces/:id/scm` answers
+ * `{pushConfigured, canPush}` WITHOUT attempting anything, and this panel reads
+ * it on mount and whenever the workspace changes. T109 shipped the endpoint and
+ * never read it, so the button was always enabled and every user on a
+ * deployment with no GitHub App learned that by clicking and collecting a 503.
+ *
+ * A FAILED PROBE IS NOT PROOF. If the request itself fails — offline, a wedged
+ * API, a 500 — the button stays ENABLED and the click reports the real error.
+ * Disabling on a lost request would hide a working push behind a network blip,
+ * which is a worse failure than the one this fixes.
+ *
  * PUSH IS HTTP AND EVERYTHING ELSE IS THE SOCKET, and the split is not
  * arbitrary: the push needs a GitHub credential, the hub holds none, and the
  * API does. It is also the one operation whose failure has STRUCTURE — a list of
@@ -27,7 +38,7 @@
 
 'use client';
 
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   Check,
@@ -48,7 +59,9 @@ import { useFileLocks } from '@/hooks/use-file-locks';
 import { useRenderCount } from '@/hooks/use-render-count';
 import {
   ScmPushError,
+  getScmCapabilities,
   pushWorkspace,
+  type ScmCapabilities,
   type ScmFinding,
   type ScmPushResult,
 } from '@/lib/api-client';
@@ -266,6 +279,49 @@ export function SourceControlView(): React.ReactElement {
   const [showBranches, setShowBranches] = useState(false);
   const [pushing, setPushing] = useState(false);
   const [findings, setFindings] = useState<{ message: string; list: ScmFinding[] } | null>(null);
+  /**
+   * What this deployment and this caller can do, asked without pushing.
+   *
+   * IT CARRIES THE ID IT IS ABOUT, so switching workspace needs no reset in the
+   * effect body — an answer for the previous workspace simply stops matching.
+   * (`react-hooks/set-state-in-effect` refuses the reset, and it is right to:
+   * clearing here renders once with the stale answer before clearing it.)
+   *
+   * NULL MEANS "NOT ANSWERED", and it covers the in-flight request and the
+   * failed one alike, on purpose: every read of it treats unknown as allowed.
+   */
+  const [capabilities, setCapabilities] = useState<{
+    workspaceId: string;
+    caps: ScmCapabilities;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!workspaceId) return;
+    // The reply for a workspace this panel has already moved off is dropped,
+    // the same rule `vcs:diff` follows: a slow answer for the old id would
+    // disable a button belonging to a different repository.
+    let live = true;
+    void getScmCapabilities(workspaceId)
+      .then((caps) => {
+        if (live) setCapabilities({ workspaceId, caps });
+      })
+      .catch(() => {
+        // FAIL OPEN. A probe that did not come back has said nothing about
+        // whether a push would work, so the button is left to find out.
+      });
+    return () => {
+      live = false;
+    };
+  }, [workspaceId]);
+
+  /** Why Push is disabled, or null when it is not. */
+  const pushBlocked = useMemo(
+    () =>
+      capabilities && capabilities.workspaceId === workspaceId
+        ? pushBlockedBecause(capabilities.caps)
+        : null,
+    [capabilities, workspaceId],
+  );
 
   const status = scm.status;
   const stagedCount = status?.staged.length ?? 0;
@@ -288,6 +344,12 @@ export function SourceControlView(): React.ReactElement {
 
   const push = useCallback(async (): Promise<void> => {
     if (!workspaceId || pushing) return;
+    // The palette entry reaches this function without passing the button, so
+    // the refusal is repeated here rather than left to `disabled`.
+    if (pushBlocked) {
+      toast.error('Pushing is not available here', { description: pushBlocked });
+      return;
+    }
     setPushing(true);
     setFindings(null);
     try {
@@ -315,7 +377,7 @@ export function SourceControlView(): React.ReactElement {
     } finally {
       setPushing(false);
     }
-  }, [workspaceId, pushing, scm]);
+  }, [workspaceId, pushing, pushBlocked, scm]);
 
   // THE COMMIT BOX CLEARS ONLY AFTER THE COMMIT LANDS. Clearing on click would
   // lose the message on a refusal (`nothing_staged` is the common one), and
@@ -497,15 +559,28 @@ export function SourceControlView(): React.ReactElement {
           <button
             type="button"
             data-testid="scm-push"
-            title="Push to the remote"
+            title={pushBlocked ?? 'Push to the remote'}
             onClick={() => void push()}
-            disabled={pushing}
+            disabled={pushing || pushBlocked !== null}
             className="flex items-center gap-x-1.5 rounded border border-white/[0.08] px-2 py-1 text-[12px] text-vessel-text hover:border-vessel-accent/50 disabled:opacity-40"
           >
             <CloudUpload className="size-3.5" aria-hidden="true" />
             {pushing ? 'Pushing…' : 'Push'}
           </button>
         </div>
+        {/*
+          THE SENTENCE, NOT JUST THE GREY BUTTON. A disabled control with no
+          reason beside it is the same dead end as the 503, one click earlier.
+        */}
+        {pushBlocked && (
+          <p
+            data-testid="scm-push-blocked"
+            role="status"
+            className="text-[11px] leading-relaxed text-vessel-muted"
+          >
+            {pushBlocked}
+          </p>
+        )}
       </div>
 
       {findings && (
@@ -622,6 +697,23 @@ function Empty({ children }: { children: React.ReactNode }): React.ReactElement 
       {children}
     </p>
   );
+}
+
+/**
+ * Why the Push button is off, in words somebody can act on — or null.
+ *
+ * UNKNOWN IS ALLOWED, and its caller is the one that enforces that: an
+ * unanswered probe never reaches this function, and the push is left to report
+ * its own error.
+ */
+function pushBlockedBecause(caps: ScmCapabilities): string | null {
+  if (!caps.pushConfigured) {
+    return 'Pushing is off on this deployment: no GitHub App is configured for it. Commits are safe in the workspace — ask whoever runs this deployment to add one.';
+  }
+  if (!caps.canPush) {
+    return 'Only the owner of this workspace can push it. Commit here and ask them to push.';
+  }
+  return null;
 }
 
 /**

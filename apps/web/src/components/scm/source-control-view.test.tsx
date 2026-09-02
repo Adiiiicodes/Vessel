@@ -25,9 +25,14 @@ import { useWorkspaceStore } from '@/stores/workspace';
 import { createFakeSocket, type FakeSocket } from '@/test/fake-socket';
 
 const pushMock = vi.fn();
+const capabilitiesMock = vi.fn();
 vi.mock('@/lib/api-client', async () => {
   const actual = await vi.importActual<Record<string, unknown>>('@/lib/api-client');
-  return { ...actual, pushWorkspace: (...args: unknown[]) => pushMock(...args) };
+  return {
+    ...actual,
+    pushWorkspace: (...args: unknown[]) => pushMock(...args),
+    getScmCapabilities: (...args: unknown[]) => capabilitiesMock(...args),
+  };
 });
 
 // The explorer's open path is a socket round trip this file is not about.
@@ -76,6 +81,14 @@ const framesOf = (socket: FakeSocket, event: string): unknown[] =>
 
 beforeEach(() => {
   pushMock.mockReset();
+  capabilitiesMock.mockReset();
+  // The deployment every other test in this file assumes: a GitHub App, and a
+  // caller who owns the workspace.
+  capabilitiesMock.mockResolvedValue({
+    pushConfigured: true,
+    canPush: true,
+    secretScan: 'pre-push',
+  });
   useWorkspaceStore.getState().reset();
 });
 afterEach(cleanup);
@@ -430,6 +443,79 @@ describe('pushing', () => {
     await screen.findByTestId('scm-secret-findings');
     expect(screen.getByTestId('scm-finding-.env:3')).toBeTruthy();
     expect(screen.getByTestId('scm-secret-message').textContent).toMatch(/12 MiB/);
+  });
+
+  it('asks what this deployment can do, once, for the workspace it is showing', async () => {
+    const { socket } = mount();
+    act(() => socket.dispatch(ServerEvents.VcsStatus, status()));
+    await waitFor(() => expect(capabilitiesMock).toHaveBeenCalledWith('ws-1'));
+    expect(capabilitiesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables Push and SAYS WHY when the deployment has no GitHub App', async () => {
+    // The defect T109 named: the button was always enabled and the only way to
+    // learn it could not work was to click it and read a 503.
+    capabilitiesMock.mockResolvedValue({
+      pushConfigured: false,
+      canPush: true,
+      secretScan: 'pre-push',
+    });
+    const { socket } = mount();
+    act(() => socket.dispatch(ServerEvents.VcsStatus, status()));
+
+    const button = await screen.findByTestId('scm-push');
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(true));
+
+    // A grey button with no sentence is the same dead end one click earlier.
+    const reason = screen.getByTestId('scm-push-blocked');
+    expect(reason.textContent).toMatch(/no GitHub App/i);
+
+    fireEvent.click(button);
+    expect(pushMock).not.toHaveBeenCalled();
+  });
+
+  it('disables Push for a member who does not own the workspace', async () => {
+    capabilitiesMock.mockResolvedValue({
+      pushConfigured: true,
+      canPush: false,
+      secretScan: 'pre-push',
+    });
+    const { socket } = mount();
+    act(() => socket.dispatch(ServerEvents.VcsStatus, status()));
+
+    await waitFor(() =>
+      expect((screen.getByTestId('scm-push') as HTMLButtonElement).disabled).toBe(true),
+    );
+    expect(screen.getByTestId('scm-push-blocked').textContent).toMatch(/owner/i);
+  });
+
+  it('leaves Push enabled when the deployment can push', async () => {
+    const { socket } = mount();
+    act(() => socket.dispatch(ServerEvents.VcsStatus, status()));
+
+    await waitFor(() => expect(capabilitiesMock).toHaveBeenCalled());
+    expect((screen.getByTestId('scm-push') as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByTestId('scm-push-blocked')).toBeNull();
+  });
+
+  it('leaves Push ENABLED when the probe itself fails, and lets the click report it', async () => {
+    // FAIL OPEN. A request that did not come back has said nothing about
+    // whether a push would work; disabling on it would hide a working push
+    // behind a network blip.
+    capabilitiesMock.mockRejectedValue(new Error('network down'));
+    pushMock.mockRejectedValue(
+      new ScmPushError(503, 'GITHUB_NOT_CONFIGURED', 'no GitHub App on this deployment'),
+    );
+    const { socket } = mount();
+    act(() => socket.dispatch(ServerEvents.VcsStatus, status()));
+
+    await waitFor(() => expect(capabilitiesMock).toHaveBeenCalled());
+    const button = screen.getByTestId('scm-push') as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    expect(screen.queryByTestId('scm-push-blocked')).toBeNull();
+
+    fireEvent.click(button);
+    await waitFor(() => expect(pushMock).toHaveBeenCalledWith('ws-1'));
   });
 
   it('does not render a findings list for a 503 with no GitHub App', async () => {
