@@ -17,7 +17,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SLICE_DIR = join(ROOT, 'apps/api/src/config/env');
 
 const ORDER = ['server', 'database', 'auth', 'sandbox', 'preview',
-               'agent', 'media', 'storage', 'billing', 'integrations'];
+               'agent', 'media', 'storage', 'billing', 'integrations',
+               'retention'];
 
 // Keys that cannot be produced locally: they need an account somewhere.
 const NEEDS_ACCOUNT = [
@@ -68,6 +69,7 @@ const TITLES = {
   storage: 'Object storage for artifacts and uploads',
   billing: "This platform's own credits, wallets and payment gateways",
   integrations: 'Third-party accounts a user connects to a project',
+  retention: 'How long the append-only tables keep their rows',
 };
 
 let body = `# Vessel — environment reference

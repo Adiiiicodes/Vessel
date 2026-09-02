@@ -1,4 +1,14 @@
-// Scheduler plugin — registers periodic billing jobs.
+// Scheduler plugin — registers periodic billing, janitor and retention jobs.
+//
+// EVERY TICK BELOW RUNS ON EXACTLY ONE INSTANCE (T114). This plugin is loaded by
+// every API process, so until T114 each job ran once per process per tick — five
+// times over, in the PM2 cluster the source shipped, and once per container
+// here. `withLeaderLock` (utils/leader-lock.ts) is now wrapped around every tick
+// body: a Postgres session advisory lock for mutual exclusion, plus a claim on
+// `scheduler_jobs` so two instances with staggered timers cannot each take their
+// own tick of the same interval. A tick that loses either logs at debug and does
+// nothing. The jobs keep their own idempotency — see LEADER_DUE_FRACTION below
+// and the note on the compute meter.
 //
 // 1. Monthly PAYG cron (BILLING_FIXES.md B2) — runs `runMonthlyPaygBilling`
 //    once per hour. The job itself is gated on `current_period_end <= now`, so
@@ -27,9 +37,20 @@
 //    `compute:{workspaceId}:{intervalStart}` and the second tick replays rather
 //    than debiting, so an extra tick costs a query and buys immunity to drift,
 //    where a missed one costs the interval.
+//
+//    THAT DOUBLE TICK IS ALSO WHAT MAKES THE LEADER LOCK SAFE HERE. Electing a
+//    leader means a dead leader loses ticks, and losing the only tick of an
+//    interval would silently stop billing for it. Because the meter ticks at
+//    half the billing interval, a takeover costs at most one tick and the
+//    surviving instance still charges inside the same interval — under the same
+//    idempotency key, so a leader that comes back does not double-charge.
+//
+// 5. Retention sweep (T114) — hourly. Prunes `generation_events` past the replay
+//    horizon, expired `sessions`, stale `workspace_sessions` and long-expired
+//    `file_locks`. It does NOT touch `usage_events` or `ledger_transactions`;
+//    services/ops/retention.job.ts carries that decision and its reasoning.
 
 import fp from 'fastify-plugin';
-import { hostname } from 'node:os';
 import type { FastifyInstance } from 'fastify';
 import { runMonthlyPaygBilling } from '../services/billing/jobs/monthly-payg-billing.job.js';
 import { runSubscriptionExpiry } from '../services/billing/jobs/subscription-expiry.job.js';
@@ -40,6 +61,9 @@ import { AttachmentJanitor } from '../services/generation/jobs/attachment-janito
 import { ATTACHMENT_ORPHAN_TTL_MS } from '../services/generation/attachment.service.js';
 import { runComputeMeter } from '../services/billing/jobs/compute-meter.job.js';
 import { loadComputeMeterConfigFromEnv } from '../config/env/billing.js';
+import { runRetention } from '../services/ops/retention.job.js';
+import { loadRetentionConfigFromEnv } from '../config/env/retention.js';
+import { withLeaderLock, SCHEDULER_INSTANCE_ID } from '../utils/leader-lock.js';
 
 const MONTHLY_PAYG_INTERVAL_MS = 60 * 60 * 1000;
 // Subscription expiry + credit-rollover sweep. Hourly, same reasoning as the
@@ -77,23 +101,70 @@ function computeMeterTickMs(intervalMinutes: number): number {
   return Math.max(30_000, Math.floor((intervalMinutes * 60_000) / 2));
 }
 
+/**
+ * How much of a job's interval must elapse before the fleet may take the next
+ * tick, as a fraction of that interval.
+ *
+ * NOT 1.0, and this is the number the whole election turns on. `setInterval`
+ * fires at the interval plus event-loop drift, while `scheduler_jobs` measures
+ * from the moment the previous run STARTED — so a gate of exactly one interval
+ * is a gate the leader itself fails, on every other tick, for ever. 0.9 leaves a
+ * 10% margin for drift.
+ *
+ * The cost of the margin is the case it also permits: two instances whose timers
+ * are 90-100% of an interval apart could both take a tick inside one interval.
+ * Every job here is idempotent per item, which is what makes that an acceptable
+ * upper bound rather than a bug — and the observed behaviour, with two instances
+ * booted a minute apart, is one run per interval.
+ */
+const LEADER_DUE_FRACTION = 0.9;
+
 async function schedulerPlugin(fastify: FastifyInstance): Promise<void> {
-  const workerId = `core-${hostname()}-${process.pid}`;
+  const workerId = `core-${SCHEDULER_INSTANCE_ID}`;
+
+  /**
+   * Wrap a tick body in the leader lock and hand back the `setInterval`
+   * callback.
+   *
+   * The body keeps its own `.catch` — the per-job error keys below are what the
+   * logs have always said — so a failing job still releases the lock and still
+   * stamps `last_finished_at`. The `.catch` out here is for the lock itself:
+   * a database that cannot answer `pg_try_advisory_lock` must not turn into an
+   * unhandled rejection on a timer.
+   */
+  const leaderTick = (
+    job: string,
+    intervalMs: number,
+    body: () => Promise<unknown>,
+  ): (() => void) => {
+    const minIntervalMs = Math.floor(intervalMs * LEADER_DUE_FRACTION);
+    return (): void => {
+      void withLeaderLock(fastify.db, job, body, {
+        minIntervalMs,
+        log: fastify.log,
+      }).catch((err: unknown) => {
+        fastify.log.error({ err, job }, 'scheduler_leader_lock_error');
+      });
+    };
+  };
 
   // ── B2: monthly PAYG cron (hourly tick, work is idempotent) ────────────────
-  const monthlyTick = (): void => {
-    void runMonthlyPaygBilling(fastify.db, fastify.log).catch((err: unknown) => {
+  const monthlyTick = leaderTick('monthly_payg_billing', MONTHLY_PAYG_INTERVAL_MS, () =>
+    runMonthlyPaygBilling(fastify.db, fastify.log).catch((err: unknown) => {
       fastify.log.error({ err }, 'monthly_payg_job_unhandled_error');
-    });
-  };
+    }),
+  );
   const monthlyInterval = setInterval(monthlyTick, MONTHLY_PAYG_INTERVAL_MS);
 
   // ── Subscription expiry + rollover-credit sweep (hourly tick) ──────────────
-  const subscriptionExpiryTick = (): void => {
-    void runSubscriptionExpiry(fastify.db, fastify.log).catch((err: unknown) => {
-      fastify.log.error({ err }, 'subscription_expiry_job_unhandled_error');
-    });
-  };
+  const subscriptionExpiryTick = leaderTick(
+    'subscription_expiry',
+    SUBSCRIPTION_EXPIRY_INTERVAL_MS,
+    () =>
+      runSubscriptionExpiry(fastify.db, fastify.log).catch((err: unknown) => {
+        fastify.log.error({ err }, 'subscription_expiry_job_unhandled_error');
+      }),
+  );
   const subscriptionExpiryInterval = setInterval(
     subscriptionExpiryTick,
     SUBSCRIPTION_EXPIRY_INTERVAL_MS,
@@ -101,15 +172,18 @@ async function schedulerPlugin(fastify: FastifyInstance): Promise<void> {
 
 
   // ── Abandoned-checkout sweep (5-minute tick) ──────────────────────────────
-  const abandonedCheckoutTick = (): void => {
-    void runAbandonedCheckoutSweep(
-      fastify.db,
-      fastify.log,
-      ABANDONED_CHECKOUT_STALE_MS,
-    ).catch((err: unknown) => {
-      fastify.log.error({ err }, 'abandoned_checkout_job_unhandled_error');
-    });
-  };
+  const abandonedCheckoutTick = leaderTick(
+    'abandoned_checkout',
+    ABANDONED_CHECKOUT_INTERVAL_MS,
+    () =>
+      runAbandonedCheckoutSweep(
+        fastify.db,
+        fastify.log,
+        ABANDONED_CHECKOUT_STALE_MS,
+      ).catch((err: unknown) => {
+        fastify.log.error({ err }, 'abandoned_checkout_job_unhandled_error');
+      }),
+  );
   const abandonedCheckoutInterval = setInterval(
     abandonedCheckoutTick,
     ABANDONED_CHECKOUT_INTERVAL_MS,
@@ -135,11 +209,11 @@ async function schedulerPlugin(fastify: FastifyInstance): Promise<void> {
       ? (projectId: string) => fastify.containerService.getState(projectId)
       : undefined,
   );
-  const janitorTick = (): void => {
-    void janitor.runOnce().catch((err: unknown) => {
+  const janitorTick = leaderTick('projects_janitor', PROJECTS_JANITOR_INTERVAL_MS, () =>
+    janitor.runOnce().catch((err: unknown) => {
       fastify.log.error({ err }, 'projects_janitor_unhandled_error');
-    });
-  };
+    }),
+  );
   const janitorInterval = setInterval(janitorTick, PROJECTS_JANITOR_INTERVAL_MS);
 
   // ── Generation-attachment orphan GC (30-minute tick) ───────────────────────
@@ -149,17 +223,27 @@ async function schedulerPlugin(fastify: FastifyInstance): Promise<void> {
     fastify.log,
     ATTACHMENT_ORPHAN_TTL_MS,
   );
-  const attachmentJanitorTick = (): void => {
-    void attachmentJanitor.runOnce().catch((err: unknown) => {
-      fastify.log.error({ err }, 'attachment_janitor_unhandled_error');
-    });
-  };
+  const attachmentJanitorTick = leaderTick(
+    'attachment_janitor',
+    ATTACHMENT_JANITOR_INTERVAL_MS,
+    () =>
+      attachmentJanitor.runOnce().catch((err: unknown) => {
+        fastify.log.error({ err }, 'attachment_janitor_unhandled_error');
+      }),
+  );
   const attachmentJanitorInterval = setInterval(attachmentJanitorTick, ATTACHMENT_JANITOR_INTERVAL_MS);
 
   // ── Container inactivity reaper (2-minute tick) ────────────────────────────
-  const containerReaperTick = (): void => {
+  //
+  // Its per-project `pg_try_advisory_xact_lock` (container.service.ts
+  // `withProjectLock`) STAYS under the leader lock. It guards a different thing:
+  // the leader lock stops a second INSTANCE starting the sweep, and the project
+  // lock stops two concurrent dehydrations of one shared volume — which a
+  // manually-triggered stop, or a single instance with the leader lock disabled,
+  // can still produce.
+  const containerReaperTick = leaderTick('container_reaper', CONTAINER_REAPER_INTERVAL_MS, () => {
     const containerSvc = fastify.containerService;
-    if (!containerSvc) return;
+    if (!containerSvc) return Promise.resolve();
     // Reconcile first so the inactivity check sees accurate Docker state, then
     // STOP (not remove — T046) anything idle past the threshold, then sweep any
     // container stranded 'provisioning' by a gen that threw/cancelled/timed-out
@@ -169,38 +253,54 @@ async function schedulerPlugin(fastify: FastifyInstance): Promise<void> {
     // What decides "idle" is `last_active_at`, and since T047 that clock has two
     // sources: preview traffic through the proxy, and the workspace heartbeat a
     // client sends whether or not a preview is open.
-    void containerSvc
+    return containerSvc
       .reconcileContainerStates()
       .catch((err: unknown) => fastify.log.warn({ err }, 'sandbox_reconcile_error'))
       .then(() => containerSvc.stopInactiveContainers())
       .catch((err: unknown) => fastify.log.warn({ err }, 'sandbox_inactivity_stop_error'))
       .then(() => containerSvc.reapStaleProvisioningContainers())
       .catch((err: unknown) => fastify.log.warn({ err }, 'sandbox_stale_provisioning_reap_error'));
-  };
+  });
   const containerReaperInterval = setInterval(containerReaperTick, CONTAINER_REAPER_INTERVAL_MS);
 
   // ── Workspace compute meter (T110) ────────────────────────────────────────
   const computeMeterCfg = loadComputeMeterConfigFromEnv();
   const computeMeterEnabled =
     computeMeterCfg.intervalMinutes > 0 && computeMeterCfg.creditsPerInterval > 0;
-  const computeMeterTick = (): void => {
-    void runComputeMeter(fastify.db, fastify.log).catch((err: unknown) => {
+  const computeMeterTickMsValue = computeMeterTickMs(computeMeterCfg.intervalMinutes);
+  const computeMeterTick = leaderTick('compute_meter', computeMeterTickMsValue, () =>
+    runComputeMeter(fastify.db, fastify.log).catch((err: unknown) => {
       fastify.log.error({ err }, 'compute_meter_unhandled_error');
-    });
-  };
+    }),
+  );
   const computeMeterInterval = computeMeterEnabled
-    ? setInterval(computeMeterTick, computeMeterTickMs(computeMeterCfg.intervalMinutes))
+    ? setInterval(computeMeterTick, computeMeterTickMsValue)
     : null;
+
+  // ── Retention sweep (T114) ────────────────────────────────────────────────
+  const retentionCfg = loadRetentionConfigFromEnv();
+  const retentionIntervalMs = retentionCfg.intervalMinutes * 60_000;
+  const retentionTick = leaderTick('retention', retentionIntervalMs, () =>
+    runRetention(fastify.db, fastify.log, retentionCfg).catch((err: unknown) => {
+      fastify.log.error({ err }, 'retention_job_unhandled_error');
+    }),
+  );
+  const retentionInterval =
+    retentionIntervalMs > 0 ? setInterval(retentionTick, retentionIntervalMs) : null;
 
   fastify.log.info(
     {
       workerId,
+      instanceId: SCHEDULER_INSTANCE_ID,
+      leaderElected: true,
       monthlyIntervalMs: MONTHLY_PAYG_INTERVAL_MS,
       projectsJanitorIntervalMs: PROJECTS_JANITOR_INTERVAL_MS,
       containerReaperIntervalMs: CONTAINER_REAPER_INTERVAL_MS,
       computeMeterEnabled,
       computeMeterIntervalMinutes: computeMeterCfg.intervalMinutes,
       computeCreditsPerInterval: computeMeterCfg.creditsPerInterval,
+      retentionIntervalMs,
+      eventsRetentionDays: retentionCfg.eventsRetentionDays,
     },
     'scheduler_plugin_initialized',
   );
@@ -213,6 +313,7 @@ async function schedulerPlugin(fastify: FastifyInstance): Promise<void> {
     clearInterval(attachmentJanitorInterval);
     clearInterval(containerReaperInterval);
     if (computeMeterInterval) clearInterval(computeMeterInterval);
+    if (retentionInterval) clearInterval(retentionInterval);
   });
 }
 

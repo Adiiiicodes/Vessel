@@ -1,4 +1,4 @@
-// The environment schema, composed from ten domain slices.
+// The environment schema, composed from eleven domain slices.
 //
 // It was one 955-line object holding 207 keys, which meant every question about
 // a single variable began by scrolling. The slice is the unit of reading now: to
@@ -22,6 +22,7 @@ import { mediaEnvSchema } from './media.js';
 import { storageEnvSchema } from './storage.js';
 import { billingEnvSchema } from './billing.js';
 import { integrationsEnvSchema } from './integrations.js';
+import { retentionEnvSchema } from './retention.js';
 
 const EnvSchema = Type.Object({
   ...serverEnvSchema,
@@ -34,6 +35,7 @@ const EnvSchema = Type.Object({
   ...storageEnvSchema,
   ...billingEnvSchema,
   ...integrationsEnvSchema,
+  ...retentionEnvSchema,
 });
 
 
