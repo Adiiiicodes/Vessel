@@ -38,7 +38,14 @@ const PUBLIC_ROUTES: ReadonlySet<string> = new Set([
   '/status',
   '/status/summary',
 
-  // Liveness / readiness / metrics probes (restricted at the network edge).
+  // Liveness / readiness / metrics probes. /metrics IS restricted at the network
+  // edge, and until T115 that parenthetical was aspirational: the Caddyfile had
+  // no /metrics route, so the catch-all handed it to this API and the whole
+  // Prometheus registry was served unauthenticated to anyone who could reach
+  // https://api.vessel.localhost. infra/edge/Caddyfile now answers /metrics and
+  // /metrics/* with a bare 404 ahead of that catch-all. It stays PUBLIC here on
+  // purpose — a future Prometheus scrapes it from inside the compose network,
+  // where the edge is not in the path and there is no bearer token to give it.
   '/health/live',
   '/health/ready',
   '/metrics',

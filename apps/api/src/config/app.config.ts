@@ -229,6 +229,7 @@ export interface AppConfig {
   };
   docker: {
     socketPath: string;
+    host: string;
     memoryLimit: number;
     cpuQuota: number;
     containerTtlMinutes: number;
@@ -643,6 +644,7 @@ export const config = {
   },
   docker: {
     socketPath: env.DOCKER_SOCKET_PATH,
+    host: env.DOCKER_HOST,
     memoryLimit: parseInt(env.CONTAINER_MEMORY_LIMIT_BYTES, 10),
     cpuQuota: parseInt(env.CONTAINER_CPU_QUOTA, 10),
     containerTtlMinutes: parseInt(env.CONTAINER_TTL_MINUTES, 10),

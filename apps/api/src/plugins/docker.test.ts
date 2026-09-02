@@ -25,7 +25,16 @@ const getContainer = vi.fn(() => ({ stop, remove }));
 // The plugin imports `config`, which parses (and validates) the whole env at
 // module load. Stub it down to the two fields this plugin reads.
 vi.mock('../config/index.js', () => ({
-  config: { docker: { socketPath: '/var/run/docker.sock', sandboxNetworkName: 'vessel_sandbox' } },
+  config: {
+    docker: {
+      socketPath: '/var/run/docker.sock',
+      // Empty, so the plugin's own tests exercise the socket fallback. The
+      // tcp:// form the compose stack sets is covered by the endpoint tests at
+      // the bottom of this file, which call the parser directly.
+      host: '',
+      sandboxNetworkName: 'vessel_sandbox',
+    },
+  },
 }));
 
 vi.mock('dockerode', () => ({
@@ -37,7 +46,7 @@ vi.mock('dockerode', () => ({
   },
 }));
 
-const { default: dockerPlugin } = await import('./docker.js');
+const { default: dockerPlugin, dockerConnectionOptions } = await import('./docker.js');
 
 async function boot(): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
@@ -112,5 +121,70 @@ describe('docker plugin — shutdown must not touch containers (defect #5)', () 
 
     expect(remove).not.toHaveBeenCalled();
     expect(stop).not.toHaveBeenCalled();
+  });
+});
+
+// ── Where the daemon is (T115) ──────────────────────────────────────────────
+//
+// WHY THESE EXIST. The API no longer mounts /var/run/docker.sock: in the compose
+// stack it reaches the daemon through the `docker-proxy` service, and the only
+// thing that points it there is a DOCKER_HOST string parsed by this function. A
+// parse that is wrong by one field does not fail a type check and does not fail
+// at import — it fails at boot, once, as `connect ECONNREFUSED 127.0.0.1:2375`
+// or as a hang, on a machine where the fix is a rebuild away.
+//
+// The empty case is the one that must never regress: unset DOCKER_HOST has to
+// keep meaning "the socket", or every developer running the API outside the
+// stack loses Docker the day this ships.
+describe('docker plugin — where the daemon is', () => {
+  it('falls back to the socket when DOCKER_HOST is unset', () => {
+    expect(dockerConnectionOptions('', '/var/run/docker.sock')).toEqual({
+      socketPath: '/var/run/docker.sock',
+    });
+    // undefined, not just empty: config from an older parse, and the mocked
+    // config objects in other suites, can be missing the field entirely.
+    expect(dockerConnectionOptions(undefined, '/var/run/docker.sock')).toEqual({
+      socketPath: '/var/run/docker.sock',
+    });
+    // Whitespace is not an endpoint. A blank line in an env file that survives
+    // as ' ' would otherwise be parsed as a URL and throw at boot.
+    expect(dockerConnectionOptions('   ', '/var/run/docker.sock')).toEqual({
+      socketPath: '/var/run/docker.sock',
+    });
+  });
+
+  it('parses the tcp:// form the compose stack sets', () => {
+    expect(dockerConnectionOptions('tcp://docker-proxy:2375', '/var/run/docker.sock')).toEqual({
+      protocol: 'http',
+      host: 'docker-proxy',
+      port: 2375,
+    });
+    // A NUMBER, not the string '2375'. Dockerode passes the port straight to
+    // http.request, which accepts both — but the socketPath key must be absent
+    // entirely, because docker-modem prefers it over host/port when it is set.
+    const opts = dockerConnectionOptions('tcp://docker-proxy:2375', '/var/run/docker.sock');
+    expect(typeof (opts as { port: unknown }).port).toBe('number');
+    expect('socketPath' in opts).toBe(false);
+  });
+
+  it('honours a unix:// endpoint as a socket rather than a hostname', () => {
+    // The docker CLI accepts this form and so must this, or a developer who
+    // copies DOCKER_HOST out of their shell gets a DNS lookup for a path.
+    expect(dockerConnectionOptions('unix:///var/run/docker.sock', '/ignored')).toEqual({
+      socketPath: '/var/run/docker.sock',
+    });
+  });
+
+  it('defaults the port per scheme and keeps https https', () => {
+    expect(dockerConnectionOptions('tcp://dockerd', '/s')).toEqual({
+      protocol: 'http',
+      host: 'dockerd',
+      port: 2375,
+    });
+    expect(dockerConnectionOptions('https://dockerd', '/s')).toEqual({
+      protocol: 'https',
+      host: 'dockerd',
+      port: 2376,
+    });
   });
 });

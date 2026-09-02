@@ -6,18 +6,35 @@
 #
 # Part 2 of the three-part architecture ("complete backend"): the API plus the
 # datastores it owns. Project sandboxes are NOT here — they are created at
-# runtime by the API against the Docker socket, which is why it is mounted.
+# runtime by the API against the Docker daemon — which, since T115, it reaches
+# through the `docker-proxy` service below and not through a mounted socket.
 
 name: vessel
 
 services:
   postgres:
     image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: vessel
-      POSTGRES_PASSWORD: vessel
-      POSTGRES_DB: vessel
-    ports: ["5432:5432"]
+    # NO CREDENTIAL IN THIS FILE, since T115. `vessel`/`vessel` used to be here:
+    # in git, on every laptop that cloned it, in every screenshot of this file
+    # and in the DATABASE_URL of three other services below. The role and
+    # database names and a generated password now come from a gitignored file
+    # that `bash scripts/gen-dev-secrets.sh` writes on the machine that will use
+    # it, and this stack has no shared credential left to leak.
+    #
+    # POSTGRES_PASSWORD IS READ AT initdb AND NEVER AGAIN. On the pgdata volume
+    # below — which predates the change — the catalogue keeps whatever password
+    # the cluster was created with, so writing a new one here changes nothing on
+    # its own. The generator prints the `ALTER USER` that reconciles them; a
+    # rotation is not a restart.
+    env_file: [./env/postgres.env]
+    # 127.0.0.1, NOT 0.0.0.0 — the second real change here. The port is still
+    # published because scripts/gen-dev-env.mjs writes a repo-root .env pointing
+    # at localhost:5432, for running the API on the host outside the stack, and
+    # that workflow still exists. `0.0.0.0` offered the database to every host
+    # that could route to this laptop, which on a machine with a VPN interface
+    # is not a theoretical set. Nothing that matters uses the port: the e2e
+    # suites and the agents reach psql through `docker exec`.
+    ports: ["127.0.0.1:5432:5432"]
     volumes: ["pgdata:/var/lib/postgresql/data"]
     # A Docker daemon restart (an upgrade, Docker Desktop starting, a laptop
     # resume) otherwise leaves every container Exited and the stack silently
@@ -33,8 +50,28 @@ services:
 
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes"]
-    ports: ["6379:6379"]
+    # `--maxmemory 0 --maxmemory-policy noeviction` RESTATES THE DEFAULT, on
+    # purpose, and that is the whole point of writing it down (T115).
+    #
+    # Redis holds state this platform cannot reconstruct: the `revoked:*` keys
+    # that make a logout close a socket, the scheduler's leader lease, the rate
+    # limiter's counters, the workspace heartbeats the reaper reads before it
+    # stops a container somebody is typing in. With no maxmemory the policy is
+    # inert — nothing is ever evicted — so today these two flags change nothing.
+    #
+    # They are here for the day somebody adds `--maxmemory 512mb` to stop Redis
+    # eating the laptop. The moment a limit exists the policy stops being inert,
+    # and the previous default in most tutorials and cloud consoles is
+    # `allkeys-lru`: Redis would then quietly drop a revoked-token key under
+    # pressure and a logged-out session would start working again. An eviction
+    # is silent by construction — there is no error, the key simply is not
+    # there — so the failure would arrive as "sometimes logout does not stick".
+    # Pinning the policy means that change can only ever cause an OOM error,
+    # which is loud, and never a silent loss of state.
+    command: ["redis-server", "--appendonly", "yes",
+              "--maxmemory", "0", "--maxmemory-policy", "noeviction"]
+    # Loopback only, for the reason the postgres service above gives at length.
+    ports: ["127.0.0.1:6379:6379"]
     volumes: ["redisdata:/data"]
     restart: unless-stopped
     healthcheck:
@@ -59,10 +96,16 @@ services:
   minio:
     image: minio/minio:latest
     command: ["server", "/data", "--console-address", ":9001"]
-    environment:
-      MINIO_ROOT_USER: vessel
-      MINIO_ROOT_PASSWORD: vessel-dev-secret
-    ports: ["9000:9000", "9001:9001"]
+    # Generated, gitignored, and not `vessel`/`vessel-dev-secret` any more
+    # (T115). The USER is generated too: half a default credential is still a
+    # value an attacker can guess. Unlike Postgres, MinIO reads its root
+    # credentials on every boot, so rotating them here is `up -d minio` plus a
+    # restart of the clients that sign with them.
+    env_file: [./env/minio.env]
+    # Loopback only — see the postgres service. 9001 is the console, which is a
+    # login form for the root credentials above and had even less business being
+    # offered to the network than the API on 9000 did.
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
     volumes: ["miniodata:/data"]
     restart: unless-stopped
     healthcheck:
@@ -71,6 +114,126 @@ services:
       timeout: 3s
       retries: 20
     networks: [backend]
+
+  # ── the Docker socket proxy ────────────────────────────────────────────────
+  # THE ONLY CONTAINER ON THIS STACK THAT TOUCHES /var/run/docker.sock (T115).
+  #
+  # The api and hub services used to mount the socket themselves. That is root
+  # on the host by another name — anyone who can run code in either container
+  # can `docker run -v /:/host --privileged` and own the laptop — and it was two
+  # containers wide, one of which (the hub) shells out to the docker CLI on
+  # behalf of whatever a connected user types into a terminal. The comments
+  # those services carried were honest about the risk and had no answer to it
+  # beyond "hubd runs no untrusted code".
+  #
+  # This is the answer. haproxy in front of the socket, on an internal network,
+  # with an allow-list of Docker API path prefixes; the two clients now speak
+  # HTTP to `docker-proxy:2375` and have no socket to mount.
+  #
+  # THE ALLOW-LIST IS DERIVED FROM WHAT THE CODE ACTUALLY CALLS, not from what
+  # looked safe:
+  #
+  #   CONTAINERS  create / start / stop / remove / inspect / logs / archive —
+  #               container.service.ts, container-launcher.ts, port-allocator.ts
+  #               and every `docker exec` the hub runs (internal/fs/exec.go,
+  #               internal/pty/exec.go, internal/fs/resolve.go's `docker inspect`)
+  #   EXEC        the second half of an exec: /exec/{id}/start and /exec/{id}/json
+  #   IMAGES      getImage().inspect() before a launch, getImage().remove() when a
+  #               build is superseded, and docker.pull() of the volume helper and
+  #               the APK builder images (volume.service.ts, apk-build.service.ts)
+  #   BUILD       docker.buildImage() — the per-project image build
+  #   VOLUMES     createVolume / inspect / remove — the live workspace volumes
+  #   NETWORKS    createNetwork for vessel_sandbox at boot (plugins/docker.ts)
+  #               and the inspects that resolve a container's bridge address
+  #   POST        REQUIRED FOR ALL OF THE ABOVE TO DO ANYTHING. Upstream's rule
+  #               is `deny unless METH_GET || POST`, so this one flag is what
+  #               separates a read-only proxy from a read-write one; it also
+  #               admits DELETE, which is how a workspace is torn down.
+  #   PING        docker.ping() at boot and in the status checks
+  #   VERSION     the docker CLI negotiates an API version before its first call
+  #
+  # EVERYTHING ELSE IS DENIED and is written down as `0` rather than left to the
+  # image's default, so that this list is the specification and not a diff
+  # against one. SWARM, NODES, SERVICES, TASKS and CONFIGS would let a caller
+  # convert this daemon into a swarm manager; SECRETS reads every swarm secret;
+  # AUTH takes registry credentials; COMMIT turns a running container into an
+  # image; PLUGINS installs code into the daemon; SYSTEM includes /system/df and
+  # the prune endpoints. INFO and EVENTS are denied too, and those two are the
+  # ones upstream would have left on: /info enumerates the host kernel, the
+  # runtimes, the registries and every container on the box, and /events is a
+  # live feed of what the machine is doing. `grep -rn "getEvents\|docker.info"
+  # apps/` finds nothing — none of the denied set appears anywhere in apps/.
+  #
+  # ALLOW_START / ALLOW_STOP / ALLOW_RESTARTS stay 0 and are NOT the same
+  # question: those are upstream's escape hatch for granting start/stop while
+  # POST is off. With CONTAINERS=1 and POST=1 the platform already reaches them,
+  # and setting these would only widen the door for a caller that has POST off.
+  #
+  # WHAT THIS DOES NOT BUY. A proxy that must allow container create is a proxy
+  # that can still be talked into a privileged container by anyone who can reach
+  # it — that is why it is on an `internal:` network of its own, with no
+  # published port and only two members. The gain is that the socket is no
+  # longer inside the two containers that run the most code, that the dangerous
+  # half of the API surface is gone, and that there is now ONE place to narrow.
+  docker-proxy:
+    # PINNED, not :latest — this image is the security boundary and an
+    # unattended tag change is an unattended policy change.
+    image: tecnativa/docker-socket-proxy:0.3.0
+    environment:
+      # allowed — see the derivation above
+      CONTAINERS: "1"
+      EXEC: "1"
+      IMAGES: "1"
+      BUILD: "1"
+      VOLUMES: "1"
+      NETWORKS: "1"
+      POST: "1"
+      PING: "1"
+      VERSION: "1"
+      # denied, explicitly
+      AUTH: "0"
+      COMMIT: "0"
+      CONFIGS: "0"
+      DISTRIBUTION: "0"
+      # 1 in the image's own defaults; nothing here reads either.
+      EVENTS: "0"
+      INFO: "0"
+      GRPC: "0"
+      NODES: "0"
+      PLUGINS: "0"
+      SECRETS: "0"
+      SERVICES: "0"
+      SESSION: "0"
+      SWARM: "0"
+      SYSTEM: "0"
+      TASKS: "0"
+      ALLOW_START: "0"
+      ALLOW_STOP: "0"
+      ALLOW_RESTARTS: "0"
+    volumes:
+      # `:ro` on a socket is not a security boundary — the kernel exempts
+      # sockets from the EROFS check that covers regular files, so this stops
+      # the socket FILE being replaced and nothing else. The boundary is the
+      # allow-list above. It is here because it costs nothing and because the
+      # hub service used to carry the same mount with the same caveat, and that
+      # caveat should stay written down somewhere.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Upstream's own template with its three timeout lines changed; the header
+      # of the file explains why a ten-minute cap is wrong in front of a
+      # workspace terminal. The image's entrypoint reads this path, seds the
+      # bind address into it and starts haproxy from the result.
+      - ../docker-proxy/haproxy.cfg.template:/usr/local/etc/haproxy/haproxy.cfg.template:ro
+    # NO PORTS, and one network — `dockerproxy`, which is `internal: true`. An
+    # unauthenticated Docker API is exactly as dangerous as the socket it fronts
+    # if anything else can reach it, so the only members are this service and
+    # the two clients.
+    networks: [dockerproxy]
+    restart: unless-stopped
+    # NO HEALTHCHECK, because there is nothing in this image to write one with:
+    # it is haproxy plus an entrypoint, with no curl, no wget and no shell tool
+    # that speaks HTTP. Its clients probe it instead — the API pings the daemon
+    # through it at boot and dies if it cannot — which is the check that
+    # actually matters and is one layer closer to the truth.
 
   api:
     build:
@@ -81,6 +244,11 @@ services:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
       minio: {condition: service_healthy}
+      # service_started, because the proxy has no healthcheck to wait on. If it
+      # is somehow not listening yet the API's `docker.ping()` fails at boot and
+      # `restart: unless-stopped` brings it back — loudly, in the logs, rather
+      # than into a half-working state where launches fail one at a time.
+      docker-proxy: {condition: service_started}
     env_file:
       # User-supplied secrets (LLM keys, GitHub App, Figma...). This is the file
       # the repo README tells a developer to fill in, so it MUST be loaded — the
@@ -93,23 +261,36 @@ services:
       # shared secrets. Listed SECOND so generated values win over a stale hand-
       # edited copy. Gitignored.
       - ./env/api.env
+      # The datastore credentials, in the shape a client reads them: the whole
+      # DATABASE_URL and the MinIO key pair, generated by the same script into
+      # the same gitignored directory (T115). LISTED LAST AND THAT IS
+      # LOAD-BEARING — ../../.env carries a DATABASE_URL pointing at
+      # localhost:5432 for running the API on the host, and compose lets the
+      # later file win. It is an `env_file` and not an `environment:` entry for
+      # the same reason: `environment:` outranks every env_file, so a value
+      # written there could not be overridden by the generated one.
+      - ./env/datastore-clients.env
     environment:
       NODE_ENV: development
       PORT: "3000"
       HOST: 0.0.0.0
       LOG_PRETTY: "false"
       # Service names, not localhost: these resolve on the compose network.
-      DATABASE_URL: postgresql://vessel:vessel@postgres:5432/vessel
+      # DATABASE_URL, MINIO_ACCESS_KEY/SECRET_KEY and SUPABASE_S3_ACCESS_KEY_ID/
+      # SECRET_ACCESS_KEY are deliberately ABSENT — they are credentials and
+      # they arrive from ./env/datastore-clients.env above. What is left here is
+      # topology and configuration, which is what belongs in a tracked file.
       REDIS_URL: redis://redis:6379
       MINIO_ENDPOINT: http://minio:9000
-      MINIO_ACCESS_KEY: vessel
-      MINIO_SECRET_KEY: vessel-dev-secret
       MINIO_BUCKET: vessel-artifacts
       SUPABASE_S3_ENDPOINT: http://minio:9000
       SUPABASE_S3_REGION: us-east-1
-      SUPABASE_S3_ACCESS_KEY_ID: vessel
-      SUPABASE_S3_SECRET_ACCESS_KEY: vessel-dev-secret
       SUPABASE_BUCKET: vessel-artifacts
+      # The daemon, over the socket proxy above rather than a mounted socket
+      # (T115). apps/api/src/plugins/docker.ts reads this and hands Dockerode a
+      # host/port instead of a socketPath; unset, it still falls back to
+      # DOCKER_SOCKET_PATH, which is what the API does when it runs on a host.
+      DOCKER_HOST: tcp://docker-proxy:2375
       # The API creates project containers on the host daemon and reaches them by
       # bridge IP on this network (ADR-0001 — no host port publishing).
       SANDBOX_NETWORK_NAME: vessel_sandbox
@@ -149,22 +330,29 @@ services:
       # localhost:3001 and :3000 stay for `next dev` run outside the stack, which
       # talks to the same API on a plain-http origin.
       CORS_ORIGINS: https://app.vessel.localhost,http://localhost:3001,http://localhost:3000
+    # STILL 0.0.0.0, unlike postgres/redis/minio above, and not by oversight: a
+    # sandbox container calls back to CORE_SERVICES_URL, which is
+    # http://host.docker.internal:3000 — the host gateway, not loopback — so
+    # binding this to 127.0.0.1 would break every callback the engine makes
+    # (figma-internal.routes.ts is the current one). 3100 is the preview proxy,
+    # which the edge reaches over the compose network and a developer reaches
+    # here when bypassing it.
     ports: ["3000:3000", "3100:3100"]
     restart: unless-stopped
-    volumes:
-      # The API's job is to create and drive project containers, so it needs the
-      # daemon. This is real privilege — access to the socket is access to the
-      # host — and is the reason vessel-api must never run untrusted code itself.
-      - /var/run/docker.sock:/var/run/docker.sock
-    # The socket is root:docker 0660 and the container runs as uid 1000, so
-    # without this the API dies at boot with `EACCES /var/run/docker.sock`.
-    # The GID differs per host (984 here, 999 on Debian, 20 on macOS), so it is
-    # written into infra/compose/.env by scripts/gen-dev-secrets.sh rather than
-    # hardcoded. Adding a supplementary group keeps the process non-root; running
-    # as root to reach the socket would give away the whole point.
-    group_add: ["${DOCKER_GID:-999}"]
+    # NO SOCKET MOUNT AND NO group_add, since T115. Both are gone for the same
+    # reason: this container reaches the daemon through `docker-proxy` over the
+    # `dockerproxy` network below, so there is no socket file here to be given
+    # permission to. What used to be "access to the socket is access to the
+    # host" is now an allow-listed subset of the Docker API, and vessel-api
+    # still must not run untrusted code — that has not changed, it is just no
+    # longer the only thing standing between a bug and the laptop.
     extra_hosts: ["host.docker.internal:host-gateway"]
-    networks: [backend, sandbox]
+    # `dockerproxy` is `internal: true`, so it carries no default route and
+    # cannot become one: libnetwork skips internal networks when it picks a
+    # container's gateway, and this container's egress still leaves by
+    # `backend`. Being on all three is what makes the API able to reach the
+    # daemon, its datastores and a sandbox container's bridge IP at once.
+    networks: [backend, sandbox, dockerproxy]
 
   # ── the Go authentication service ────────────────────────────────
   # Runs ALONGSIDE the TypeScript API's services/auth for the length of the
@@ -198,6 +386,12 @@ services:
       # and PREVIEW_TOKEN_SECRET are ignored by authd's config, harmlessly.
       # Generated by `bash scripts/gen-dev-secrets.sh`. Gitignored.
       - ./env/api.env
+      # The generated DATABASE_URL, for the same reason and in the same position
+      # as the api service above: authd shares the API's database, so it must
+      # share the API's credential, and one generated file is how that is
+      # guaranteed rather than hoped for. Listed last so it beats the localhost
+      # DATABASE_URL in ../../.env.
+      - ./env/datastore-clients.env
     environment:
       NODE_ENV: development
       AUTH_PORT: "4000"
@@ -205,8 +399,10 @@ services:
       LOG_LEVEL: info
       # Service names, not localhost — ../../.env points REDIS_URL at localhost
       # for running the API on the host, which resolves to the container itself
-      # in here and fails readiness with `connection refused`.
-      DATABASE_URL: postgresql://vessel:vessel@postgres:5432/vessel
+      # in here and fails readiness with `connection refused`. DATABASE_URL used
+      # to be restated here for the same reason and no longer can be: an
+      # `environment:` entry outranks every env_file, so it would shadow the
+      # generated credential. The env_file above already points at `postgres`.
       REDIS_URL: redis://redis:6379
       # REQUIRED, and not cosmetic. ../../.env carries JWT_ACCESS_EXPIRY=7d and
       # JWT_REFRESH_EXPIRY=180d, written for the TypeScript `ms()` parser. Go's
@@ -262,6 +458,10 @@ services:
       # internal/heartbeat) but it is here so that cut-over needs no compose
       # change. Generated by `bash scripts/gen-dev-secrets.sh`. Gitignored.
       - ./env/api.env
+      # The generated DATABASE_URL — the same file, the same last position and
+      # the same reasoning as the api and auth services above. The hub reads the
+      # same rows they do, so it holds the same credential by construction.
+      - ./env/datastore-clients.env
     environment:
       NODE_ENV: development
       HUB_PORT: "4100"
@@ -269,7 +469,8 @@ services:
       LOG_LEVEL: info
       # Service names, not localhost — ../../.env points these at host ports for
       # running hubd outside the stack, and in here localhost is this container.
-      DATABASE_URL: postgresql://vessel:vessel@postgres:5432/vessel
+      # DATABASE_URL is no longer restated here: `environment:` outranks every
+      # env_file, so it would shadow the generated credential above.
       REDIS_URL: redis://redis:6379
       # Symmetry with the `auth` service, not necessity: ../../.env carries
       # JWT_ACCESS_EXPIRY=7d and internal/config parses a day unit precisely so
@@ -306,34 +507,31 @@ services:
       # because the api service sets it, the two MUST agree, and whoever makes
       # it configurable should find it already wired.
       SANDBOX_NETWORK_NAME: vessel_sandbox
-      # DOCKER_HOST is deliberately unset — the CLI defaults to the socket
-      # mounted below. Setting it to a tcp:// endpoint would be the one change
-      # that makes the mount and the group_add pointless.
+      # THE ONE LINE THAT USED TO SAY THE OPPOSITE (T115). It read "DOCKER_HOST
+      # is deliberately unset — setting it to a tcp:// endpoint would be the one
+      # change that makes the mount and the group_add pointless", and it was
+      # right: this is that change, and the mount and the group_add are gone
+      # with it. The docker CLI honours DOCKER_HOST for every subcommand, so
+      # internal/fs/resolve.go's `docker inspect`, internal/fs/exec.go's `docker
+      # exec` and internal/pty/exec.go's `docker exec -i -t` all go through the
+      # proxy with no Go change at all — including the hijacked terminal
+      # connection, which the proxy tunnels (hence its `timeout tunnel 0`).
+      DOCKER_HOST: tcp://docker-proxy:2375
     restart: unless-stopped
-    volumes:
-      # The hub shells out to `docker inspect` for a workspace container's
-      # bridge address and to `docker exec` for file reads/writes and terminals
-      # (internal/fs/resolve.go, internal/fs/exec.go, internal/pty/exec.go).
-      #
-      # `:ro` is worth less than it looks and is not a security boundary: a
-      # read-only bind mount stops the socket FILE being replaced, not the API
-      # being written through it — the kernel exempts sockets from the EROFS
-      # check that covers regular files — so this container can still create and
-      # kill containers. It is here as a statement of intent and because it
-      # costs nothing. The real containment is that hubd runs no untrusted code.
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    # The socket is root:docker 0660 and this container runs as uid 10001, so
-    # without this every file read dies with `permission denied while trying to
-    # connect to the Docker daemon socket`. Same mechanism, same variable and
-    # the same reasoning as the api service above: a supplementary group keeps
-    # the process non-root, where running as root to reach the socket would give
-    # away the point of having a user at all.
-    group_add: ["${DOCKER_GID:-999}"]
-    # BOTH networks, like `api` and unlike `auth`. backend for postgres, redis
-    # and the API; sandbox because a workspace container is addressed by its
-    # bridge IP on 172.31.0.0/16 and a service that is not on that network
-    # cannot route to it (ADR-0001 — no host port publishing).
-    networks: [backend, sandbox]
+    # NO VOLUMES AND NO group_add. This container used to mount the socket
+    # read-only to run `docker inspect`, `docker exec` and `docker exec -i -t`
+    # on behalf of whatever a connected user typed into a terminal, and its own
+    # comment admitted the `:ro` was "worth less than it looks and is not a
+    # security boundary" — a container that can create and kill containers is a
+    # container that owns the host. It now speaks to `docker-proxy` instead,
+    # which is a boundary: an allow-list of API prefixes on an internal network.
+    # THIS IS THE SERVICE THE PROXY EXISTS FOR. The API creates containers from
+    # code nobody typed; the hub runs shell commands somebody did.
+    # THREE networks now. backend for postgres, redis and the API; sandbox
+    # because a workspace container is addressed by its bridge IP on
+    # 172.31.0.0/16 and a service that is not on that network cannot route to it
+    # (ADR-0001 — no host port publishing); dockerproxy for the daemon.
+    networks: [backend, sandbox, dockerproxy]
     # No published port and no healthcheck block, both for the reasons the
     # `auth` service gives: the edge reaches this over the compose network, and
     # the probe lives in the image's own HEALTHCHECK so there is only one copy.
@@ -452,24 +650,29 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
       minio: {condition: service_healthy}
+    env_file:
+      # PGUSER, PGPASSWORD, PGDATABASE and the MinIO key pair, generated into a
+      # gitignored file by scripts/gen-dev-secrets.sh (T115). This service holds
+      # a credential to the WHOLE database — the dump it writes contains every
+      # password hash in the system — so it was the last place a hardcoded
+      # `PGPASSWORD: vessel` belonged. It reads the same file the api, auth and
+      # hub services do, which is what makes "the same credentials the postgres
+      # service declares" true by construction rather than by review.
+      - ./env/datastore-clients.env
     environment:
       # UTC, and the scripts read `date -u` rather than trusting this. A dump
       # named in local time repeats an hour once a year — and the second dump of
       # a repeated 01:30 silently overwrites the first, at the same key.
       TZ: UTC
-      # The same database, on the same network, with the same credentials the
-      # `postgres` service above declares and the api service already uses.
+      # Where the database is. The WHO and the WITH-WHAT — PGUSER, PGPASSWORD
+      # and PGDATABASE — come from the env_file above; these two are topology.
       # PGPASSWORD is the libpq variable pg_dump, pg_restore and psql all read,
       # so there is no ~/.pgpass in the image and nothing on disk to leak.
       PGHOST: postgres
       PGPORT: "5432"
-      PGUSER: vessel
-      PGPASSWORD: vessel
-      PGDATABASE: vessel
-      # The same three variables, by the same names, that the api service reads.
+      # The endpoint only. MINIO_ACCESS_KEY and MINIO_SECRET_KEY are in the
+      # env_file above, by the same names the api service reads them under.
       MINIO_ENDPOINT: http://minio:9000
-      MINIO_ACCESS_KEY: vessel
-      MINIO_SECRET_KEY: vessel-dev-secret
       # The artifact bucket, named here only so scripts/backup-lifecycle.sh has
       # one place to read it from. Nothing in this service writes to it.
       MINIO_BUCKET: vessel-artifacts
@@ -517,6 +720,21 @@ volumes:
 networks:
   backend:
     name: vessel_backend
+  # The Docker API's own network, and `internal: true` is the whole design.
+  #
+  # An unauthenticated Docker API on a TCP port is as dangerous as the socket it
+  # fronts, so the proxy must be unreachable from anywhere that is not one of
+  # its two clients. `internal` gives the network no route to the outside and no
+  # NAT, so nothing off this laptop can reach `docker-proxy:2375` even if a port
+  # were published by accident; membership is three services and no more.
+  #
+  # It does NOT cost the api and hub their egress. libnetwork skips internal
+  # networks when it chooses a container's default gateway, so both still leave
+  # by `backend` — which is why they can be on this network and still reach an
+  # LLM provider.
+  dockerproxy:
+    name: vessel_dockerproxy
+    internal: true
   # Subnet PINNED to match infra/iptables/apply-sandbox-rules.sh, which filters
   # 172.31.0.0/16 and addresses squid at 172.31.0.2. Docker choosing its own pool
   # would leave every one of those rules matching nothing — silently, since the

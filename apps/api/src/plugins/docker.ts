@@ -13,12 +13,64 @@ import { config } from '../config/index.js';
 const SANDBOX_SUBNET = '172.31.0.0/16';
 const SANDBOX_GATEWAY = '172.31.0.1';
 
-async function dockerPlugin(fastify: FastifyInstance): Promise<void> {
-  const docker = new Dockerode({ socketPath: config.docker.socketPath });
+/**
+ * Where the daemon is, in the shape Dockerode wants it.
+ *
+ * IN THE COMPOSE STACK THIS IS NOT A SOCKET (T115). The API container used to
+ * bind-mount /var/run/docker.sock and join the host's docker group, which is
+ * root on the host under another name; it now talks HTTP to the `docker-proxy`
+ * service, which fronts the real socket with an allow-list of API prefixes and
+ * lives on a network nothing else is on. DOCKER_HOST is how it is told so.
+ *
+ * The FALLBACK IS THE POINT OF THE EMPTY DEFAULT. Unset — a developer running
+ * `pnpm dev` on their laptop, and every unit test — still gets the socket path,
+ * so this change is invisible outside the stack.
+ *
+ * The three forms are the docker CLI's own: `tcp://host:port` (what compose
+ * sets), `http(s)://host:port`, and `unix:///path` — which is still a socket
+ * and is honoured as one rather than dialled as a hostname. Exported for the
+ * test, because the parsing is the part that can be wrong in a way that only
+ * shows up as `connect ECONNREFUSED` at boot.
+ */
+export function dockerConnectionOptions(
+  dockerHost: string | undefined,
+  socketPath: string,
+): Dockerode.DockerOptions {
+  const raw = (dockerHost ?? '').trim();
+  if (raw === '') return { socketPath };
 
-  // Verify connectivity
+  const socket = /^(?:unix|npipe):\/\/(.+)$/.exec(raw);
+  if (socket !== null) return { socketPath: socket[1] };
+
+  // `new URL` will not give up the authority of an unknown scheme reliably, so
+  // tcp:// is normalised to http:// before parsing rather than trusted to it.
+  const url = new URL(raw.replace(/^tcp:\/\//, 'http://'));
+  const protocol = url.protocol === 'https:' ? 'https' : 'http';
+  return {
+    protocol,
+    host: url.hostname,
+    port: Number(url.port !== '' ? url.port : protocol === 'https' ? 2376 : 2375),
+  };
+}
+
+async function dockerPlugin(fastify: FastifyInstance): Promise<void> {
+  const connection = dockerConnectionOptions(config.docker.host, config.docker.socketPath);
+  const docker = new Dockerode(connection);
+
+  // Verify connectivity. THIS IS THE SOCKET PROXY'S HEALTHCHECK as well as the
+  // daemon's: the proxy image has no shell tool that speaks HTTP, so it carries
+  // no healthcheck of its own and this ping is what fails loudly if the
+  // allow-list, the network or the container is wrong.
   await docker.ping();
-  fastify.log.info('Docker connection established');
+  fastify.log.info(
+    {
+      docker:
+        connection.socketPath !== undefined
+          ? connection.socketPath
+          : `${connection.protocol ?? 'http'}://${String(connection.host)}:${String(connection.port)}`,
+    },
+    'Docker connection established',
+  );
 
   // Auto-create the sandbox network the container launcher actually uses, so
   // dev hosts don't need a manual `docker network create`. The name comes from

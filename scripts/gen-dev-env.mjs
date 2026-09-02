@@ -37,6 +37,31 @@ if (!secrets.JWT_PRIVATE_KEY) {
   process.exit(1);
 }
 
+// The datastore credentials, from the same generator and the same gitignored
+// directory. READ, NEVER RESTATED (T115): the LOCAL block below used to carry
+// `postgresql://vessel:vessel@localhost:5432/vessel` and `vessel-dev-secret` as
+// literals, which is a default credential in a tracked file whichever file it
+// is in — and worse, a SECOND copy of one, free to drift from the compose file
+// that had the first.
+//
+// The hostnames are rewritten from compose service names to localhost, because
+// everything that reads the .env this script writes runs on the HOST and
+// reaches the stack through its published ports (127.0.0.1:5432, :9000). That
+// rewrite is the entire difference between this file and the container's copy,
+// which is why it is done here rather than by generating two files.
+const DATASTORE_FILE = join(ROOT, 'infra/compose/env/datastore-clients.env');
+const datastore = {};
+if (existsSync(DATASTORE_FILE)) {
+  for (const line of readFileSync(DATASTORE_FILE, 'utf8').split('\n')) {
+    const m = line.match(/^([A-Z][A-Z0-9_]*)='?(.*?)'?$/);
+    if (m) datastore[m[1]] = m[2].replace('@postgres:5432', '@localhost:5432');
+  }
+}
+if (!datastore.DATABASE_URL) {
+  console.error('Run scripts/gen-dev-secrets.sh first — no generated datastore credentials found.');
+  process.exit(1);
+}
+
 // Everything a local stack needs that is NOT a third-party credential. Host
 // ports match infra/compose/docker-compose.yml.
 const LOCAL = {
@@ -46,7 +71,7 @@ const LOCAL = {
   LOG_LEVEL: 'info',
   LOG_PRETTY: 'true',
 
-  DATABASE_URL: 'postgresql://vessel:vessel@localhost:5432/vessel',
+  DATABASE_URL: datastore.DATABASE_URL,
   REDIS_URL: 'redis://localhost:6379',
 
   ...secrets,
@@ -54,14 +79,14 @@ const LOCAL = {
   // MinIO stands in for S3 locally. SUPABASE_S3_* are schema-required, so they
   // are pointed at the same MinIO rather than left blank — blank fails boot.
   MINIO_ENDPOINT: 'http://localhost:9000',
-  MINIO_ACCESS_KEY: 'vessel',
-  MINIO_SECRET_KEY: 'vessel-dev-secret',
+  MINIO_ACCESS_KEY: datastore.MINIO_ACCESS_KEY,
+  MINIO_SECRET_KEY: datastore.MINIO_SECRET_KEY,
   MINIO_BUCKET: 'vessel-artifacts',
   ARTIFACT_BACKEND: 'minio',
   SUPABASE_S3_ENDPOINT: 'http://localhost:9000',
   SUPABASE_S3_REGION: 'us-east-1',
-  SUPABASE_S3_ACCESS_KEY_ID: 'vessel',
-  SUPABASE_S3_SECRET_ACCESS_KEY: 'vessel-dev-secret',
+  SUPABASE_S3_ACCESS_KEY_ID: datastore.SUPABASE_S3_ACCESS_KEY_ID,
+  SUPABASE_S3_SECRET_ACCESS_KEY: datastore.SUPABASE_S3_SECRET_ACCESS_KEY,
   SUPABASE_BUCKET: 'vessel-artifacts',
 
   SANDBOX_NETWORK_NAME: 'vessel_sandbox',

@@ -172,6 +172,44 @@ api.vessel.localhost {
 		reverse_proxy hub:4100
 	}
 
+	# ── /metrics → NOT FROM OUT HERE ─────────────────────────────────────────
+	#
+	# apps/api/src/plugins/route-guard.ts lists /metrics among the public routes
+	# and says it is "restricted at the network edge". Until T115 it was not:
+	# there was no /metrics route in this file, so the catch-all below handed it
+	# to the API and https://api.vessel.localhost/metrics served the entire
+	# Prometheus registry — every route's latency histogram, every queue depth,
+	# the container and workspace counts, the process's own memory — to anyone
+	# who could reach the edge, with no credential. This block is that
+	# restriction, and it is the only thing that makes the comment true.
+	#
+	# 404 AND NOT 403. A 403 confirms the endpoint is there and worth returning
+	# for; a 404 says this edge has no such route, which is now the case. A bare
+	# `respond` writes the status and an empty body, so there is no error page
+	# to read a server version out of either.
+	#
+	# THE ENDPOINT ITSELF IS UNTOUCHED, deliberately. A Prometheus added later
+	# runs on the compose network, where this file is not in the path:
+	#
+	#     docker compose exec api curl -s 127.0.0.1:3000/metrics | head -3
+	#
+	# still answers, and so would a scrape of api:3000/metrics from a sibling
+	# container. Hiding the route at the edge is the smallest change that closes
+	# the hole without also closing the feature.
+	#
+	# TWO MATCHERS, not one `/metrics*`. The star form also swallows
+	# /metricsanything, and a route that 404s more than it says it does is the
+	# next person's afternoon. These sit ABOVE the catch-all for the reason the
+	# /auth/* block gives at the top of this file: `handle` blocks are mutually
+	# exclusive and Caddy runs the most specific match, so /metrics stops here
+	# and everything else still reaches the API untouched.
+	handle /metrics {
+		respond 404
+	}
+	handle /metrics/* {
+		respond 404
+	}
+
 	# ── everything else → the TypeScript API ─────────────────────────────────
 	handle {
 		reverse_proxy api:3000 {

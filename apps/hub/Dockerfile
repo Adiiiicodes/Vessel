@@ -81,12 +81,14 @@ COPY --from=builder /out/hubd /hubd
 
 USER hubd:hubd
 
-# THE DOCKER SOCKET IS REACHED BY SUPPLEMENTARY GROUP, NOT BY ROOT.
-# /var/run/docker.sock is root:docker 0660 on the host, and the GID differs per
-# host (984 here, 999 on Debian, 20 on macOS), so it cannot be baked in. The
-# compose service adds it with `group_add: ["${DOCKER_GID:-999}"]`, exactly as
-# the api service does. Running as root to reach the socket would give away the
-# whole point of the line above.
+# THE DOCKER SOCKET IS NOT REACHED AT ALL ANY MORE (T115). This image used to
+# need a supplementary group — /var/run/docker.sock is root:docker 0660 and the
+# GID differs per host — and the compose service granted it with
+# `group_add: ["${DOCKER_GID:-999}"]`. There is now no socket in this container
+# and no group to join: hubd's `docker inspect` and `docker exec` reach the
+# daemon over DOCKER_HOST=tcp://docker-proxy:2375, an allow-listed HTTP proxy in
+# front of the socket on an internal network. The docker CLI installed below is
+# still the client; only its transport changed.
 
 # 4100 = HUB_PORT's default (internal/config). Documentation only — the service
 # publishes no host port; the edge reaches it over the compose network.

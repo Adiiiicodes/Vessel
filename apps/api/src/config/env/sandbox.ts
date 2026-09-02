@@ -8,6 +8,16 @@ import { Type } from '@sinclair/typebox';
 export const sandboxEnvSchema = {
   // Docker sandbox
   DOCKER_SOCKET_PATH: Type.String({ default: '/var/run/docker.sock' }),
+  // Where the daemon is, when it is NOT a socket on this filesystem. Empty
+  // (the default) means "use DOCKER_SOCKET_PATH", which is what the API does
+  // when it runs on a host. In the compose stack it is
+  // `tcp://docker-proxy:2375` — the socket proxy, which fronts the real socket
+  // with an allow-list of Docker API prefixes, so the API container has no
+  // socket mount and no docker group at all (T115). Same name and same
+  // tcp://host:port form the docker CLI uses, deliberately: the hub is pointed
+  // at the same proxy with the same variable, and one name across the two
+  // services is one thing to change when the endpoint moves.
+  DOCKER_HOST: Type.String({ default: '' }),
   // 4 GiB. The warm container now runs Anton (gunicorn) + Dax + IC as always-on
   // services, plus the generated project's dev-server/build — 512 MiB OOM-killed
   // them. Tune per host; this is the per-container hard cap.
