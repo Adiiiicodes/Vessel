@@ -134,6 +134,8 @@ required variable is missing — reporting all of them at once.
     HUB_FS_TREE_SOURCE       auto | agent | exec (default auto = agent)
     HUB_FS_READ_SOURCE       auto | agent | exec (default auto = docker exec;
                              the agent trims whitespace off file content)
+    HUB_FS_READ_CONCURRENCY  default 4 — simultaneous file reads per workspace
+                             container; 0 or less removes the bound
     HUB_DOCKER_BIN           default docker — file writes shell out to it, so the
                              hub needs /var/run/docker.sock when containerised
     HUB_SANDBOX_USER         default vessel — the uid file writes are made as
@@ -275,6 +277,9 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		User:         cfg.SandboxUser,
 		TreeSource:   cfg.FSTreeSource,
 		ReadSource:   cfg.FSReadSource,
+		// The per-workspace read bound. See internal/fs' DefaultReadConcurrency
+		// and the T116 numbers it quotes.
+		ReadConcurrency: cfg.FSReadConcurrency,
 	})
 	// Project-wide search (T091). It shares the filesystem service's container
 	// resolver, agent client and exec path rather than building its own, so
@@ -301,6 +306,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 
 	log.Info("workspace filesystem ready",
 		"tree_source", cfg.FSTreeSource, "read_source", cfg.FSReadSource,
+		"read_concurrency", cfg.FSReadConcurrency,
 		"agent_port", cfg.AgentPort, "docker", cfg.DockerBin, "exec_user", cfg.SandboxUser,
 		"lock_ttl", lockManager.TTL().String(), "lock_sweep", cfg.LockSweepInterval.String())
 

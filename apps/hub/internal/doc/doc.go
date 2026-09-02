@@ -129,6 +129,10 @@ type Store struct {
 
 	mu   sync.Mutex
 	docs map[string]*document
+	// loading holds the in-flight container read per key — see loadFlight. An
+	// entry exists only while a read is on its way, and is deleted before the
+	// waiters are woken.
+	loading map[string]*loadFlight
 
 	// writes counts completed container writes, which is the number the debounce
 	// exists to keep small and therefore the number worth asserting on.
@@ -205,6 +209,7 @@ func New(o Options) *Store {
 		maxBytes:      o.MaxBytes,
 		log:           o.Log,
 		docs:          map[string]*document{},
+		loading:       map[string]*loadFlight{},
 	}
 }
 
@@ -602,19 +607,100 @@ func (s *Store) write(ctx context.Context, d *document, content string, revision
 	return nil
 }
 
+// loadFlight is one container read that other callers may wait on instead of
+// issuing their own.
+//
+// THE STAMPEDE THIS EXISTS FOR. `load` has always thrown the loser's read away:
+// its second half re-checks the map and returns whoever installed the document
+// first, discarding the bytes it has just spent a `docker exec` fetching. That
+// is correct, and with two callers it is free. With twenty-five — which is what
+// T116 measured when a room's connections all read the same file inside the
+// same second — it is twenty-five processes spawned inside a container capped
+// at half a core to produce one document and discard twenty-four. `file:read`
+// p95 was 6,796 ms at that concurrency against single-digit milliseconds for
+// one reader.
+//
+// WHY THIS IS NOT A CACHE, AND WHY IT CANNOT SERVE A STALE BUFFER. A waiter is
+// handed the DOCUMENT the winning read installed — the identical pointer the
+// map would have handed it one millisecond later, once the winner finished. The
+// buffer is already the authority for an open path (see the package comment:
+// every `file:read` of a held path is answered from it, however long ago it was
+// loaded), so joining the read that creates it is that same answer taken
+// slightly EARLIER, never anything older. Nothing here holds bytes past the
+// life of the buffer, and nothing here answers from a completed read.
+//
+// A read that produced NO buffer — a PNG, or a file past MaxBytes — is not
+// shared. There is no document to be the authority, so the raw bytes would be
+// a genuine cached copy of a completed read, and a waiter falls through and
+// reads for itself instead. internal/fs bounds how many of those can be in a
+// container at once, which is the other half of this fix.
+type loadFlight struct {
+	// done is closed when doc is final.
+	done chan struct{}
+	// doc is the buffer the read installed, or nil if the file could not become
+	// one (not UTF-8, or over MaxBytes) or the read failed.
+	doc *document
+}
+
 // load returns the buffer for a path, reading the container exactly once per
-// open file.
+// open file — and, while such a read is in flight, once for every caller
+// waiting on it too (see loadFlight).
 //
 // A non-text or oversized file returns (nil, content, nil): there is no buffer,
 // the raw read is the answer, and Apply turns the nil into ErrNotText.
 func (s *Store) load(ctx context.Context, workspaceID, rel string) (*document, *fs.Content, error) {
 	k := key(workspaceID, rel)
-	s.mu.Lock()
-	if d, ok := s.docs[k]; ok {
+	// waited guards against a caller bouncing between other people's flights
+	// forever: one wait is allowed, and after that this caller reads for itself.
+	waited := false
+	for {
+		s.mu.Lock()
+		if d, ok := s.docs[k]; ok {
+			s.mu.Unlock()
+			return d, nil, nil
+		}
+		fl, joined := s.loading[k]
+		if waited {
+			joined = false
+		}
+		if !joined {
+			fl = &loadFlight{done: make(chan struct{})}
+			s.loading[k] = fl
+		}
 		s.mu.Unlock()
-		return d, nil, nil
+		if !joined {
+			return s.fill(ctx, fl, k, workspaceID, rel)
+		}
+		waited = true
+		select {
+		case <-fl.done:
+			if fl.doc != nil {
+				return fl.doc, nil, nil
+			}
+			// No buffer came of it — a binary file, an oversized one, or a
+			// failed read. Nothing shareable, so go round again and read for
+			// ourselves rather than repeat somebody else's error or hand back a
+			// copy of bytes read before we asked.
+		case <-ctx.Done():
+			// A waiter is never held past its OWN deadline: the leader's
+			// context is a different one and may be longer.
+			return nil, nil, ctx.Err()
+		}
 	}
-	s.mu.Unlock()
+}
+
+// fill performs the one container read a loadFlight represents and wakes
+// whoever is waiting on it, however it leaves — including on a panic, where the
+// alternative is every waiter blocked on a channel nobody will ever close.
+func (s *Store) fill(ctx context.Context, fl *loadFlight, k, workspaceID, rel string) (*document, *fs.Content, error) {
+	defer func() {
+		s.mu.Lock()
+		if s.loading[k] == fl {
+			delete(s.loading, k)
+		}
+		s.mu.Unlock()
+		close(fl.done)
+	}()
 
 	// OUTSIDE THE LOCK. This is a `docker exec` into somebody's container and it
 	// can take hundreds of milliseconds; holding the store's mutex across it
@@ -634,6 +720,7 @@ func (s *Store) load(ctx context.Context, workspaceID, rel string) (*document, *
 	// applied in between and reset the revision under a client that is already
 	// using it.
 	if d, ok := s.docs[k]; ok {
+		fl.doc = d
 		return d, nil, nil
 	}
 	d := &document{
@@ -652,6 +739,7 @@ func (s *Store) load(ctx context.Context, workspaceID, rel string) (*document, *
 		lastTouch: map[string]time.Time{},
 	}
 	s.docs[k] = d
+	fl.doc = d
 	return d, nil, nil
 }
 

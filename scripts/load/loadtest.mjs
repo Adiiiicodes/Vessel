@@ -93,6 +93,13 @@ const OPT = {
   outDir: arg('out', path.join(os.tmpdir(), 'vessel-load')),
   phase: arg('phase', 'all'), // all | sockets | workspaces
   skipCleanup: flag('skip-cleanup'),
+  // `--reuse-owned`: take the workspaces named in owned-workspaces.json instead
+  // of creating any. A create is 250–400 s of `next dev`, so a BEFORE/AFTER pair
+  // that has to restart the hub in between would otherwise be measuring two
+  // different workspaces on two different first compiles. With this the same
+  // container serves both halves, which is the only way the two numbers are
+  // comparable. Pair it with `--skip-cleanup` on the first run.
+  reuseOwned: flag('reuse-owned'),
   finalOpenStep: flag('final-open-step'),
   rails: {
     minMemAvailMB: +arg('min-mem', 2500),
@@ -146,6 +153,9 @@ function log(msg) {
 const report = { runId: RUN_ID, startedAt: new Date().toISOString(), opt: OPT, steps: [], notes: [] };
 /** @type {{id:string, ownerIdx:number}[]} */
 let owned = [];
+if (OPT.reuseOwned && fs.existsSync(OWNED_PATH)) {
+  owned = JSON.parse(fs.readFileSync(OWNED_PATH, 'utf8'));
+}
 let workers = [];
 
 function rememberOwned() {
@@ -404,6 +414,16 @@ async function probeFile(workspaceId, token) {
  * them would make a five-step ramp take an hour.
  */
 async function growTo(http, users, teamId, current, target) {
+  if (OPT.reuseOwned && current.length === 0 && owned.length > 0) {
+    const out = [];
+    for (const w of owned.slice(0, target)) {
+      const filePath = await probeFile(w.id, users[w.ownerIdx].accessToken);
+      out.push({ id: w.id, ownerIdx: w.ownerIdx, filePath });
+      log(`workspaces: reusing ${w.id}, reading \`${filePath}\``);
+    }
+    if (out.length >= target) return out;
+    current = out;
+  }
   const need = target - current.length;
   if (need <= 0) return current;
   log(`workspaces: creating ${need} to reach ${target}`);

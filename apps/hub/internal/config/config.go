@@ -169,6 +169,14 @@ type Config struct {
 	// be measured against each other.
 	FSTreeSource string `env:"HUB_FS_TREE_SOURCE" default:"auto"`
 	FSReadSource string `env:"HUB_FS_READ_SOURCE" default:"auto"`
+	// How many file reads may be inside ONE workspace container at once. A read
+	// spawns a process in a sandbox capped at half a core, so concurrency past
+	// this point buys no throughput and costs latency to everybody — T116
+	// measured `file:read` p95 at 6,796 ms with twenty-five simultaneous
+	// readers of one workspace. internal/fs' DefaultReadConcurrency carries the
+	// reasoning. Zero or less turns the bound off, which is only ever what you
+	// want while measuring it.
+	FSReadConcurrency int `env:"HUB_FS_READ_CONCURRENCY" default:"4"`
 	// Project-wide search (T091). `auto` routes per request: the agent's
 	// `GET /find` serves the one shape it can express — a plain regex,
 	// case-insensitive, no globs, at most ten hits, because its handler passes

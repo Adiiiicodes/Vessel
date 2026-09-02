@@ -58,6 +58,27 @@ const (
 	ImageContentCap int64 = 1 << 19 // 512 KiB
 )
 
+// DefaultReadConcurrency bounds how many file reads may be inside ONE
+// workspace container at the same time.
+//
+// FOUR, AND THE NUMBER IS THE CONTAINER'S, NOT THE HUB'S. A read is a process
+// spawned inside a sandbox that is capped at half a core
+// (`CONTAINER_CPU_QUOTA=50000`), so concurrency there does not buy throughput —
+// past the cap the twenty-fifth reader is not reading, it is queueing inside
+// somebody's container while contending for the CPU that the other twenty-four
+// need to finish. T116 measured what that costs: `file:read` p95 6,796 ms at 25
+// simultaneous readers of one workspace, against single-digit milliseconds for
+// one, with the scaling clean in readers PER WORKSPACE rather than per socket.
+// Queueing in the hub instead is the same work in a fairer order, and it is the
+// same reasoning — and nearly the same number — as listConcurrently's bound of
+// eight on the agent walk: one workspace's file picker is not more important
+// than the terminal in the tab next to it.
+//
+// It is a bound per workspace, never a global one: two workspaces are two
+// containers with two half-cores, and making them queue behind each other would
+// invent a bottleneck the machine does not have.
+const DefaultReadConcurrency = 4
+
 // TreeEntryCap bounds one tree listing. 5000, the API's number: a cloned
 // monorepo has more entries than any file picker can render, and the honest
 // answer is a truncated tree that says it is truncated.
@@ -182,6 +203,11 @@ type Options struct {
 	// TreeSource / ReadSource select the transport per operation.
 	TreeSource string
 	ReadSource string
+
+	// ReadConcurrency bounds simultaneous reads INTO ONE CONTAINER. Zero takes
+	// DefaultReadConcurrency; a negative value turns the bound off, which exists
+	// so the before/after of T116's measurement can be taken from one binary.
+	ReadConcurrency int
 }
 
 // Service is the filesystem surface the socket handlers call.
@@ -189,6 +215,9 @@ type Service struct {
 	opt  Options
 	http *http.Client
 	log  *slog.Logger
+
+	// readGate bounds concurrent reads per workspace. See DefaultReadConcurrency.
+	readGate *gate
 }
 
 // New builds a Service, filling in the defaults.
@@ -214,12 +243,16 @@ func New(o Options) *Service {
 	if o.ReadSource == "" {
 		o.ReadSource = SourceAuto
 	}
+	if o.ReadConcurrency == 0 {
+		o.ReadConcurrency = DefaultReadConcurrency
+	}
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
 	return &Service{
-		opt: o,
-		log: o.Log,
+		opt:      o,
+		log:      o.Log,
+		readGate: newGate(o.ReadConcurrency),
 		http: &http.Client{
 			Timeout: o.AgentTimeout,
 			// No keep-alive pooling across workspaces: a container's IP is
@@ -278,6 +311,18 @@ func (s *Service) ReadFile(ctx context.Context, workspaceID, inputPath string) (
 	if err != nil {
 		return nil, err
 	}
+
+	// QUEUE HERE RATHER THAN IN THE CONTAINER. Everything below spawns a
+	// process inside a sandbox with half a core; DefaultReadConcurrency has the
+	// measurement. The gate is taken AFTER the resolve, which is cached and
+	// costs nothing, and released the moment the bytes are in hand — it is not
+	// held across the reply, the buffer install, or anything else the caller
+	// goes on to do.
+	release, err := s.readGate.acquire(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 
 	// DEFAULT IS EXEC — see the package comment: the agent trims. `auto` here
 	// means "exec, and fall back to the agent if docker is unusable", which is
