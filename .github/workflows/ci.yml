@@ -248,8 +248,6 @@ jobs:
       # developer's stack and nothing else in CI would notice.
       - name: validate the compose file
         run: docker compose -f infra/compose/docker-compose.yml config --quiet
-        env:
-          DOCKER_GID: "999"
 
   # ── the application, in a browser, against the whole deployment ────────────
   #
@@ -315,17 +313,23 @@ jobs:
       # and every spec fails with it before a browser opens. It is the heaviest
       # step in the job — a Node toolchain plus the in-container agent — and it
       # is most of the reason for the timeout above.
+      # The context is the REPOSITORY ROOT, not sandbox/base. The Dockerfile
+      # copies `sandbox/agent` (the vendored harness), `sandbox/skills` and
+      # `sandbox/templates` alongside its own directory, so a `sandbox/base`
+      # context cannot see them and the build dies on the first COPY it cannot
+      # resolve: `"/sandbox/base/pkg-shim.sh": not found`. T117 built the
+      # corrected form on this host — 12 minutes, EXIT=0.
+      # `sandbox/base/Dockerfile.dockerignore` is why one root can serve both
+      # this image and the api image, which want opposite things from it (the
+      # root `.dockerignore` excludes `sandbox/`, which is most of this image).
       - name: build the sandbox base image
-        run: docker build -t vessel/sandbox-base:dev -f sandbox/base/Dockerfile sandbox/base
+        run: docker build -t vessel/sandbox-base:dev -f sandbox/base/Dockerfile .
 
       # The `web` profile is opt-in in the compose file, because a developer
       # working on the API does not want a Next dev server as well. Here it is
       # the thing under test.
       - name: bring the stack up
-        run: |
-          DOCKER_GID="$(getent group docker | cut -d: -f3)"
-          export DOCKER_GID
-          docker compose -f infra/compose/docker-compose.yml --profile web up -d --build
+        run: docker compose -f infra/compose/docker-compose.yml --profile web up -d --build
 
       # Three separate waits, so a failure names which half is not up. The API's
       # own liveness, the hub's readiness (the edge rewrites /health/hub onto
