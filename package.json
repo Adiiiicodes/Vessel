@@ -11,6 +11,7 @@
     "build": "pnpm -r --if-present build",
     "migrate": "tsx scripts/migrate.ts",
     "check:env": "tsx scripts/check-env.ts",
+    "doctor": "node scripts/doctor.mjs",
     "contract:sync": "tsx scripts/check-contract-sync.ts",
     "check:contract": "tsx scripts/check-contract-sync.ts"
   },

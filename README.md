@@ -156,14 +156,15 @@ sudo tee -a /etc/hosts <<'EOF'
 127.0.0.1 api.vessel.localhost app.vessel.localhost
 EOF
 
-# 3 ── the environment file. NOT optional, and not only for third-party keys:
-#      it carries JWT_ISSUER=microdolphin, which the TypeScript API expects and
-#      the two Go services do not default to. Without it every token authd mints
-#      is rejected by the API and the app fails immediately after sign-in.
+# 3 ── the environment file. The API, authd and hubd all read it, and all three
+#      now compile in the SAME JWT_ISSUER (`vessel`), so this file is an
+#      OVERRIDE rather than a prerequisite — a stack without it boots and signs
+#      in. Copy it anyway: it is where your own keys go.
 cp .env.example .env
 #      Then, for the agent to do anything, put your own key in it:
 #        OPENROUTER_API_KEY=sk-or-...
 #      Everything marked [account] in that file is optional and degrades to off.
+#      "What you must fill in to go live", below, says which key buys what.
 
 # 4 ── local secrets: an RS256 keypair, two shared secrets, and one generated
 #      root credential per datastore. Gitignored; re-running is a no-op.
@@ -193,7 +194,7 @@ export COMPOSE="docker compose -f infra/compose/docker-compose.yml"
 $COMPOSE --profile web up -d --build
 
 # 7 ── the schema. The migrator is bundled into the API image. On an empty
-#      database this applies all 12 migrations and prints
+#      database this applies all 13 migrations and prints
 #      "All migrations applied successfully".
 $COMPOSE exec api node dist/migrate.js
 
@@ -223,6 +224,13 @@ curl -sk -o /dev/null -w '%{http_code}\n' https://api.vessel.localhost/projects 
 curl -sk -o /dev/null -w '%{http_code}\n' https://api.vessel.localhost/metrics       # 404 by design
 curl -sk -o /dev/null -w '%{http_code}\n' https://3000-demo.live.vessel.localhost/   # 503, not 502
 curl -sk -o /dev/null -w '%{http_code}\n' https://app.vessel.localhost/login         # 200
+
+# 10 ── the preflight. Reads every schema, checks which keys are present (never
+#       their values), probes the ten services, compares migrations on disk to
+#       migrations applied, and asks authd what it can actually serve. Exits
+#       non-zero only when a REQUIRED key is missing, so it is safe in CI and
+#       safe on a machine with no `.env` at all.
+pnpm doctor
 ```
 
 A `502` on the preview lane rather than a `503` is the one answer to act on: it
@@ -238,6 +246,49 @@ workspace answers `202` in milliseconds and then provisions in the background:
 `next dev` compile inside a container capped at half a core. That is measured,
 not estimated, and it is not something to go looking for in this codebase's
 own timings.
+
+## What you must fill in to go live
+
+Everything in the table below is **off by default and degrades loudly** — none
+of it stops the stack from starting. Run **`pnpm doctor`** to see which rows are
+already green on *this* machine; it reads the same schemas this table was
+written from, reports presence without ever printing a value, and tells you what
+each blank key is currently costing you.
+
+The keys go in the repo-root `.env`. `.env.example` lists all 239 of them in
+schema order — this is the same set, grouped by the thing you want to work.
+
+| Feature | Env keys | What you get | What happens without it |
+|---|---|---|---|
+| **The agent** | `OPENROUTER_API_KEY` | Every generation, chat turn, classifier and summary call. **The product does nothing without this one.** | The run is created, the model call fails, the failure is logged rather than faked. Nothing else is affected. |
+| *…or the DeepInfra route* | `DEEPINFRA_ENABLED=true` + `DEEPINFRA_API_KEY` | The same three models through DeepInfra instead. | Ignored entirely unless `DEEPINFRA_ENABLED` is exactly `true`. |
+| **Google sign-in** | `GOOGLE_CLIENT_ID` | The "Continue with Google" button. Only the client id — verifying an ID token uses Google's public keys. | `503 OAUTH_PROVIDER_NOT_CONFIGURED`; `/auth/capabilities` reports `oauth.google=false` so the page can hide the button. Email + password is unaffected. |
+| **GitHub sign-in** | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | The "Continue with GitHub" button. Both halves — the code exchange is authenticated with the secret. | `503 OAUTH_PROVIDER_NOT_CONFIGURED`; `oauth.github=false`. |
+| **Transactional email** | `RESEND_API_KEY` (+ `RESEND_FROM_EMAIL`) | Verification codes, password-reset links and team invitations actually sent. | authd selects the log-only mailer: the code is **written to the auth container log**. Sign-up still completes — `$COMPOSE logs auth` is where the code is. |
+| **GitHub App push** | `GITHUB_APP_ID`, `GITHUB_PRIVATE_KEY`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_TOKEN_ENCRYPTION_KEY` (+ `GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_SLUG`) | Pushing a workspace to a real repository from the workbench. | Push returns `503 GITHUB_NOT_CONFIGURED` and the workbench disables the Push button. |
+| **Figma import** | `FIGMA_CLIENT_ID`, `FIGMA_CLIENT_SECRET` (+ `FIGMA_TOKEN_ENCRYPTION_KEY`, falls back to the GitHub one) | Attaching a Figma frame to a brief and generating from it. | `/figma/connect` returns `503 FIGMA_NOT_CONFIGURED`; a brief with a frame attached generates from the text alone. |
+| **Stock photography** | `UNSPLASH_ACCESS_KEY` | Real photography in generated pages. | Layouts render with the template's placeholders. No error is surfaced. |
+| **Generated media** | `FAL_API_KEY` | fal.ai image generation and scroll videos. | Both are skipped silently; the build completes without them. |
+| **Agent web search** | `EXA_API_KEY` | opencode's `websearch` tool inside a generation. | The tool stays registered but dead — the agent can never look anything up, and says nothing about it. |
+| **Voice behind NAT** | `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL` | WebRTC voice across networks. | Voice works on one LAN and fails silently behind symmetric NAT — the hub signals, the media never connects, the UI shows no error. |
+| **Per-project databases** | `NEON_API_KEY`, `NEON_PROJECT_ID` | A provisioned Postgres for each generated app. | Generated apps get no database of their own. |
+| **Mobile tunnel** | `EXPO_TOKEN` (+ `NGROK_AUTHTOKEN`) | A public Expo tunnel for a phone off the LAN. | Mobile previews are LAN-only. |
+
+**What you never have to obtain.** `DATABASE_URL`, `REDIS_URL`, the RS256
+keypair (`JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY`), `INTERNAL_SHARED_SECRET`,
+`PREVIEW_TOKEN_SECRET` and the MinIO/Supabase-S3 credentials are **required** —
+the processes exit rather than degrade — but every one of them is produced
+locally by `bash scripts/gen-dev-secrets.sh` and pointed at the compose
+services. No account is involved in any of them. `pnpm doctor` exits non-zero
+if one is missing and zero otherwise, which is the whole of its contract.
+
+**One key name, three processes.** `.env` is loaded by the API, authd *and*
+hubd, so a key they share is a key that must not disagree. `pnpm doctor` prints
+the compiled-in defaults side by side and flags any that differ; the one that
+does today is `JWT_ACCESS_EXPIRY` (`7d` on the API, `1h` on both Go services),
+and it is deliberate — on the API it is the TTL of a *revocation record*, not a
+token lifetime. Compose pins `1h` on auth and hub so the two meanings cannot
+collide there. If you set it in `.env`, know that you are setting both.
 
 ### Things that will bite you
 
