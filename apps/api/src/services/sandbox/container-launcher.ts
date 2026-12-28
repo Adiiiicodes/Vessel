@@ -12,6 +12,7 @@
 // Profile / runtime flags can be opted out via empty-string env vars so
 // the unit test tier (and dev VPSes without gVisor installed) keep working.
 
+import { agentPassword } from '../../utils/agent-auth.util.js';
 import { readFile } from 'node:fs/promises';
 import type Dockerode from 'dockerode';
 import type { FastifyBaseLogger } from 'fastify';
@@ -299,6 +300,13 @@ export class ContainerLauncher {
     ];
     if (spec.projectId) {
       env.push(`PROJECT_ID=${spec.projectId}`);
+      // Lock the agent to this workspace. Every workspace shares one bridge,
+      // so an agent with no password takes orders from any of them. Derived,
+      // not stored: see utils/agent-auth.util.ts. A warm-pool build has no
+      // workspace yet and stays open; it holds no tenant data and is replaced
+      // (rebindToWorkspace) before one gets it.
+      const agentPw = agentPassword(spec.projectId);
+      if (agentPw) env.push(`OPENCODE_SERVER_PASSWORD=${agentPw}`);
     }
 
     // REMOVED IN T043 — platform credentials that used to be injected here:

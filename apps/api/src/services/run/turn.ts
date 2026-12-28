@@ -29,6 +29,7 @@
 // themselves as refinements: the build turn persists a session id, and every
 // later turn read it back and drew the obvious wrong conclusion.
 
+import { agentAnswered } from '../../utils/agent-auth.util.js';
 import { OpencodeClient } from '../controller/opencode-client.js';
 import { runAstraOverHttp, type AstraPlatform } from '../controller/index.js';
 import type { AstraCallEvent } from '../controller/types.js';
@@ -243,7 +244,7 @@ export async function probeAstraHealth(bridgeIp: string, port: number, timeoutMs
     const res = await fetch(`http://${bridgeIp}:${port}/config`, {
       signal: AbortSignal.timeout(timeoutMs),
     });
-    return res.ok;
+    return agentAnswered(res);
   } catch {
     return false;
   }
@@ -311,6 +312,7 @@ export async function resolveRefineSessionReuse(
   const client = new OpencodeClient({
     baseUrl: `http://${input.bridgeIp}:${input.port}`,
     directory: '/app',
+    workspaceId: input.projectId,
   });
   return decideRefineSessionReuse({
     sessionId,

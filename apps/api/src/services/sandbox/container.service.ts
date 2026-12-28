@@ -1,5 +1,6 @@
 // Container service — manages Docker container lifecycle for sandbox previews.
 
+import { agentAnswered } from '../../utils/agent-auth.util.js';
 import Dockerode from 'dockerode';
 import type { Redis } from 'ioredis';
 import type { Pool } from 'pg';
@@ -1346,7 +1347,7 @@ export class ContainerService {
       const res = await fetch(`http://${host}:${port}/config`, {
         signal: AbortSignal.timeout(3000),
       });
-      return res.ok;
+      return agentAnswered(res);
     } catch {
       return false;
     }
@@ -2929,7 +2930,7 @@ export class WarmContainerPool {
       const res = await fetch(`http://${bridgeIp}:${port}/config`, {
         signal: AbortSignal.timeout(3000),
       });
-      return res.ok;
+      return agentAnswered(res);
     } catch {
       return false;
     }

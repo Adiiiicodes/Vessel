@@ -17,6 +17,7 @@
 // itself, not the project. Re-introduce that check when the preview path dials
 // container bridge IPs (T035-T037), not before.
 
+import { agentAnswered } from '../../utils/agent-auth.util.js';
 import type { Redis } from 'ioredis';
 import type { FastifyBaseLogger } from 'fastify';
 import type { ContainerService } from './container.service.js';
@@ -141,7 +142,7 @@ export class ReadinessService {
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
       const res = await fetch(`http://${bridgeIp}:${port}/config`, { signal: ctrl.signal });
-      return res.ok;
+      return agentAnswered(res);
     } catch {
       return false;
     } finally {

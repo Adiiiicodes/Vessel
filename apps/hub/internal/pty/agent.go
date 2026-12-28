@@ -136,7 +136,7 @@ func (b *agentBackend) Open(ctx context.Context, spec Spec) (Conn, error) {
 		spec.Target.IP, b.port, url.PathEscape(info.ID), q.Encode())
 
 	dialCtx, cancel := context.WithTimeout(ctx, b.timeout)
-	conn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{HTTPClient: b.stream})
+	conn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{HTTPClient: b.stream, HTTPHeader: agentHeader(spec.Target)})
 	cancel()
 	if err != nil {
 		status := 0
@@ -204,6 +204,7 @@ func (b *agentBackend) do(ctx context.Context, method string, target fs.Target, 
 	if body != nil {
 		req.Header.Set("content-type", "application/json")
 	}
+	target.SetAgentAuth(req.Header)
 	resp, err := b.api.Do(req)
 	if err != nil {
 		return &unreachableError{err: err}
@@ -340,6 +341,7 @@ type exitWatch struct {
 	backend *agentBackend
 	key     string
 	url     string
+	target  fs.Target
 
 	mu      sync.Mutex
 	refs    int
@@ -359,6 +361,7 @@ func (b *agentBackend) watch(target fs.Target) *exitWatch {
 			backend: b,
 			key:     key,
 			url:     fmt.Sprintf("http://%s:%d/event?directory=%s", target.IP, b.port, url.QueryEscape(fs.Root)),
+			target:  target,
 			cancel:  cancel,
 			codes:   map[string]int{},
 			waiters: map[string][]chan int{},
@@ -461,6 +464,7 @@ func (w *exitWatch) readStream(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	w.target.SetAgentAuth(req.Header)
 	req.Header.Set("accept", "text/event-stream")
 	resp, err := w.backend.stream.Do(req)
 	if err != nil {
@@ -495,4 +499,12 @@ func (w *exitWatch) readStream(ctx context.Context) error {
 		}
 	}
 	return sc.Err()
+}
+
+// agentHeader is the workspace agent's credentials as a header set, for the
+// websocket dial, which takes headers rather than a request.
+func agentHeader(t fs.Target) http.Header {
+	h := http.Header{}
+	t.SetAgentAuth(h)
+	return h
 }

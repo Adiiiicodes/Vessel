@@ -412,7 +412,7 @@ export function turnFailedWithNothingToShow(
  */
 export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = {}): Promise<AstraRunResult> {
   const baseUrl = `http://${spec.host}:${spec.port}`;
-  const client = deps.makeClient ? deps.makeClient(baseUrl, spec.directory) : new OpencodeClient({ baseUrl, directory: spec.directory });
+  const client = deps.makeClient ? deps.makeClient(baseUrl, spec.directory) : new OpencodeClient({ baseUrl, directory: spec.directory, workspaceId: spec.projectId });
   const log = spec.log;
 
   const result: AstraRunResult = {

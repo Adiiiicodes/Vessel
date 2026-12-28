@@ -199,7 +199,7 @@ type CancelReason = 'user' | 'disconnect' | 'spend_cap' | 'no_progress' | 'shutd
  */
 async function resolveThreadSession(
   deps: ThreadTurnDeps,
-  input: { threadId: string; platform: AstraPlatform; containerId: string; baseUrl: string },
+  input: { threadId: string; platform: AstraPlatform; containerId: string; baseUrl: string; workspaceId: string },
 ): Promise<{ resumeSessionId: string | null; reason: string }> {
   const [sessionId, meta] = await Promise.all([
     deps.threads.getAgentSessionFor(input.threadId, input.platform).catch(() => null),
@@ -208,7 +208,7 @@ async function resolveThreadSession(
   const probe =
     deps.probeSession ??
     ((baseUrl: string, id: string): Promise<boolean> =>
-      new OpencodeClient({ baseUrl, directory: THREAD_WORK_DIR }).sessionExists(id));
+      new OpencodeClient({ baseUrl, directory: THREAD_WORK_DIR, workspaceId: input.workspaceId }).sessionExists(id));
   return decideRefineSessionReuse({
     sessionId,
     meta,
@@ -485,6 +485,7 @@ export async function runThreadTurn(
       platform: input.platform,
       containerId: target.containerId,
       baseUrl: `http://${target.host}:${target.port}`,
+      workspaceId: input.workspaceId,
     });
     const warmSession = reuse.resumeSessionId !== null;
     deps.log.info(

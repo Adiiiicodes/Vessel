@@ -219,6 +219,21 @@ describe('ContainerLauncher.buildCreateOptions', () => {
     expect(opts.HostConfig?.SecurityOpt).toEqual(['no-new-privileges']);
   });
 
+  it('locks the agent to its workspace, and leaves a warm-pool build open', async () => {
+    const { configureAgentAuth, agentPassword } = await import('../../../src/utils/agent-auth.util.js');
+    configureAgentAuth('test-secret');
+    try {
+      const launcher = new ContainerLauncher(makeMockDocker().docker, makeConfig());
+      const bound = launcher.buildCreateOptions({ ...SPEC, projectId: 'ws-a' });
+      expect(bound.Env).toContain(`OPENCODE_SERVER_PASSWORD=${agentPassword('ws-a')}`);
+      const { projectId: _none, ...warmSpec } = { ...SPEC, projectId: 'x' };
+      const warm = launcher.buildCreateOptions(warmSpec);
+      expect(warm.Env?.some((e) => e.startsWith('OPENCODE_SERVER_PASSWORD='))).toBe(false);
+    } finally {
+      configureAgentAuth('');
+    }
+  });
+
   it('injects EGRESS_PROXY + HTTP_PROXY env when enforced', () => {
     const { docker } = makeMockDocker();
     const launcher = new ContainerLauncher(docker, makeConfig());

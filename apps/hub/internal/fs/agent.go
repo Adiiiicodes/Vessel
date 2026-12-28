@@ -63,6 +63,7 @@ func (s *Service) agentGet(ctx context.Context, target Target, route string, q u
 	if err != nil {
 		return err
 	}
+	target.SetAgentAuth(req.Header)
 	resp, err := s.http.Do(req)
 	if err != nil {
 		return &transportError{err: err}

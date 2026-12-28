@@ -11,6 +11,7 @@
 // so the provider stops billing for tokens nobody will read, and an escalation
 // is scheduled in case the turn is wedged somewhere that does not check either.
 
+import { agentAuthHeaders } from '../../utils/agent-auth.util.js';
 import type { SandboxPipelineService } from '../sandbox/pipeline.service.js';
 import { GENERATION_PROJECT_BINDING_TTL_SECONDS } from './prepare.js';
 
@@ -116,7 +117,7 @@ export async function abortAgentSessions(
     try {
       const res = await fetch(
         `http://${endpoints.host}:${endpoints.ports.agent}/session/${encodeURIComponent(sessionId)}/abort`,
-        { method: 'POST', signal: ctrl.signal },
+        { method: 'POST', signal: ctrl.signal, headers: agentAuthHeaders(projectId) },
       );
       if (res.ok) {
         aborted += 1;

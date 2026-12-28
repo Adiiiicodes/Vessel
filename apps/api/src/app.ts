@@ -5,6 +5,7 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import { loggerConfig } from './utils/logger.js';
 import { config } from './config/index.js';
+import { configureAgentAuth } from './utils/agent-auth.util.js';
 
 // Plugins
 import databasePlugin from './plugins/database.js';
@@ -66,6 +67,9 @@ import { PreviewRegistry } from './services/preview/preview.registry.js';
 import { PreviewProxyServer, createPreviewHealer } from './services/preview/preview-proxy.server.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
+  // Before anything can launch a container or call an agent: the per-workspace
+  // agent password is derived from this secret (utils/agent-auth.util.ts).
+  configureAgentAuth(config.internal.sharedSecret);
   const app = Fastify({
     logger: loggerConfig,
     trustProxy: config.server.proxyHops,

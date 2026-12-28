@@ -264,6 +264,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 	// The workspace filesystem. The resolver turns a workspace id into a
 	// container (Redis → Postgres → docker inspect) and the service reads and
 	// writes it, agent-first for the tree and exec-only for content and writes.
+	fs.AgentSecret = cfg.InternalSecret
 	resolver := fs.NewResolver(pool, rdb, log)
 	resolver.DockerBin = cfg.DockerBin
 	resolver.TTL = cfg.ContainerCacheTTL

@@ -15,11 +15,13 @@
 // Project scoping: every call carries `?directory=<abs>` so the session operates
 // in the workspace we intend (opencode otherwise defaults to the server cwd).
 //
-// No auth header is sent: the server runs unsecured on localhost inside the
-// container (the container + egress allowlist are the wall). If OPENCODE_SERVER_PASSWORD
-// is ever set, add `Authorization: Basic base64("opencode:"+pw)` here.
+// Auth: every call carries `Authorization: Basic opencode:<password>`, where the
+// password is derived per workspace (utils/agent-auth.util.ts) and is what the
+// launcher set as OPENCODE_SERVER_PASSWORD. Without it any other workspace on
+// the bridge could drive this agent.
 
 import { Agent } from 'undici';
+import { agentAuthHeaders } from '../../utils/agent-auth.util.js';
 import type { AstraEvent } from './types.js';
 
 // A blocking `POST /session/:id/message` holds the connection open for the WHOLE
@@ -39,6 +41,8 @@ export interface OpencodeClientOptions {
   baseUrl: string;
   /** Absolute workspace directory to scope every call to. */
   directory: string;
+  /** Whose agent this is. Selects the password; omitted ⇒ no auth header. */
+  workspaceId?: string;
 }
 
 /**
@@ -78,17 +82,24 @@ function withDirectory(url: string, directory: string): string {
 export class OpencodeClient {
   private readonly baseUrl: string;
   private readonly directory: string;
+  private readonly auth: Record<string, string>;
 
   constructor(opts: OpencodeClientOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/$/, '');
     this.directory = opts.directory;
+    this.auth = agentAuthHeaders(opts.workspaceId);
+  }
+
+  /** `fetch` with this workspace's agent credentials added. */
+  private fetch(url: string, init: Parameters<typeof fetch>[1] = {}): ReturnType<typeof fetch> {
+    return fetch(url, { ...init, headers: { ...this.auth, ...(init.headers as Record<string, string> | undefined) } });
   }
 
   /** Cheap readiness probe. Returns true when the server answers on /config.
    *  Used to distinguish "unreachable" (connectFailed) from "engine error". */
   async ping(signal?: AbortSignal): Promise<boolean> {
     try {
-      const res = await fetch(withDirectory(`${this.baseUrl}/config`, this.directory), {
+      const res = await this.fetch(withDirectory(`${this.baseUrl}/config`, this.directory), {
         method: 'GET',
         headers: { accept: 'application/json' },
         ...(signal ? { signal } : {}),
@@ -117,7 +128,7 @@ export class OpencodeClient {
    */
   async sessionExists(sessionId: string, signal?: AbortSignal): Promise<boolean> {
     try {
-      const res = await fetch(
+      const res = await this.fetch(
         withDirectory(`${this.baseUrl}/session/${encodeURIComponent(sessionId)}`, this.directory),
         {
           method: 'GET',
@@ -133,7 +144,7 @@ export class OpencodeClient {
 
   /** Create a fresh session scoped to the workspace directory. */
   async createSession(signal?: AbortSignal): Promise<OpencodeSession> {
-    const res = await fetch(withDirectory(`${this.baseUrl}/session`, this.directory), {
+    const res = await this.fetch(withDirectory(`${this.baseUrl}/session`, this.directory), {
       method: 'POST',
       headers: JSON_HEADERS,
       body: '{}',
@@ -174,7 +185,7 @@ export class OpencodeClient {
     agent?: string,
   ): Promise<{ status: number; info: unknown; raw: unknown }> {
     const parts: TextPart[] = [{ type: 'text', text: prompt }];
-    const res = await fetch(
+    const res = await this.fetch(
       withDirectory(`${this.baseUrl}/session/${encodeURIComponent(sessionId)}/message`, this.directory),
       {
         method: 'POST',
@@ -228,7 +239,7 @@ export class OpencodeClient {
     agent?: string,
   ): Promise<{ status: number }> {
     const parts: TextPart[] = [{ type: 'text', text: prompt }];
-    const res = await fetch(
+    const res = await this.fetch(
       withDirectory(
         `${this.baseUrl}/session/${encodeURIComponent(sessionId)}/prompt_async`,
         this.directory,
@@ -273,7 +284,7 @@ export class OpencodeClient {
     signal?: AbortSignal,
   ): Promise<Array<{ info?: unknown; parts?: unknown }>> {
     try {
-      const res = await fetch(
+      const res = await this.fetch(
         withDirectory(
           `${this.baseUrl}/session/${encodeURIComponent(sessionId)}/message?limit=${encodeURIComponent(String(limit))}`,
           this.directory,
@@ -295,7 +306,7 @@ export class OpencodeClient {
   /** Cooperatively interrupt the running turn. Best-effort (never throws). */
   async abort(sessionId: string): Promise<void> {
     try {
-      await fetch(
+      await this.fetch(
         withDirectory(`${this.baseUrl}/session/${encodeURIComponent(sessionId)}/abort`, this.directory),
         { method: 'POST', headers: JSON_HEADERS, body: '{}' },
       );
@@ -325,7 +336,7 @@ export class OpencodeClient {
     message?: string,
   ): Promise<boolean> {
     try {
-      const res = await fetch(
+      const res = await this.fetch(
         withDirectory(
           `${this.baseUrl}/permission/${encodeURIComponent(requestID)}/reply`,
           this.directory,
@@ -358,7 +369,7 @@ export class OpencodeClient {
    */
   async rejectQuestion(requestID: string): Promise<boolean> {
     try {
-      const res = await fetch(
+      const res = await this.fetch(
         withDirectory(
           `${this.baseUrl}/question/${encodeURIComponent(requestID)}/reject`,
           this.directory,
@@ -385,7 +396,7 @@ export class OpencodeClient {
     { id: string; sessionID?: string; permission?: string; patterns?: string[] }[]
   > {
     try {
-      const res = await fetch(withDirectory(`${this.baseUrl}/permission`, this.directory), {
+      const res = await this.fetch(withDirectory(`${this.baseUrl}/permission`, this.directory), {
         method: 'GET',
         headers: { accept: 'application/json' },
       });
@@ -409,7 +420,7 @@ export class OpencodeClient {
     { id: string; sessionID?: string; questions?: { question?: string }[] }[]
   > {
     try {
-      const res = await fetch(withDirectory(`${this.baseUrl}/question`, this.directory), {
+      const res = await this.fetch(withDirectory(`${this.baseUrl}/question`, this.directory), {
         method: 'GET',
         headers: { accept: 'application/json' },
       });
@@ -437,7 +448,7 @@ export class OpencodeClient {
    */
   async replyQuestion(requestID: string, answers: string[][]): Promise<boolean> {
     try {
-      const res = await fetch(
+      const res = await this.fetch(
         withDirectory(
           `${this.baseUrl}/question/${encodeURIComponent(requestID)}/reply`,
           this.directory,
@@ -471,7 +482,7 @@ export class OpencodeClient {
       const url = messageID
         ? `${base}${base.includes('?') ? '&' : '?'}messageID=${encodeURIComponent(messageID)}`
         : base;
-      const res = await fetch(url, { method: 'GET', headers: { accept: 'application/json' } });
+      const res = await this.fetch(url, { method: 'GET', headers: { accept: 'application/json' } });
       if (!res.ok) return [];
       const body = (await res.json()) as unknown;
       return Array.isArray(body) ? (body as SnapshotFileDiff[]) : [];
@@ -514,7 +525,7 @@ export class OpencodeClient {
     body: Record<string, unknown>,
   ): Promise<{ ok: boolean; status: number }> {
     try {
-      const res = await fetch(withDirectory(`${this.baseUrl}/session/${path}`, this.directory), {
+      const res = await this.fetch(withDirectory(`${this.baseUrl}/session/${path}`, this.directory), {
         method: 'POST',
         headers: JSON_HEADERS,
         body: JSON.stringify(body),
@@ -531,7 +542,7 @@ export class OpencodeClient {
   /** True when the session is idle (absent from /session/status) or unknown. */
   async isIdle(sessionId: string): Promise<boolean> {
     try {
-      const res = await fetch(withDirectory(`${this.baseUrl}/session/status`, this.directory), {
+      const res = await this.fetch(withDirectory(`${this.baseUrl}/session/status`, this.directory), {
         method: 'GET',
         headers: { accept: 'application/json' },
       });
@@ -575,7 +586,7 @@ export class OpencodeClient {
      */
     log?: { warn?: (obj: unknown, msg: string) => void } | undefined,
   ): Promise<void> {
-    const res = await fetch(withDirectory(`${this.baseUrl}/event`, this.directory), {
+    const res = await this.fetch(withDirectory(`${this.baseUrl}/event`, this.directory), {
       method: 'GET',
       headers: { accept: 'text/event-stream' },
       signal,

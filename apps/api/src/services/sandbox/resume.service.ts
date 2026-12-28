@@ -20,6 +20,7 @@
 // `resuming` status column is the second guard — concurrent callers see it
 // and bail with RESUME_IN_PROGRESS.
 
+import { agentAnswered } from '../../utils/agent-auth.util.js';
 import type { Pool } from 'pg';
 import type { FastifyBaseLogger } from 'fastify';
 import { AppError } from '@vessel/shared';
@@ -603,7 +604,7 @@ export class ResumeService {
         const port = ep?.ports.agent;
         if (port) {
           const res = await fetch(`http://${host}:${port}/config`, { signal: AbortSignal.timeout(3000) });
-          if (res.ok) return;
+          if (agentAnswered(res)) return;
         }
       } catch {
         // ignore; retry until deadline
@@ -632,7 +633,7 @@ export class ResumeService {
       const res = await fetch(`http://${host}:${port}/config`, {
         signal: AbortSignal.timeout(this.shortHealthTimeoutMs),
       });
-      return res.ok;
+      return agentAnswered(res);
     } catch {
       return false;
     }
