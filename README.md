@@ -14,7 +14,7 @@ panel beside the editor.
 | | |
 |---|---|
 | **Workbench** | Monaco editor with tabs and split groups, file explorer, project-wide search, command palette (18 commands, 11 chords), source control, settings, status bar |
-| **Terminals** | real `node-pty` sessions inside the workspace container, streamed over the hub — 26.5 ms median keystroke round trip |
+| **Terminals** | real PTY sessions inside the workspace container, opened by the agent harness and streamed over the hub — 26.5 ms median keystroke round trip, measured on the previous harness |
 | **Previews** | every port a workspace serves gets a lane at `https://<port>-<workspaceId>.live.<domain>`, minted per session and token-gated |
 | **Collaboration** | presence, cursors, selections, file locks, a shared notepad and live document sync through a Go hub; voice signalling (WebRTC) with the hub as the signalling plane |
 | **Teams** | teams, invitations by email, membership-scoped workspace access enforced in both the API and the hub |
@@ -40,10 +40,15 @@ measured, when, and by which task. What is *not* true:
 - **Google and GitHub sign-in are implemented and unproven.** With empty client
   ids both routes answer `503 OAUTH_PROVIDER_NOT_CONFIGURED`; that 503 is the
   path that has actually been exercised. Apple sign-in is a scaffold.
-- **A newly registered account cannot be billed.** Registration creates no
-  wallet row and the `plans` table is empty, so every run is executed and the
-  charge is refused (`run_charge_refused`). Which of the three fixes to make is
-  a product decision and is argued in [ADR-0007](docs/adr/0007-milestone-m5.md).
+- **Credit cannot be bought.** A new account's wallet is opened with a starter
+  grant (`STARTER_GRANT_CREDITS`), so runs are metered and charged from the
+  first one; once the grant is spent there is no way to get more, because
+  payment acceptance was removed rather than left half-built.
+  ([ADR-0008](docs/adr/0008-metering-without-payments.md))
+- **The agent harness was replaced on 2026-12-28 and has less mileage than the
+  rest.** See [The agent harness](#the-agent-harness) below; numbers elsewhere
+  in this file that involve the agent or the workspace image were measured on
+  the previous one unless they say otherwise.
 - **No TURN server is configured**, so voice fails behind symmetric NAT with no
   error the UI can show.
 - **`/status` lies by design.** Its `generation`, `source_control`,
@@ -81,7 +86,7 @@ flowchart TB
   end
 
   subgraph P3["RUNTIME · vessel_sandbox — 172.31.0.0/16, no published ports"]
-    ws["<b>workspace container</b><br/>vessel/sandbox-base<br/>agent :8000 · dev servers :3000…"]
+    ws["<b>workspace container</b><br/>vessel/sandbox-base<br/>agent harness (packages/astra) :8000 · dev servers :3000…"]
   end
 
   dockerd["host dockerd<br/><i>/var/run/docker.sock</i>"]
@@ -103,7 +108,7 @@ flowchart TB
   proxy --> dockerd
   dockerd -.->|spawns| ws
 
-  api -->|"bridge IP :3000, previews"| ws
+  api -->|"bridge IP :3000, previews · :8000, agent turns"| ws
   hub -->|"bridge IP :8000, files and ptys"| ws
 ```
 
@@ -121,6 +126,24 @@ flowchart TB
   speak `DOCKER_HOST=tcp://docker-proxy:2375` to an haproxy with an allow-list
   derived from the calls the code actually makes. The hub is the reason it
   exists: it runs shell commands somebody typed.
+
+### The agent harness
+
+The agent inside a workspace container is `packages/astra`: an in-house harness
+on plain Node 24, with a SQLite session store on the workspace volume
+(`/app/.astra-engine`) and HTTP Basic auth under a per-workspace password. The
+API drives turns through it; the hub reads the file tree and opens terminals
+through it.
+
+It replaced a vendored opencode 1.18.2 tree (`sandbox/agent`, on Bun) on
+2026-12-28. The replacement was written for unattended generation, so the
+routes the workbench needs were built into it here: asynchronous turns,
+permission and question listing, diff / undo / redo on a per-turn snapshot
+store, file listing and exact-byte reads, search, and terminals.
+[`docs/plans/2026-12-28-harness-swap.md`](docs/plans/2026-12-28-harness-swap.md)
+is the plan, what departed from it, and — in its Outcome section — exactly what
+was verified live and what was not. Agent sessions from before the swap do not
+carry over: an existing thread starts a fresh session.
 
 ---
 
@@ -141,6 +164,7 @@ openssl version           # the secret generator needs it
 df -h /                   # WANT ~15 GB FREE. See "Things that will bite you".
 # Node 20.11+ and pnpm 10 are needed ONLY for host-side work — tests, lint,
 # the load driver. The stack itself builds and runs entirely in Docker.
+# (The agent harness's own suite, packages/astra, needs Node 24.)
 
 # 1 ── clone
 git clone <this-repo> vessel
@@ -177,13 +201,19 @@ bash scripts/gen-dev-secrets.sh
 #      a loop and buries real errors.
 #
 #      THE CONTEXT IS THE REPOSITORY ROOT — the trailing `.` — and not
-#      `sandbox/base`. The Dockerfile copies `sandbox/agent`, `sandbox/skills`
-#      and `sandbox/templates` as well as its own directory, and BuildKit reads
+#      `sandbox/base`. The Dockerfile copies `packages/astra` (and the
+#      workspace manifests its lockfile install needs), `sandbox/skills` and
+#      `sandbox/templates` as well as its own directory, and BuildKit reads
 #      `sandbox/base/Dockerfile.dockerignore` so that this image can want the
 #      opposite of what the API image wants from the same root. With the wrong
 #      context it fails on an opaque `"/sandbox/base/pkg-shim.sh": not found`.
 #
-#      ~12 minutes and ~9 GB of disk while it runs, most of it build cache.
+#      Two stages: `agent-build` compiles the harness with tsc on Node 24, and
+#      the image proper copies the result to /opt/vessel-agent. There is no Bun
+#      source tree to install any more.
+#
+#      ~12 minutes and ~9 GB of disk while it runs, most of it build cache —
+#      timed on the previous harness's image, not re-timed since.
 docker build -t vessel/sandbox-base:dev -f sandbox/base/Dockerfile .
 docker builder prune -af          # reclaim before the next build; see below
 
@@ -269,7 +299,7 @@ schema order — this is the same set, grouped by the thing you want to work.
 | **Figma import** | `FIGMA_CLIENT_ID`, `FIGMA_CLIENT_SECRET` (+ `FIGMA_TOKEN_ENCRYPTION_KEY`, falls back to the GitHub one) | Attaching a Figma frame to a brief and generating from it. | `/figma/connect` returns `503 FIGMA_NOT_CONFIGURED`; a brief with a frame attached generates from the text alone. |
 | **Stock photography** | `UNSPLASH_ACCESS_KEY` | Real photography in generated pages. | Layouts render with the template's placeholders. No error is surfaced. |
 | **Generated media** | `FAL_API_KEY` | fal.ai image generation and scroll videos. | Both are skipped silently; the build completes without them. |
-| **Agent web search** | `EXA_API_KEY` | opencode's `websearch` tool inside a generation. | The tool stays registered but dead — the agent can never look anything up, and says nothing about it. |
+| **Agent web search** | `EXA_API_KEY` | The agent's `websearch` tool inside a generation. | The tool is not registered at all — the agent can never look anything up, and says nothing about it. |
 | **Voice behind NAT** | `TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL` | WebRTC voice across networks. | Voice works on one LAN and fails silently behind symmetric NAT — the hub signals, the media never connects, the UI shows no error. |
 | **Per-project databases** | `NEON_API_KEY`, `NEON_PROJECT_ID` | A provisioned Postgres for each generated app. | Generated apps get no database of their own. |
 | **Mobile tunnel** | `EXPO_TOKEN` (+ `NGROK_AUTHTOKEN`) | A public Expo tunnel for a phone off the LAN. | Mobile previews are LAN-only. |
@@ -294,7 +324,9 @@ collide there. If you set it in `.env`, know that you are setting both.
 
 - **Disk, before anything else.** A clean clone through step 6 took this host
   from **14 GB free to 246 MB** — the workspace image is ~2 GB of content and
-  the two builds together leave ~9 GB of build cache behind. Budget **~15 GB**,
+  the two builds together leave ~9 GB of build cache behind. (All measured on
+  the previous harness's image; the rebuilt one reports 6.85 GB and its build
+  has not been re-measured from a clean clone.) Budget **~15 GB**,
   `docker builder prune -af` between the two builds, and keep
   `bash scripts/docker-clean.sh` to hand. Running out mid-build is not a clean
   failure: a workspace whose bundler hits `ENOSPC` then serves a 200 page whose
@@ -322,6 +354,7 @@ collide there. If you set it in `.env`, know that you are setting both.
 | `apps/auth` | Go | A token issuer wants to be a **small static binary with a tiny attack surface**: 32.4 MB image, 13.6 MB binary, no runtime, no dependency tree to audit. Every other service only *verifies*, so the signing key lives in exactly one process. Interop is proved rather than assumed — the Go token tests shell out to the API's own `jsonwebtoken` to verify what Go signed. |
 | `apps/hub` | Go | **Fan-out is the workload, and it is concurrent by nature.** One cursor in a room of a hundred is 99 outbound frames; measured at 68,165 frames/second out of two rooms of 100 at 1.36 cores. Goroutines per connection plus `go test -race` on every package is the cheapest way to be confident about a process that pumps PTY bytes for hundreds of sockets at once. |
 | `apps/web` | Next.js 16 · React 19 | The workbench is a **document-oriented app with deep routing and heavy client state**; Monaco and xterm are the two components that decide the product, and both are React-ecosystem-first. Server components keep the shell cheap while the editor, terminal and preview panes stay entirely client-side. |
+| `packages/astra` | TypeScript · plain Node 24, in the workspace image | **The agent is ours to change, and it has nothing to compile at run time.** It is the in-house harness from the same lineage as `apps/api`, driven over the HTTP contract the API already spoke, and it replaced a vendored opencode monorepo that ran from source on Bun. It runs on its own Node (24, against the API's 20) because it ships inside the sandbox image, not beside the API. |
 | `packages/contract` | TypeScript, mirrored in Go | The realtime protocol exists in **two languages**, and `go build` is perfectly happy when they drift. `pnpm check:contract` compares `packages/contract/src` against `apps/hub/internal/contract` and fails CI when they disagree — at last count **client=44 server=48 stream=22** events in sync. It is a CI gate rather than codegen because generated Go from TypeScript would have been a third artifact to keep honest. |
 | `infra/edge` | Caddy | TLS for `*.vessel.localhost` from an internal CA with no ACME, plus hostname routing, in one readable file. |
 
@@ -334,19 +367,21 @@ the part with the most product logic and the least benefit from a rewrite.
 
 ## Tests, and what CI actually runs
 
-`.github/workflows/ci.yml` is six deliberately separate jobs, so a failure names
+`.github/workflows/ci.yml` is seven deliberately separate jobs, so a failure names
 its own cause:
 
 | job | what it runs |
 |---|---|
 | `ts-check` | `pnpm check:contract`, `@vessel/api` typecheck, `eslint --max-warnings 0`, and the API suite |
+| `agent-check` | on Node 24: `@vessel/astra` typecheck and its suite, including the two contract tests in `packages/astra/test` that drive the API's real turn driver and agent client against the harness |
 | `go-check` | a matrix over `apps/auth` and `apps/hub`: `gofmt -l` must be empty, `go vet`, `go build`, and `go test ./... -race -count=1` against **real** Postgres 16 and Redis 7 via testcontainers |
 | `db-check` | `pnpm migrate -- --dry-run` (one transaction, rolled back — also the only gate that executes repo-root `scripts/` at all), then applies for real and asserts a second run is idempotent |
 | `env-check` | `scripts/gen-env-example.mjs --check` — `.env.example` is generated from the schema and must be current |
 | `build` | builds `vessel-api` and `vessel-auth`, `caddy validate` on the Caddyfile, `docker compose config` on the stack |
 | `web-e2e` | pull requests and `main` only: brings the **whole deployment** up — edge, web, api, auth, hub, and a real workspace container — and drives it with Chromium. Nothing in `apps/web/e2e` stubs a route or a socket |
 
-Counted in the tree today: **320 API test files**, **31 web unit test files**,
+Counted in the tree today: **320 API test files**, **70 harness test files**
+in `packages/astra` (not in the measured runs below, which predate it), **31 web unit test files**,
 **12 Playwright spec files**, **181 Go test functions in `apps/auth`** across 8
 packages and **255 in `apps/hub`** across 17. The last full measured runs:
 
@@ -371,6 +406,9 @@ pnpm --filter @vessel/contract build     # check:contract reads dist/
 pnpm check:contract
 pnpm --filter @vessel/api typecheck && pnpm --filter @vessel/api lint
 pnpm --filter @vessel/api test -- --run
+pnpm --filter @vessel/astra test         # the agent harness — needs Node 24, and
+                                         # NPM_CONFIG_IGNORE_SCRIPTS=false at install
+                                         # so better-sqlite3 fetches its binding
 pnpm --filter @vessel/web test
 cd apps/hub && go test ./... -race       # and the same in apps/auth
 pnpm --filter @vessel/web test:e2e       # needs the stack up and the sandbox image built
@@ -393,6 +431,12 @@ naming the files it governs.
 | [ADR-0005](docs/adr/0005-milestone-m3.md) | M3 — two people in one workspace |
 | [ADR-0006](docs/adr/0006-milestone-m4.md) | M4 — the workbench, and a suite that drives it |
 | [ADR-0007](docs/adr/0007-milestone-m5.md) | M5 — the agent in the workspace |
+| [ADR-0008](docs/adr/0008-metering-without-payments.md) | metering without payments: the starter grant |
+
+The ADRs are dated records. Where one describes the agent as vendored opencode
+(`sandbox/agent`), read it against
+[`docs/plans/2026-12-28-harness-swap.md`](docs/plans/2026-12-28-harness-swap.md),
+which is what replaced it.
 
 **Protocols** — `docs/specs/`, normative and written before the code.
 
@@ -429,11 +473,11 @@ apps/hub          Go — the workspace WebSocket: files, ptys, cursors, locks, v
 apps/web          Next.js — the workbench, dashboard, usage
 packages/contract  the realtime event contract, mirrored in Go and gated in CI
 packages/shared    types, errors and schemas shared inside the TypeScript half
-sandbox/base       the workspace image: Node toolchain, the vendored agent, the entrypoints
+packages/astra     the in-container agent harness (Node 24) — sessions, tools, snapshots, files, ptys
+sandbox/base       the workspace image: Node 24 toolchain, the built harness, the entrypoints
 sandbox/templates  six starter projects  ·  sandbox/skills  27 agent skills
-sandbox/agent      the vendored coding agent (opencode 1.18.2, MIT) — see VENDOR.md
 infra/compose      the development stack  ·  infra/edge  the Caddyfile
 infra/docker-proxy · squid · iptables · seccomp · apparmor · gvisor   the sandbox's confinement
-migrations         12 forward migrations + a rollback directory
+migrations         13 forward migrations + a rollback directory
 scripts            secrets, migrations, backups, the restore drill, docker cleanup, the load driver
 ```
