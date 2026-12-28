@@ -251,6 +251,10 @@ func TestRouteSendsAnythingTheAgentCannotExpressToExec(t *testing.T) {
 		want string
 	}{
 		{"plain regex within the limit", Request{Regex: true, MaxResults: 10}, SourceAgent},
+		{"lowercase regex", Request{Query: "foo\\d+", Regex: true, MaxResults: 10}, SourceAgent},
+		// The agent is smart-case and exec is --ignore-case: `Foo` over the agent
+		// would miss the `foo` the same request finds over exec.
+		{"uppercase in a case-insensitive regex", Request{Query: "Foo", Regex: true, MaxResults: 10}, SourceExec},
 		{"literal", Request{Regex: false, MaxResults: 10}, SourceExec},
 		{"case sensitive", Request{Regex: true, CaseSensitive: true, MaxResults: 10}, SourceExec},
 		{"include glob", Request{Regex: true, IncludeGlob: "*.ts", MaxResults: 10}, SourceExec},

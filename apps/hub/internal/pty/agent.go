@@ -68,8 +68,7 @@ func newAgentBackend(port int, timeout time.Duration, log *slog.Logger) *agentBa
 
 func (b *agentBackend) Name() string { return SourceAgent }
 
-// agentInfo is the agent's `Pty.Info`
-// (sandbox/agent/packages/schema/src/pty.ts).
+// agentInfo is the agent's `PtyInfo` (packages/astra/src/pty/index.ts).
 type agentInfo struct {
 	ID      string `json:"id"`
 	Title   string `json:"title"`
@@ -85,15 +84,15 @@ func (b *agentBackend) Open(ctx context.Context, spec Spec) (Conn, error) {
 		return nil, &unreachableError{err: errors.New("no container address for the agent")}
 	}
 
-	// `directory=/app` IS NOT OPTIONAL and its absence is a wrong answer, not an
-	// error: the agent's own working directory is
-	// /opt/vessel-agent/packages/opencode, so a pty created without it starts in
-	// the agent's source tree. internal/fs found this the hard way on the file
-	// routes; it is the same parameter and the same trap here.
+	// `directory=/app` is sent on every call. Without it the agent uses its own
+	// working directory — /app today, the agent's source tree under the
+	// previous agent, where a pty created without it started in the wrong
+	// place rather than failing. internal/fs names the root for the same
+	// reason; it is the same parameter here.
 	shell := spec.Shell
 	if shell == "" {
-		// /bin/bash, not the agent's own default. `Shell.preferred` reads the
-		// agent's config and falls back to $SHELL, which inside this image is
+		// /bin/bash, not the agent's own default. The agent falls back to its
+		// own $SHELL before bash, which inside this image is
 		// whatever the base image set — the sandbox has bash, its dotfiles are
 		// written for bash, and a terminal that silently lands in `sh` has no
 		// history, no completion and a different prompt.
@@ -113,8 +112,8 @@ func (b *agentBackend) Open(ctx context.Context, spec Spec) (Conn, error) {
 		return nil, fmt.Errorf("agent created no pty: %+v", info)
 	}
 
-	// The size is a SEPARATE CALL because the agent's CreateInput has no size
-	// field at all — node-pty is spawned at its own default and the only way to
+	// The size is a SEPARATE CALL because the agent's create body has no size
+	// field at all — the pty is opened at 80x24 and the only way to
 	// change it is the update route. A terminal that is never sized renders
 	// every full-screen program at that default, which is the exact defect
 	// `terminal:resize` was added to the contract to fix.

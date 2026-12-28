@@ -15,17 +15,23 @@ import (
 	"time"
 )
 
-// BYTE-EXACTNESS IS THE WHOLE REASON THE READ PATH COSTS A PROCESS.
+// BYTE-EXACTNESS IS THE STANDARD THE READ PATH IS HELD TO.
 //
-// The package comment's argument for `docker exec` over the agent's HTTP
-// endpoint is one sentence — the agent trims — and until now nothing held it to
-// it. These tests pin both halves: what the exec path returns for the five
-// files that tell the difference (ends in a newline, does not, CRLF, empty,
-// binary), and what the agent path returns for the same bytes. The second is
-// not a test of somebody else's server: it is a test of the STANDARD this hub
-// refuses to fall below, written against a stub that reproduces the one line of
-// the agent's handler that matters (`text.value.trim()`), so that "use the
-// HTTP read instead, it is cheaper" stays answered.
+// An editor that reads a file and saves what it read must not change it, so a
+// read that loses a byte — a final newline, a leading blank line — corrupts
+// every file it touches, silently. These tests pin that for BOTH transports on
+// the files that tell the difference (ends in a newline, does not, CRLF, empty,
+// leading whitespace, binary).
+//
+// HISTORY, because the default still reflects it. The previous agent (vendored
+// opencode) ended its `/file/content` handler in `.trim()`, and this file used
+// to stub that line to justify paying a `docker exec` per read. The current
+// harness returns the bytes as they are on disk
+// (packages/astra/src/server/vessel-workspace-routes.ts, and its own test
+// "returns a text file byte for byte"), so that justification is gone and the
+// exec default MAY NOW BE REVISITED. It has not been — these tests do not
+// choose a transport, they hold whichever one runs to the same bytes. What the
+// agent path still lacks is a revision: its reply carries no mtime.
 
 // fakeDockerScript is a `docker` that runs nothing and answers like the read
 // script would: the stat line, then the bytes of a fixture file named after the
@@ -76,8 +82,9 @@ func TestReadViaExecIsByteExact(t *testing.T) {
 		{"no-trailing-newline.txt", []byte("hello"), "utf8"},
 		{"crlf.txt", []byte("one\r\ntwo\r\n"), "utf8"},
 		{"empty.txt", []byte(""), "utf8"},
-		// Leading whitespace and a blank first line: the agent's trim eats
-		// these too, which is why the difference is not "one byte at the end".
+		// Leading whitespace and a blank first line: a trimming read loses
+		// these too, so the loss is not "one byte at the end" that putting a
+		// newline back would undo.
 		{"leading-space.txt", []byte("\n\n   indented\n\n"), "utf8"},
 		// A NUL in the first 8 KiB is what makes a file binary, by sniffing and
 		// not by extension.
@@ -133,17 +140,21 @@ func TestReadViaExecMissingFileIsNotFound(t *testing.T) {
 	}
 }
 
-// trimmingAgent is the agent's `/file/content` handler reduced to the one line
-// this package refuses to depend on.
-func trimmingAgent(t *testing.T, files map[string][]byte) (ip string, port int) {
+// exactAgent answers `/file/content` the way the current harness does: text as
+// it is on disk, binary as base64.
+func exactAgent(t *testing.T, files map[string][]byte, binary map[string]bool) (ip string, port int) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, ok := files[r.URL.Query().Get("path")]
+		name := r.URL.Query().Get("path")
+		body, ok := files[name]
 		if !ok {
-			// The agent answers a missing file with an empty 200, not a 404.
-			body = nil
+			http.NotFound(w, r)
+			return
 		}
-		out := agentContent{Type: "text", Content: strings.TrimSpace(string(body))}
+		out := agentContent{Type: "text", Content: string(body)}
+		if binary[name] {
+			out = agentContent{Type: "binary", Encoding: "base64", Content: base64.StdEncoding.EncodeToString(body)}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(out)
 	}))
@@ -156,13 +167,19 @@ func trimmingAgent(t *testing.T, files map[string][]byte) (ip string, port int) 
 	return host, n
 }
 
-func TestReadViaAgentLosesBytes(t *testing.T) {
+// The hub's half of the agent path: whatever the agent sends is what the client
+// gets. A "helpful" TrimSpace or newline normalisation in readViaAgent would
+// reintroduce, on the hub's side, the exact defect the old agent had.
+func TestReadViaAgentPassesTheAgentsBytesThroughUnchanged(t *testing.T) {
 	files := map[string][]byte{
-		"ends-with-newline.txt": []byte("hello\n"),
-		"crlf.txt":              []byte("one\r\ntwo\r\n"),
-		"leading-space.txt":     []byte("\n\n   indented\n\n"),
+		"ends-with-newline.txt":   []byte("hello\n"),
+		"no-trailing-newline.txt": []byte("hello"),
+		"crlf.txt":                []byte("one\r\ntwo\r\n"),
+		"empty.txt":               []byte(""),
+		"leading-space.txt":       []byte("\n\n   indented\n\n"),
+		"blob.bin":                {0x00, 0x01, 0x02, 0xff, 0xfe, '\n'},
 	}
-	ip, port := trimmingAgent(t, files)
+	ip, port := exactAgent(t, files, map[string]bool{"blob.bin": true})
 	s := New(Options{AgentPort: port, AgentTimeout: 5 * time.Second})
 	target := Target{IP: ip}
 
@@ -171,24 +188,26 @@ func TestReadViaAgentLosesBytes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if got.Content == string(want) {
-			t.Fatalf("%s: the agent path returned the file's bytes; this test is "+
-				"asserting that it does NOT, and the read default may now be revisited", name)
+		raw := []byte(got.Content)
+		if got.Encoding == "base64" {
+			if raw, err = base64.StdEncoding.DecodeString(got.Content); err != nil {
+				t.Fatalf("%s: base64: %v", name, err)
+			}
 		}
+		if string(raw) != string(want) {
+			t.Fatalf("%s: content = %q, want %q", name, raw, want)
+		}
+		if got.Size != int64(len(want)) {
+			t.Fatalf("%s: size = %d, want %d", name, got.Size, len(want))
+		}
+		if got.Source != SourceAgent {
+			t.Fatalf("%s: source = %q, want %q", name, got.Source, SourceAgent)
+		}
+		// The one thing the exec path still does better: the agent reply
+		// carries no mtime, so there is nothing to derive a revision from.
 		if got.Revision != 0 {
 			t.Fatalf("%s: revision = %d; the agent reply carries no mtime to derive one from",
 				name, got.Revision)
 		}
-	}
-
-	// The loss is not confined to the end of the file, so it cannot be undone by
-	// putting a newline back.
-	got, err := s.readViaAgent(context.Background(), target, "leading-space.txt")
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if strings.HasPrefix(got.Content, "\n") {
-		t.Fatalf("content = %q; leading whitespace survived, which would make the "+
-			"difference recoverable", got.Content)
 	}
 }

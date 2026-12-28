@@ -17,8 +17,8 @@ import (
 
 // agentEntry is one row of the agent's `GET /file` listing.
 //
-// The shape is LegacyEntry in
-// sandbox/agent/packages/opencode/src/server/routes/instance/httpapi/groups/file.ts:
+// The shape is the one packages/astra/src/server/vessel-workspace-routes.ts
+// returns, kept from the previous agent so this decoder did not change:
 // `{ name, path, absolute, type, ignored }`, where `path` is relative to the
 // `directory` query parameter and a directory's path carries a trailing
 // separator.
@@ -30,7 +30,7 @@ type agentEntry struct {
 	Ignored  bool   `json:"ignored"`
 }
 
-// agentContent is the agent's `GET /file/content` reply (LegacyContent).
+// agentContent is the agent's `GET /file/content` reply.
 type agentContent struct {
 	Type     string `json:"type"` // "text" | "binary"
 	Content  string `json:"content"`
@@ -40,11 +40,13 @@ type agentContent struct {
 
 // agentURL builds one request to the agent.
 //
-// `directory=/app` IS REQUIRED and its absence is the trap. The agent's own
-// working directory is /opt/vessel-agent/packages/opencode, so a request without
-// it lists the AGENT'S source tree and answers `package.json` with opencode's
-// own manifest — a wrong answer that looks exactly like a right one. Verified
-// live before this code was written.
+// `directory=/app` IS SENT ON EVERY REQUEST. The agent scopes a request by this
+// parameter and falls back to its own working directory without it. That is
+// /app today (sandbox/base/agent-server.sh), so the parameter is belt and
+// braces; under the previous agent the working directory was the agent's own
+// source tree, and a request without it answered `package.json` with the
+// agent's manifest — a wrong answer that looks exactly like a right one. Naming
+// the root keeps the answer independent of where the agent was started.
 func (s *Service) agentURL(target Target, route string, q url.Values) string {
 	q.Set("directory", Root)
 	return fmt.Sprintf("http://%s:%d%s?%s", target.IP, s.opt.AgentPort, route, q.Encode())
@@ -107,9 +109,9 @@ func (s *Service) agentList(ctx context.Context, target Target, rel string) ([]a
 
 // treeViaAgent walks the workspace one directory at a time.
 //
-// THE AGENT HAS NO RECURSIVE LISTING. `FileSystem.list` is a single
-// `readDirectoryEntries` (sandbox/agent/packages/core/src/filesystem.ts), so a
-// tree is N requests. That is affordable only because the exclusion list is
+// THE AGENT HAS NO RECURSIVE LISTING. `GET /file` is a single `readdir`
+// (packages/astra/src/server/vessel-workspace-routes.ts), so a tree is N
+// requests. That is affordable only because the exclusion list is
 // applied BEFORE descending: node_modules is one skipped name rather than
 // forty thousand entries, and a `web-blank` workspace is a couple of dozen
 // requests. Without the exclusions this design would be unusable, which is the
@@ -176,7 +178,7 @@ func (s *Service) treeViaAgent(ctx context.Context, target Target, rel string, d
 
 // listConcurrently fetches one BFS level.
 //
-// EIGHT AT A TIME. The agent is a single Bun process also running the user's
+// EIGHT AT A TIME. The agent is a single Node process also running the user's
 // agent session, and the point of the bound is that a tree listing must not be
 // able to saturate it — one workspace's file picker is not more important than
 // the terminal in the tab next to it.
@@ -263,10 +265,12 @@ func sortNodes(ns []*Node) {
 
 // readViaAgent reads a file over the agent's `/file/content`.
 //
-// NOT THE DEFAULT, and the package comment says why: the handler this talks to
-// ends in `.trim()`, so text comes back without its leading and trailing
-// whitespace. Reachable through HUB_FS_READ_SOURCE=agent and as the fallback
-// when docker is unusable, and in both cases the caller has been told.
+// NOT THE DEFAULT, and the package comment says why: the previous agent's
+// handler ended in `.trim()`, so text came back without its leading and trailing
+// whitespace. The current agent returns the bytes as they are on disk; the
+// default has not been revisited. Reachable through HUB_FS_READ_SOURCE=agent and
+// as the fallback when docker is unusable, and in both cases the caller has been
+// told.
 func (s *Service) readViaAgent(ctx context.Context, target Target, rel string) (*Content, error) {
 	q := url.Values{}
 	q.Set("path", rel)

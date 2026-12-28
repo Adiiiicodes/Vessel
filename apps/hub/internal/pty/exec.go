@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -96,7 +97,7 @@ func (b *execBackend) Open(_ context.Context, spec Spec) (Conn, error) {
 		"-w", spec.Cwd,
 		"-e", "TERM=xterm-256color",
 		spec.Target.ContainerID,
-		"/bin/bash", "-c", `exec -a "$1" "$2" -l`, "vessel-terminal", marker, shell,
+		"/bin/bash", "-c", execScript, "vessel-terminal", marker, shell,
 	}
 	cmd := exec.Command(b.dockerBin, args...)
 
@@ -126,6 +127,50 @@ func (b *execBackend) Open(_ context.Context, spec Spec) (Conn, error) {
 	go c.reap()
 	return c, nil
 }
+
+// scrubbedEnvNames is every secret a sandbox container's environment can hold.
+//
+// WHY THE FALLBACK NEEDS IT. `docker exec` inherits the container's create-time
+// env, and that is where the launcher puts the provider key (or gateway token),
+// EXA_API_KEY and ASTRA_SERVER_PASSWORD for the agent. The agent's own terminals
+// scrub them (packages/astra/src/pty); without the same here, the moment the
+// agent is unreachable a user typing `env` reads the platform's keys and the
+// password that drives their agent. Docker can only ADD names to an exec's env,
+// never remove one, so the names are unset inside the exec's own shell.
+//
+// NOT ISOLATION, and do not document it as such: this cleans what the shell
+// STARTS with. The exec runs as the agent's uid, so /proc/<agent pid>/environ
+// (and any other same-uid process's) still prints every name unset here. That
+// stays open until the secrets are out of the container or the agent runs
+// under its own uid.
+//
+// ONE LIST PER LANGUAGE: this is the Go copy of EXEC_SCRUBBED_ENV_NAMES in
+// apps/api/src/services/sandbox/exec-env.ts. TestScrubbedEnvNamesMatchTheAPIList
+// fails when the two differ; add a name to both.
+var scrubbedEnvNames = []string{
+	"OPENROUTER_API_KEY",
+	"DEEPINFRA_API_KEY",
+	"EXA_API_KEY",
+	"ASTRA_SERVER_PASSWORD",
+	"DEEPSEEK_API_KEY",
+	"ANTHROPIC_API_KEY",
+	"OPENAI_API_KEY",
+	"MOONSHOT_API_KEY",
+	"ASTRA_BROKER_TOKEN",
+	"INTERNAL_TOKEN",
+	"INTERNAL_SHARED_SECRET",
+	"REDIS_URL",
+	"POSTGRES_DSN",
+	"MINIO_ACCESS_KEY",
+	"MINIO_SECRET_KEY",
+	"EXPO_TOKEN",
+	"NGROK_AUTHTOKEN",
+}
+
+// execScript is the constant `bash -c` text: drop the secrets, then become the
+// user's shell under the marker name. Built from a fixed list, never from a
+// request, so it stays a constant in the sense Open's comment relies on.
+var execScript = "unset " + strings.Join(scrubbedEnvNames, " ") + ` 2>/dev/null; exec -a "$1" "$2" -l`
 
 // newMarker mints the argv[0] this terminal's shell will wear. Random rather
 // than derived from the terminal id, because the terminal id is chosen by the

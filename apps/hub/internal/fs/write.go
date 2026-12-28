@@ -12,11 +12,10 @@ import (
 
 // WRITES GO THROUGH `docker exec`, ALL OF THEM, and not because exec is better.
 //
-// The agent's file API is read-only. Every endpoint in its `file` group is a GET
-// — `/find`, `/find/file`, `/find/symbol`, `/file`, `/file/content`,
-// `/file/status` — and a grep for POST/PUT/DELETE across
-// sandbox/agent/…/httpapi/groups/*.ts finds writes for sessions, ptys, config
-// and worktrees, and none for files. There was no decision to make here: the
+// The agent's file API is read-only. Its workspace routes for files are GETs —
+// `/file`, `/file/content`, `/find` — and a grep for POST/PUT/PATCH/DELETE across
+// packages/astra/src/server/*routes.ts finds writes for sessions, ptys and
+// config, and none for files. There was no decision to make here: the
 // only way the hub can put a byte in the workspace is to run a process in the
 // container.
 //

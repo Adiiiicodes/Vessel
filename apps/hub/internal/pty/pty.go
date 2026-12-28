@@ -1,11 +1,12 @@
 // Package pty runs interactive shells inside a workspace's sandbox container
 // and relays them over the socket.
 //
-// TWO WAYS IN, AND THE FIRST ONE IS REAL. The container runs the vendored
-// opencode agent on :8000, which has a complete PTY surface —
+// TWO WAYS IN, AND THE FIRST ONE IS REAL. The container runs the agent
+// (packages/astra) on :8000, which has a PTY surface —
 // `POST /pty` spawns one, `PUT /pty/{id}` resizes it, `DELETE /pty/{id}` kills
 // it, and `GET /pty/{id}/connect` upgrades to a WebSocket carrying its bytes
-// (sandbox/agent/…/httpapi/{groups,handlers}/pty.ts). That is the path this
+// (packages/astra/src/server/vessel-workspace-routes.ts, over src/pty, built
+// for this package when the agent was replaced). That is the path this
 // package takes, because the alternative — `docker exec` from the host — needs
 // the docker socket, costs a process per terminal, and puts the hub's own
 // filesystem one typo away from a terminal that was supposed to be inside a
@@ -13,8 +14,9 @@
 // unreachable, and is the same shape as internal/fs's: only a transport failure
 // falls through, never an answer.
 //
-// THE AGENT'S WIRE PROTOCOL, because it is not documented anywhere else
-// (sandbox/agent/packages/core/src/pty/protocol.ts):
+// THE AGENT'S WIRE PROTOCOL, which is the previous agent's, reproduced so that
+// this package did not have to change
+// (packages/astra/src/server/vessel-workspace-routes.ts):
 //
 //	server → client   TEXT frames are raw terminal output, UTF-8.
 //	                  ONE BINARY frame, `0x00` followed by JSON `{"cursor":N}`,
@@ -26,11 +28,10 @@
 //	`?cursor=-1`      tail from the current end. Omitted, the agent replays its
 //	                  whole retained buffer (up to 2 MiB) on connect.
 //
-// THE EXIT CODE COMES FROM THE EVENT STREAM, and it has to. The agent's legacy
-// PTY routes make an exited session INVISIBLE — `GET /pty/{id}` answers 404 the
-// moment it stops, and the reply carries no exit code even while it is running —
-// so a terminal that ends closes its WebSocket with a normal 1000 and tells the
-// hub nothing else. `GET /event` publishes `pty.exited {id, exitCode}`; one SSE
+// THE EXIT CODE COMES FROM THE EVENT STREAM, and it has to. The agent's PTY
+// routes carry no exit code — there is no `GET /pty/{id}`, and the `Info` the
+// other routes return has a status and nothing more — so a terminal that ends
+// closes its WebSocket with a normal 1000 and tells the hub nothing else. `GET /event` publishes `pty.exited {id, exitCode}`; one SSE
 // subscription per container, ref-counted across that container's terminals, is
 // what makes `terminal:exit.exitCode` a real number instead of a placeholder.
 // socket-contract.md §5 is explicit that an absent or wrong exit code is the

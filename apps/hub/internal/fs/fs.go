@@ -1,7 +1,7 @@
 // Package fs reads and writes the files inside a workspace's sandbox container.
 //
 // TWO WAYS IN, AND THEY ARE NOT INTERCHANGEABLE. The container runs the agent
-// (vendored opencode) on :8000, which serves `GET /file?directory=/app&path=…`
+// (packages/astra) on :8000, which serves `GET /file?directory=/app&path=…`
 // (one directory level) and `GET /file/content?directory=/app&path=…`. Docker
 // also lets the host run a process inside the container directly. This package
 // uses both, and which one serves which operation is a correctness decision, not
@@ -11,19 +11,21 @@
 //     agent answers it over a connection the hub already has, with no docker
 //     socket involved.
 //
-//   - FILE CONTENT COMES FROM `docker exec`. The agent's `/file/content` handler
-//     ends in `text.value.trim()` (sandbox/agent/…/httpapi/handlers/file.ts), so
-//     it returns the file with leading and trailing whitespace REMOVED. Measured
-//     on a live workspace: /app/package.json is 972 bytes on disk and 971 over
-//     the agent — the final newline is gone. An editor that reads through that
-//     and saves what it read deletes a byte from every file it touches, and does
-//     it silently. `stat` + `head -c` returns the bytes that are there.
-//     HUB_FS_READ_SOURCE=agent overrides this for anyone who wants to measure it;
-//     the default is `exec` and should stay there until the agent stops trimming.
+//   - FILE CONTENT COMES FROM `docker exec`, for a reason that no longer holds.
+//     The previous agent (vendored opencode) trimmed text in its `/file/content`
+//     handler. Measured on a live workspace then: /app/package.json was 972
+//     bytes on disk and 971 over the agent — the final newline gone. An editor
+//     that reads through that and saves what it read deletes a byte from every
+//     file it touches, and does it silently. The current agent returns the bytes
+//     as they are on disk (packages/astra/src/server/vessel-workspace-routes.ts),
+//     so this decision may be revisited. It has not been: the default is still
+//     `exec`, where `stat` + `head -c` returns the bytes that are there, and
+//     HUB_FS_READ_SOURCE=agent selects the agent for anyone who wants to
+//     measure it first.
 //
 //   - WRITES ARE `docker exec` ONLY, because the agent has no write endpoint at
-//     all: its whole file API is GET (list, content, status, find). Nothing was
-//     chosen here — there is one path.
+//     all: its whole file API is GET (list, content, find). Nothing was chosen
+//     here — there is one path.
 //
 // Either path falls back to the other when its transport is unreachable, and the
 // fallback is logged at WARN with the reason. A silent fallback would hide the
@@ -326,7 +328,8 @@ func (s *Service) ReadFile(ctx context.Context, workspaceID, inputPath string) (
 	}
 	defer release()
 
-	// DEFAULT IS EXEC — see the package comment: the agent trims. `auto` here
+	// DEFAULT IS EXEC — see the package comment: the previous agent trimmed, the
+	// current one does not, and the default has not been revisited. `auto` here
 	// means "exec, and fall back to the agent if docker is unusable", which is
 	// the reverse of the tree's default and deliberately so.
 	if s.opt.ReadSource == SourceAgent {
@@ -334,7 +337,7 @@ func (s *Service) ReadFile(ctx context.Context, workspaceID, inputPath string) (
 	}
 	content, err := s.readViaExec(ctx, target, rel, abs)
 	if err != nil && s.opt.ReadSource == SourceAuto && isUnreachable(err) {
-		s.log.Warn("docker exec unusable; falling back to the agent (content will be whitespace-trimmed)",
+		s.log.Warn("docker exec unusable; falling back to the agent",
 			"op", "read", "workspace_id", workspaceID, "path", rel, "err", err)
 		return s.readViaAgent(ctx, target, rel)
 	}

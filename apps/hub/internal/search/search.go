@@ -3,23 +3,25 @@
 //
 // ONE MATCH FORMAT, TWO TRANSPORTS. Both paths are ripgrep and both speak
 // ripgrep's `--json` match record, which is why this package has one mapper and
-// not two: the agent's `GET /find` returns `LegacyMatch`
-// (sandbox/agent/…/httpapi/groups/file.ts) and LegacyMatch is ripgrep's match
+// not two: the agent's `GET /find`
+// (packages/astra/src/server/vessel-workspace-routes.ts) returns ripgrep's match
 // event with the field names kept — `path.text`, `lines.text`, `line_number`,
 // `submatches[].{match.text,start,end}`. The exec path parses the same records
 // off `rg --json` directly. Everything below the decode is shared, so a change
 // to how a match becomes a result cannot apply to one transport and not the
 // other.
 //
-// THE AGENT'S /find CANNOT EXPRESS MOST OF THIS REQUEST, and that is a measured
-// fact about the vendored handler rather than an opinion:
+// THE AGENT'S /find CANNOT EXPRESS MOST OF THIS REQUEST, and that is a fact
+// about the handler rather than an opinion. It was true of the previous agent
+// and the current one reproduces it:
 //
-//	const findText = … ripgrep.grep({ cwd, pattern: ctx.query.pattern, limit: 10 })
+//	spawn('rg', ['--no-config', '--json', '--smart-case', …, '--regexp', pattern, '.'])   // FIND_LIMIT = 10
 //
-// Its query schema is `{ directory, pattern }` — nothing else. There is no glob,
+// Its query is `{ directory, pattern }` — nothing else. There is no glob,
 // no case flag, no literal-vs-regex switch, and the LIMIT IS THE CONSTANT 10.
-// So the agent serves exactly one shape of request: a regex, case-insensitive by
-// ripgrep's default, over the whole workspace, wanting at most ten hits. A
+// So the agent serves exactly one shape of request: a regex, smart-case (an
+// all-lowercase pattern is case-insensitive, one with a capital is not), over
+// the whole workspace, wanting at most ten hits. A
 // request that asks for anything more goes to `docker exec rg` — not because the
 // agent is down, but because sending it there would silently drop the include
 // glob the user typed and return a filtered answer as if it were the whole one.
@@ -46,6 +48,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"vessel/apps/hub/internal/fs"
@@ -64,7 +67,7 @@ const ResultCap = 500
 
 // AgentFindLimit is the agent endpoint's HARD-CODED result limit, quoted here
 // because it is the whole reason a request is or is not agent-eligible. See the
-// package comment: `ripgrep.grep({ …, limit: 10 })`.
+// package comment: `FIND_LIMIT = 10`.
 const AgentFindLimit = 10
 
 // previewCap bounds one match's preview line.
@@ -254,6 +257,14 @@ func validate(req *Request) error {
 // a request with the extra fields dropped — a filtered answer returned as an
 // unfiltered one, which is the failure mode T069 called the worst shape a wrong
 // answer can take.
+//
+// "Case-insensitive" needs a second check, because the agent's /find is
+// SMART-CASE and the exec path is --ignore-case: a pattern with a capital in it
+// is matched case-sensitively by the agent, so `Foo` would find `foo` over exec
+// and miss it over the agent — the same request, a different answer by
+// transport. Any uppercase letter therefore goes to exec. That over-sends
+// (ripgrep does not count the `S` of `\S` as a capital), which costs a process
+// spawn and never a wrong answer.
 func (s *Service) route(req Request) (source, reason string) {
 	switch s.opt.Source {
 	case SourceAgent:
@@ -266,13 +277,15 @@ func (s *Service) route(req Request) (source, reason string) {
 		return SourceExec, "literal search: the agent's /find has no fixed-strings mode"
 	case req.CaseSensitive:
 		return SourceExec, "case-sensitive: the agent's /find has no case flag"
+	case strings.IndexFunc(req.Query, unicode.IsUpper) >= 0:
+		return SourceExec, "uppercase in pattern: the agent's /find is smart-case and would match it case-sensitively"
 	case req.IncludeGlob != "" || req.ExcludeGlob != "":
 		return SourceExec, "globbed: the agent's /find query schema has no glob"
 	case req.MaxResults > AgentFindLimit:
 		return SourceExec, fmt.Sprintf("maxResults=%d above the agent's hard-coded limit of %d",
 			req.MaxResults, AgentFindLimit)
 	}
-	return SourceAgent, "agent-eligible: plain regex, no globs, within the limit of 10"
+	return SourceAgent, "agent-eligible: plain lowercase regex, no globs, within the limit of 10"
 }
 
 // ── The agent transport ──────────────────────────────────────────────────────

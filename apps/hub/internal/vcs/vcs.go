@@ -4,15 +4,16 @@
 // ── THE TRANSPORT DECISION, AND WHY IT IS NOT THE ONE fs/pty/search MADE ─────
 //
 // internal/fs, internal/pty and internal/search all reach the workspace agent on
-// :8000 first and fall back to `docker exec`. The agent HAS a `/vcs` group —
-// `sandbox/agent/packages/opencode/src/server/routes/instance/httpapi/groups/
-// instance.ts` registers `/vcs`, `/vcs/status`, `/vcs/diff`, `/vcs/diff/raw` and
-// `/vcs/apply` — so the obvious thing to do here was to relay to it. That was
-// tried and rejected, on the schema, and the reason is worth writing down
-// because it will look like an oversight otherwise.
+// :8000 first and fall back to `docker exec`. The current agent (packages/astra)
+// has no `/vcs` routes at all, so today there is nothing to relay to. The
+// previous agent (vendored opencode) HAD a `/vcs` group — `/vcs`, `/vcs/status`,
+// `/vcs/diff`, `/vcs/diff/raw` and `/vcs/apply` — so the obvious thing to do
+// here was to relay to it. That was tried and rejected, on the schema, and the
+// reason is kept because it is the bar a `/vcs` surface would have to clear
+// before this decision is revisited.
 //
-// THE AGENT'S STATUS CANNOT EXPRESS THE STAGED/UNSTAGED SPLIT. Its reply type is
-// `Vcs.FileStatus` (project/vcs.ts):
+// THAT AGENT'S STATUS COULD NOT EXPRESS THE STAGED/UNSTAGED SPLIT. Its reply
+// type was `Vcs.FileStatus`:
 //
 //	export const FileStatus = Schema.Struct({
 //	  file: Schema.String,
