@@ -707,9 +707,31 @@ export class GitHubService {
     }
 
     const existing = await this.repo.findInstallationByInstallationId(installationId);
+    // The state proves WHO is calling, not that the installation is theirs:
+    // `installation_id` is a small sequential integer in a public query string.
+    // So a row that belongs to somebody else is re-pointed only when the caller
+    // has already proved, through OAuth, that they are the GitHub account the
+    // installation is on. Anything else is refused rather than linked.
+    // ponytail: username match only, so an ORG installation cannot be claimed
+    // this way; check GET /user/installations with the user's token if org
+    // installs ever need to work.
+    let mayLink = existing !== null && existing.userId === boundUserId;
+    if (existing && !mayLink) {
+      const own = await this.repo.findInstallationByUserId(boundUserId);
+      mayLink =
+        own !== null &&
+        own.githubUsername !== '' &&
+        own.githubUsername.toLowerCase() === existing.githubUsername.toLowerCase();
+      if (!mayLink) {
+        this.log.warn(
+          { userId: boundUserId, installationId },
+          'github_setup_refused_foreign_installation',
+        );
+        throw new GitHubInstallStateError('This installation belongs to another account.');
+      }
+    }
     if (existing) {
       // Link this installation to the user who initiated the install.
-      // The bound userId is the trust anchor — never the row's existing user_id.
       await this.repo.upsertInstallation({
         userId: boundUserId,
         installationId,

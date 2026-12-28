@@ -698,6 +698,8 @@ describe('GitHubService', () => {
       vi.mocked(db.query)
         // findInstallationByInstallationId
         .mockResolvedValueOnce({ rows: [fakeRow], rowCount: 1, command: 'SELECT', oid: 0, fields: [] } as unknown as never)
+        // findInstallationByUserId — the caller's own OAuth row proves they are `octo`
+        .mockResolvedValueOnce({ rows: [{ ...fakeRow, id: 'uuid-own', user_id: 'uuid-user-7', installation_id: '0', github_username: 'Octo' }], rowCount: 1, command: 'SELECT', oid: 0, fields: [] } as unknown as never)
         // upsertInstallation
         .mockResolvedValueOnce({ rows: [{ ...fakeRow, user_id: 'uuid-user-7' }], rowCount: 1, command: 'INSERT', oid: 0, fields: [] } as unknown as never);
 
@@ -708,7 +710,7 @@ describe('GitHubService', () => {
       expect(redis.del).toHaveBeenCalledWith('github:install:state:good-state');
 
       // Upsert must use the bound userId, not the existing one
-      const upsertCall = vi.mocked(db.query).mock.calls[1];
+      const upsertCall = vi.mocked(db.query).mock.calls[2];
       expect(upsertCall).toBeDefined();
       const upsertParams = upsertCall?.[1] as unknown as unknown[];
       expect(upsertParams[0]).toBe('uuid-user-7');
@@ -716,6 +718,30 @@ describe('GitHubService', () => {
 
       // For setup_action=install, redirect to /github/connect
       expect(url).toBe('https://app.test.local/github/connect');
+    });
+
+    it("refuses to re-point somebody else's installation at a caller who is not that GitHub account", async () => {
+      const redis = makeRedis();
+      const db = makeDb();
+      vi.mocked(redis.get).mockResolvedValue('uuid-attacker');
+      vi.mocked(redis.del).mockResolvedValue(1);
+      const victimRow = {
+        id: 'uuid-install-v', user_id: 'uuid-victim', installation_id: '12345',
+        github_username: 'victim', github_email: null, account_type: 'user',
+        permissions: null, repository_selection: 'all', status: 'active',
+        user_access_token_encrypted: null, installed_at: new Date(), updated_at: new Date(),
+      };
+      vi.mocked(db.query)
+        .mockResolvedValueOnce({ rows: [victimRow], rowCount: 1, command: 'SELECT', oid: 0, fields: [] } as unknown as never)
+        // the attacker's own row is a different GitHub account
+        .mockResolvedValueOnce({ rows: [{ ...victimRow, user_id: 'uuid-attacker', installation_id: '777', github_username: 'attacker' }], rowCount: 1, command: 'SELECT', oid: 0, fields: [] } as unknown as never);
+
+      const service = new GitHubService(db, redis, makeConfig(), makeLog());
+      await expect(
+        service.handleSetupRedirect(12345, 'install', 'attacker-state'),
+      ).rejects.toThrow(GitHubInstallStateError);
+      // two reads, and no write
+      expect(vi.mocked(db.query).mock.calls).toHaveLength(2);
     });
 
     it('returns dashboard redirect for setup_action other than install', async () => {
