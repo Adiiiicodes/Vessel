@@ -170,6 +170,33 @@ describe('WalletService.deductCredits — wallet without a subscription', () => 
     expect(getMockRepo().commitTransaction).toHaveBeenCalled();
   });
 
+  it('drains a short wallet for a post-paid charge instead of charging nothing', async () => {
+    getMockRepo().findWalletByUserIdForUpdate.mockResolvedValue(makeWalletRecord(4));
+
+    const result = await service.deductCredits({
+      userId: 'user-1', subscription: null, plan: null,
+      actionType: 'full_web_app', baseCreditCost: 29, generationId: 'gen-1',
+      allowPartial: true,
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.credits_deducted).toBe(4);
+    expect(getMockRepo().deductMonthlyCredits).toHaveBeenCalledWith('user-1', 4, fakeClient);
+  });
+
+  it('still refuses a short wallet when the caller did not ask for a partial charge', async () => {
+    getMockRepo().findWalletByUserIdForUpdate.mockResolvedValue(makeWalletRecord(4));
+
+    const result = await service.deductCredits({
+      userId: 'user-1', subscription: null, plan: null,
+      actionType: 'full_web_app', baseCreditCost: 29, generationId: 'gen-1',
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error_code).toBe('NOT_ENOUGH_CREDITS');
+    expect(getMockRepo().deductMonthlyCredits).not.toHaveBeenCalled();
+  });
+
   it('writes the ledger row with a NULL subscription, referencing the generation', async () => {
     getMockRepo().findWalletByUserIdForUpdate.mockResolvedValue(makeWalletRecord(100000));
 

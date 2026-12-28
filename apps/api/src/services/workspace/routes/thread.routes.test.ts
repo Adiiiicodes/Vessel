@@ -77,6 +77,16 @@ vi.mock('../../controller/opencode-client.js', () => ({
   OpencodeClient: vi.fn().mockImplementation(() => agentApi),
 }));
 
+// The wallet the turn route checks before it starts anything. Funded by
+// default; the one test that needs an empty one says so.
+const getWalletMock = vi.fn(async () => ({ total_credits: 100 }));
+vi.mock('../../billing/billing.service.js', () => ({
+  BillingService: vi.fn().mockImplementation(() => ({
+    getWallet: (...a: unknown[]) => getWalletMock(...(a as [])),
+    deductCreditsForAction: vi.fn(async () => ({ success: false, error_code: 'NOT_ENOUGH_CREDITS' })),
+  })),
+}));
+
 // ── The driver. Never actually run — the point of 202 is that it has not. ────
 const runThreadTurnMock = vi.fn(async () => ({}));
 vi.mock('../../run/thread-turn.js', () => ({
@@ -258,6 +268,19 @@ describe('POST /threads/:id/turns', () => {
     expect(body.intent).toBe('build');
     // The turn was STARTED, not awaited — the 202 is the whole point.
     expect(runThreadTurnMock).toHaveBeenCalledTimes(1);
+    await app.close();
+  });
+
+  it('refuses with 402, and starts nothing, when the caller has no credits', async () => {
+    getWalletMock.mockResolvedValueOnce({ total_credits: 0 });
+    const app = await buildApp(streamRedis());
+    const res = await app.inject({
+      method: 'POST',
+      url: `/threads/${THREAD_ID}/turns`,
+      payload: { prompt: 'add a footer with the year' },
+    });
+    expect(res.statusCode).toBe(402);
+    expect(runThreadTurnMock).not.toHaveBeenCalled();
     await app.close();
   });
 

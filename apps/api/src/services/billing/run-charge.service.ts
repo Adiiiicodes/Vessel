@@ -199,7 +199,7 @@ export class RunChargeService {
         summary_cost_cents: null,
         classifier_cost_cents: null,
       },
-    });
+    }, { allowPartial: true });
 
     if (!result.success) {
       log.warn(

@@ -229,6 +229,8 @@ export class WalletService {
      * this method owns, so a caller can add but never rewrite.
      */
     metadata?: Record<string, unknown>;
+    /** Drain a wallet that cannot cover the charge instead of refusing it. */
+    allowPartial?: boolean;
   }): Promise<DeductionResultWithRollover> {
     // Every charge is also the moment a user without a wallet gets one. Users
     // are created by the GO auth service, which knows nothing about wallets and
@@ -377,6 +379,14 @@ export class WalletService {
       // rather than partially draining the normal-rate buckets first).
       const normalRateAvailable =
         wallet.monthlyCreditsRemaining + wallet.rolloverCreditsRemaining + wallet.topupCreditsRemaining;
+
+      // A post-paid charge on a wallet with no PAYG to overflow into takes what
+      // is there. Without this, 4 credits against a 29-credit run debited
+      // nothing and the 4 stayed spendable forever.
+      const hasPayg = Boolean(subForUpdate && activeSubscription && activePlan);
+      const partial =
+        params.allowPartial === true && !hasPayg && normalRateAvailable > 0 && normalRateAvailable < base;
+      if (partial) base = normalRateAvailable;
 
       if (normalRateAvailable >= base) {
         let need = base;

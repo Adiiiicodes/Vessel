@@ -102,7 +102,9 @@ describe('RunChargeService — the measured basis', () => {
 
     await svc.chargeRun({ runId: RUN_ID });
 
-    const [, body] = billing.deductCreditsForAction.mock.calls[0]!;
+    const [, body, internal] = billing.deductCreditsForAction.mock.calls[0]!;
+    // A finished run takes what the wallet has rather than nothing.
+    expect(internal).toEqual({ allowPartial: true });
     // usdToCents(0.031557) = 3.
     expect(body.cost_inputs.main_gen_cost_cents).toBe(3);
   });

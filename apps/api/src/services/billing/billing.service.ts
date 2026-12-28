@@ -301,9 +301,16 @@ export class BillingService {
       reference?: { type: string; id: string };
       /** Extra ledger metadata, merged under the fields the wallet owns. */
       metadata?: Record<string, unknown>;
+      /**
+       * Take what the wallet has when it cannot cover the charge. For work that
+       * has ALREADY been done (a finished run): refusing there bills nothing
+       * and leaves the balance intact to do it again.
+       */
+      allowPartial?: boolean;
     },
   ): Promise<DeductionResult> {
     const internalOpts = {
+      ...(internal?.allowPartial ? { allowPartial: true } : {}),
       ...(internal?.idempotencyKey !== undefined
         ? { idempotencyKey: internal.idempotencyKey }
         : {}),

@@ -56,6 +56,16 @@ vi.mock('../../controller/opencode-client.js', () => ({
 
 // ── The driver. 202 means it has NOT run; this only records its arguments. ──
 const runThreadTurnMock = vi.fn(async () => ({}));
+// The wallet the turn route checks before it starts anything. Funded by
+// default; the one test that needs an empty one says so.
+const getWalletMock = vi.fn(async () => ({ total_credits: 100 }));
+vi.mock('../../billing/billing.service.js', () => ({
+  BillingService: vi.fn().mockImplementation(() => ({
+    getWallet: (...a: unknown[]) => getWalletMock(...(a as [])),
+    deductCreditsForAction: vi.fn(async () => ({ success: false, error_code: 'NOT_ENOUGH_CREDITS' })),
+  })),
+}));
+
 vi.mock('../../run/thread-turn.js', () => ({
   runThreadTurn: (...args: unknown[]) => runThreadTurnMock(...(args as [])),
   THREAD_WORK_DIR: '/app',

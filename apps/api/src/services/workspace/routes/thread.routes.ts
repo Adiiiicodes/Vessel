@@ -149,11 +149,8 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
   // T110 — what bills a finished turn. It re-reads the run row and the call
   // ledger itself, so it needs nothing from the driver except the fact that the
   // turn is over.
-  const runCharge = new RunChargeService({
-    db: fastify.db,
-    log: fastify.log,
-    billing: new BillingService(fastify.db, fastify.log, fastify.redis),
-  });
+  const billing = new BillingService(fastify.db, fastify.log, fastify.redis);
+  const runCharge = new RunChargeService({ db: fastify.db, log: fastify.log, billing });
   const eventStore = new GenerationEventStore(fastify.db, fastify.log);
   const replayTtlSeconds = fastify.config.docker.containerTtlMinutes * 60;
 
@@ -523,6 +520,17 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
       if (!prompt) return reply.code(400).send({ error: 'empty_prompt' });
       const intent: TurnIntent = isTurnIntent(request.body.intent) ? request.body.intent : 'build';
 
+      // NO BALANCE, NO TURN. The charge lands after the run, so without this an
+      // empty wallet ran every turn on the provider's bill and only a log line
+      // (`run_charge_refused`) noticed. `getWallet` also opens the wallet and
+      // its starter grant, so a brand-new user is not refused here.
+      // ponytail: checks for ANY balance, not for the turn's cost, which is not
+      // known yet; the last turn may overshoot and is charged what is left.
+      const wallet = await billing.getWallet(request.userId!);
+      if (wallet.total_credits <= 0) {
+        return reply.code(402).send({ error: 'insufficient_credits' });
+      }
+
       // ── WHICH IMAGES THIS TURN CARRIES ─────────────────────────────────────
       //
       // TWO WAYS IN, and the explicit one always wins.
@@ -847,6 +855,7 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
       client: new OpencodeClient({
         baseUrl: `http://${endpoints.host}:${endpoints.ports.agent}`,
         directory: THREAD_WORK_DIR,
+        workspaceId,
       }),
       sessionId,
     };
