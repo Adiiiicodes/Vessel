@@ -123,6 +123,29 @@ describe('terminals', () => {
     term.ws.close();
   });
 
+  // The harness process holds the provider key and its own server password; a terminal that inherited them gave both to
+  // anyone who typed `env`.
+  it('does not hand the harness secrets to the shell, and keeps PATH and HOME', async () => {
+    const saved = { key: process.env['OPENROUTER_API_KEY'], pw: process.env['ASTRA_SERVER_PASSWORD'] };
+    process.env['OPENROUTER_API_KEY'] = 'sk-or-leak-canary';
+    process.env['ASTRA_SERVER_PASSWORD'] = 'pw-leak-canary';
+    try {
+      const info = await create({ command: undefined }); // also: no command means /bin/bash
+      const term = await connect(info.id, '-1');
+      term.ws.send('env; echo "path=${PATH:+set} home=${HOME:+set} term=$TERM sh=$0 done-$((40+2))"\n');
+      await until(() => term.text().includes('done-42'), 'env to print');
+      expect(term.text()).not.toContain('leak-canary');
+      expect(term.text()).not.toMatch(/^(OPENROUTER_API_KEY|ASTRA_SERVER_PASSWORD)=/m);
+      expect(term.text()).toContain('path=set home=set term=xterm-256color sh=/bin/bash');
+      term.ws.close();
+    } finally {
+      for (const [name, value] of [['OPENROUTER_API_KEY', saved.key], ['ASTRA_SERVER_PASSWORD', saved.pw]] as const) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+
   it('publishes pty.exited with the exit code and closes the viewer when the shell ends', async () => {
     const seen: { id: string; exitCode: number }[] = [];
     app.astra.bus.subscribe((e) => {

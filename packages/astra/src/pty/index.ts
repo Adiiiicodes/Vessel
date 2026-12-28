@@ -9,6 +9,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import type { Writable } from 'node:stream';
+import { scrubbedEnv } from '../tools/bash.js';
 
 const HELPER = String.raw`
 import os, pty, sys, select, struct, fcntl, termios, signal
@@ -110,11 +111,19 @@ export class PtyManager {
 
   create(input: CreatePtyInput): PtyInfo {
     const id = `pty_${randomBytes(8).toString('hex')}`;
-    const command = input.command || this.options.env?.['SHELL'] || '/bin/bash';
+    // /bin/bash, not $SHELL: the harness's own SHELL is whatever the image's entrypoint ran under, not a choice the user made.
+    const command = input.command || '/bin/bash';
     const cwd = input.cwd || this.options.directory;
     const child = spawn(this.options.python ?? 'python3', ['-u', '-c', HELPER, '80', '24', command, ...(input.args ?? [])], {
       cwd,
-      env: { ...(this.options.env ?? process.env), TERM: 'xterm-256color', ...input.env },
+      // Scrubbed HERE, for every caller: this process holds the provider key (or gateway token), EXA_API_KEY and
+      // ASTRA_SERVER_PASSWORD, and a terminal is the one place a user types `env`. Inheriting them handed the tenant the
+      // platform's keys and the password that drives this agent. Same filter as the model's own bash tool, so PATH, HOME
+      // and the proxy variables survive.
+      // NOT isolation, and do not document it as such: this cleans what the shell STARTS with. The shell is this
+      // process's grandchild under the same uid, so `/proc/<this pid>/environ` still prints every name removed here.
+      // That stays open until the secrets are out of the container or this process runs under its own uid.
+      env: { ...scrubbedEnv(this.options.env ?? process.env), TERM: 'xterm-256color', ...input.env },
       stdio: ['pipe', 'pipe', 'ignore', 'pipe'],
     });
     const session: Session = {
