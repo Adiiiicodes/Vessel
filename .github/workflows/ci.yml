@@ -59,6 +59,34 @@ jobs:
 
       - run: pnpm --filter @vessel/api test -- --run
 
+  # ── the agent harness ──────────────────────────────────────────────────────
+  #
+  # packages/astra runs INSIDE the sandbox image on Node 24, not on the API's
+  # Node 20, so it is checked on its own toolchain. Its suite includes the two
+  # contract tests under packages/astra/test, which drive the API's real turn
+  # driver and agent client against the harness — the seam the harness swap
+  # depends on.
+  agent-check:
+    name: agent harness · typecheck · test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.23.0"
+          cache: pnpm
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep
+      # The repo's .npmrc turns dependency scripts off; better-sqlite3 fetches
+      # its prebuilt binding in one, and the root package.json allow-lists it.
+      - run: pnpm install --frozen-lockfile
+        env:
+          NPM_CONFIG_IGNORE_SCRIPTS: "false"
+      - run: pnpm --filter @vessel/astra typecheck
+      - run: pnpm --filter @vessel/astra test
+
   # ── the Go services ────────────────────────────────────────────────────────
   # A matrix of one. apps/hub becomes the second entry the moment it has a
   # go.mod, and nothing else in this job has to change to get it — which is the
@@ -314,7 +342,7 @@ jobs:
       # step in the job — a Node toolchain plus the in-container agent — and it
       # is most of the reason for the timeout above.
       # The context is the REPOSITORY ROOT, not sandbox/base. The Dockerfile
-      # copies `sandbox/agent` (the vendored harness), `sandbox/skills` and
+      # copies `packages/astra` (the agent harness), `sandbox/skills` and
       # `sandbox/templates` alongside its own directory, so a `sandbox/base`
       # context cannot see them and the build dies on the first COPY it cannot
       # resolve: `"/sandbox/base/pkg-shim.sh": not found`. T117 built the

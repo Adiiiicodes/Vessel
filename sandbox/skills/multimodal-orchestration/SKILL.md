@@ -1,6 +1,6 @@
 ---
 name: multimodal-orchestration
-description: Load when the generated app's AI feature spans more than one modality — image upload, voice input, tool/function calling, or structured output alongside text. Covers picking the modality per moment, designing cross-modal transitions, resolving conflicts via a primary modality, six decision rules, six anti-patterns, and a worked modality matrix.
+description: "For an AI feature spanning image, voice, tool calls or structured output: picking a modality per moment, transitions, anti-patterns."
 ---
 # Multimodal Orchestration
 

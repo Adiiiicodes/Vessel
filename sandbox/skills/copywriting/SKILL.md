@@ -1,6 +1,6 @@
 ---
 name: copywriting
-description: Writing believable product copy: headlines, subheads, CTAs, feature blurbs, sample data — never lorem ipsum. Voice/tone guidance per app kind.
+description: Believable product copy - headlines, subheads, CTAs, blurbs, sample data. Never lorem ipsum. Voice and tone per app kind.
 ---
 
 # Copywriting — believable product copy
@@ -21,6 +21,51 @@ filler prices, `123-456-7890`, `Company Name`, repeated identical strings across
 If you don't know the exact business, **invent a specific, plausible one** and commit to it.
 "A meal-prep startup called Prepd" beats "a food app". Specificity reads as real; vagueness
 reads as unfinished.
+
+## The hyphen rule
+
+**No hyphens in any text a user reads.** Not in headlines, subheads, buttons, empty states,
+tooltips, alt text, or seeded data. A hyphenated compound is the clearest signal a machine
+wrote the page: "AI-powered analytics", "real-time collaboration", "end-to-end encrypted",
+"best-in-class". Nobody writing a hero by hand stacks three of those; every generated page
+does.
+
+This holds **even when the user's own prompt is hyphenated**. If they ask for "a real-time
+dashboard", the product is still called a dashboard that updates instantly.
+
+Rewrite, do not just delete the character — the goal is a sentence a person would have
+written, not the same phrase with a space in it:
+
+| Hyphenated (AI tell) | Rewritten |
+| --- | --- |
+| AI-powered search | Search that understands what you meant |
+| Real-time collaboration | Everyone sees the change as you type |
+| End-to-end encryption | Encrypted the whole way. We can't read it either. |
+| Best-in-class uptime | 99.99% uptime, measured monthly |
+| Easy-to-use dashboard | A dashboard you can read at a glance |
+| 24/7 round-the-clock support | Support answers at 3am |
+
+**It is not only the headlines.** The rule covers every surface a person or a search engine
+reads: `alt` text, `<title>` and the Next.js `metadata` title/description, Open Graph tags,
+seeded demo rows in `content/` and `data/`, and any `.md`/`.mdx` content page in the app. A
+hyphen in a metadata title shows up in the browser tab and in every search result, which is
+the one place the tell is hardest to take back.
+
+**It applies to what Astra says, too.** The chat replies, status lines and summaries the
+platform writes alongside the build follow the same rule — a build that ships clean copy under
+a message announcing it "re-checked the pre-flight" has only moved the tell one pane over.
+
+Where a compound is genuinely a proper noun or a technical term the reader expects
+(`Next.js`, `t-shirt`, `e-commerce` as a category label), prefer the unhyphenated form the
+industry already uses ("ecommerce", "tshirt" is wrong — say "tees" or "shirts"). If there is
+no natural way to say it, restructure the sentence so the compound is not needed.
+
+**Code is not copy.** Class names, imports, file paths, URLs, `data-*` attributes, CSS
+custom properties and package names keep their hyphens. This rule is about the words on the
+screen, nothing else.
+
+A deterministic gate re-reads the built app for this (`copy-gate.ts`) and sends back every
+string that still carries a hyphen, so it is cheaper to get right the first time.
 
 ## The believability test
 
@@ -259,8 +304,20 @@ Consuming it stays tidy and every row reads differently:
 ))}
 ```
 
-**Avatars/images without a network:** the sandbox has no internet — never hotlink remote images
-(they'll break the preview). Use initials in a token-colored circle, or a lucide icon:
+**Photos the platform supplied vs. URLs you invent.** These are two different things and the
+rule is opposite for each.
+
+- **The REAL IMAGES block in your build prompt is a whitelist. Use those URLs exactly as
+  given.** They are licensed stock photographs already matched to this app, and they are
+  fetched by the VISITOR'S BROWSER — long after the build is over, from a machine that does
+  have internet. Nothing about the sealed sandbox stops them from rendering.
+- **Never invent any other remote image URL.** A host you reached for yourself (`picsum`,
+  `placehold.co`, a CDN you guessed, an image you saw once) is fetched at BUILD time by
+  something that cannot reach it, and it hangs or breaks the preview.
+
+So: for a slot one of the supplied photos was matched to, use that photo. For everything
+else that would want a picture and has none — avatars especially — degrade to initials in a
+token-colored circle, or a lucide icon:
 
 ```tsx
 function Avatar({ name }: { name: string }) {
@@ -340,5 +397,8 @@ export const hero = {
 - [ ] Empty states, errors, loading, toasts, and input placeholders are all written.
 - [ ] Seed data is varied and internally consistent (names, emails, dates, non-round amounts,
       mixed statuses) — enough rows that the UI looks lived-in.
-- [ ] No remote image URLs; avatars/images degrade to initials or lucide icons.
+- [ ] Every URL from the REAL IMAGES block appears in the code; no OTHER remote image URL
+      does. Anything else that wants a picture degrades to initials or a lucide icon.
+- [ ] No hyphenated compounds in any user-facing string — headlines, buttons, alt text,
+      metadata titles/descriptions, seed data, markdown content.
 - [ ] Tone matches the app kind and the stakes; no empty hype adjectives.

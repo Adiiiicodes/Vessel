@@ -1,0 +1,1 @@
+Load a skill's full instructions by its exact `name` from the skills list in the system prompt. Do it before starting work that a skill's description covers, once per skill. The result includes the skill's base directory (paths inside the skill are relative to it) and a sample of its files.

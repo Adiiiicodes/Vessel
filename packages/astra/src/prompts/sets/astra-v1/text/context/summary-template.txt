@@ -1,0 +1,31 @@
+Reply with exactly the Markdown below, filling in each placeholder and keeping the headings in this order. Leave out the <template> tags.
+<template>
+## Objective
+- [what the user wants achieved, in one or two short sentences]
+
+## Important Details
+- [requirements and preferences, decisions with their reasons, facts and assumptions, anything needed to carry on; "(none)" if empty]
+
+## Work State
+### Completed
+- [work that is done, confirmed facts, changes made; "(none)" if empty]
+
+### Active
+- [what is in progress, half-finished changes, open investigations; "(none)" if empty]
+
+### Blocked
+- [obstacles, failing commands, open unknowns; "(none)" if empty]
+
+## Next Move
+1. [the very next concrete step, or "(none)"]
+2. [the step after that, if known, or "(none)"]
+
+## Relevant Files
+- [full path of every file created, edited, moved or deleted in the conversation, plus any other file or directory worth reopening, each with a few words on why; write "(none)" when empty]
+</template>
+
+Rules:
+- All five sections must appear, even when empty.
+- Use bullets, not paragraphs, and keep them terse.
+- Quote paths, symbols, commands, error messages, URLs and identifiers exactly.
+- Do not refer to the summarising step or to compaction.

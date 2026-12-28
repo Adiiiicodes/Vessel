@@ -1,0 +1,1 @@
+Step limit reached: no tools are available for the rest of this turn, so reply with text only and make no tool calls. Say that the step limit was hit, what has been done, what is still open, and what you recommend doing next.

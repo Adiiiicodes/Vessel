@@ -1,6 +1,6 @@
 ---
 name: conversation-patterns
-description: Load when building a chatbot, assistant, or any conversational AI surface in the generated app. Covers turn-taking and who speaks first, repair sequences when the AI gets it wrong, grounding/confirmation, and five dialogue structures (interview, co-creation, instruction-execution, exploration, guided workflow) with guidance on picking one.
+description: "For a chatbot or assistant surface in the app: turn-taking, repair when the AI is wrong, grounding, five dialogue structures."
 ---
 # Conversation Patterns
 

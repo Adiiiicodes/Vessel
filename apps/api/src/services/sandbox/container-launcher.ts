@@ -120,7 +120,7 @@ export function agentDataHome(opencodeDbPath: string): string {
   // resolves against the agent's cwd, and `opencode.db/xdg-data` would silently put
   // the undo history somewhere no resume looks — the exact failure this replaces.
   const dir = opencodeDbPath.startsWith('/') ? opencodeDbPath.replace(/\/+[^/]*$/, '') : '';
-  return `${dir || '/app/.opencode'}/xdg-data`;
+  return `${dir || '/app/.astra-engine'}/xdg-data`;
 }
 
 export class ContainerLauncher {
@@ -306,7 +306,7 @@ export class ContainerLauncher {
       // workspace yet and stays open; it holds no tenant data and is replaced
       // (rebindToWorkspace) before one gets it.
       const agentPw = agentPassword(spec.projectId);
-      if (agentPw) env.push(`OPENCODE_SERVER_PASSWORD=${agentPw}`);
+      if (agentPw) env.push(`ASTRA_SERVER_PASSWORD=${agentPw}`);
     }
 
     // REMOVED IN T043 — platform credentials that used to be injected here:
@@ -367,18 +367,18 @@ export class ContainerLauncher {
     // reaches the container — every other provider key is scrubbed by omission
     // (ANTHROPIC/OPENAI/GEMINI/GROQ/OPENCODE_API_KEY are never pushed here).
     env.push(
-      `OPENCODE_CONFIG_CONTENT=${buildOpencodeConfigContent({
+      `ASTRA_CONFIG_CONTENT=${buildOpencodeConfigContent({
         model: this.config.agent.model,
         smallModel: this.config.agent.smallModel,
         plannerModel: this.config.agent.plannerModel || undefined,
       })}`,
-      `OPENCODE_DB=${this.config.agent.opencodeDb}`,
+      `ASTRA_DB=${this.config.agent.opencodeDb}`,
       // THE UNDO HISTORY GOES ON THE VOLUME TOO.
       //
       // `POST /runs/:id/undo` does not move a file itself — the AGENT owns the
       // history, and it restores from a git repository it keeps at
       // `$XDG_DATA_HOME/opencode/snapshot/<projectId>/<hash(worktree)>` with
-      // `--work-tree /app` (sandbox/agent/packages/opencode/src/snapshot).
+      // `--work-tree /app` (now packages/astra/src/snapshot, which keeps its store beside ASTRA_DB).
       // `Global.Path.data` resolves that from `XDG_DATA_HOME`, which
       // agent-server.sh defaults to `$HOME/.local/share` — the container's own
       // writable layer, which a resume does not carry.
@@ -398,9 +398,10 @@ export class ContainerLauncher {
       // agent-server.sh already defaults this var rather than setting it, so an
       // injected value wins and the image needs no rebuild.
       `XDG_DATA_HOME=${agentDataHome(this.config.agent.opencodeDb)}`,
-      'OPENCODE_DISABLE_MODELS_FETCH=1',
-      'OPENCODE_DISABLE_AUTOUPDATE=1',
-      'OPENCODE_DISABLE_PROJECT_CONFIG=1',
+      // The harness (packages/astra) has no model-catalog fetch, no updater and no
+      // project-config loading by construction, so the three OPENCODE_DISABLE_*
+      // switches that used to sit here have nothing left to switch off.
+      ...(this.config.agent.features ? [`ASTRA_FEATURES=${this.config.agent.features}`] : []),
     );
 
     // WEB SEARCH — off unless an Exa key is configured.
@@ -424,7 +425,7 @@ export class ContainerLauncher {
     // > which is worse than not having it at all.
     if (this.config.agent.exaApiKey) {
       env.push(
-        'OPENCODE_ENABLE_EXA=true',
+        'ASTRA_ENABLE_EXA=true',
         `EXA_API_KEY=${this.config.agent.exaApiKey}`,
       );
     }

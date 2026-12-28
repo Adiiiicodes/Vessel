@@ -1,6 +1,6 @@
 ---
 name: navigation-patterns
-description: Load when deciding how a multi-screen app is navigated — picking between a tab bar, sidebar, top nav, drawer, tabs, or breadcrumbs, and wiring it in the App Router or expo-router. Covers matching the pattern to the product's structure and platform, separating global from local and utility navigation, active-state design that is not colour-only, mobile thumb reach, and the navigation mistakes that make generated apps feel disorienting.
+description: Choosing and wiring navigation - tab bar, sidebar, top nav, drawer, tabs, breadcrumbs - in the App Router or expo-router.
 ---
 
 # Navigation Patterns
@@ -55,14 +55,15 @@ the fastest way to make an app feel confusing.
 
 **Mobile (`mobile-expo`, expo-router ~6).**
 
-- The template starts with a `<Stack>` in `app/_layout.tsx`. That is correct for a linear,
-  push/pop app.
-- For a tab bar, add a route group with its own layout — `app/(tabs)/_layout.tsx` exporting `<Tabs>`
-  from `expo-router`, with each tab as a file inside `app/(tabs)/`. Nesting layouts is how expo-router
-  composes navigators; don't try to hand-roll a tab bar.
-- Style it from `@/lib/theme` so it matches the rest of the app.
-- Respect safe areas — the tab bar sits above the home indicator (34pt); use
-  `react-native-safe-area-context` rather than hardcoding insets.
+- The template starts with `ThemedStack` (a `<Stack>` with no native header) in `app/_layout.tsx`. That is
+  correct for a linear, push/pop app; each screen renders its own `Screen title` / `back`.
+- For a tab bar, add a route group with its own layout: `app/(tabs)/_layout.tsx` whose whole body is
+  `<ThemedTabs screens={[{ name: 'index', title: 'Home', icon: House }, ...]} />` from `@/components/kit`
+  (lucide icons, themed in light and dark, selection haptic, badge). Each tab is a file inside
+  `app/(tabs)/`; move the home screen to `app/(tabs)/index.tsx` and delete `app/index.tsx` (both are "/").
+  Nesting layouts is how expo-router composes navigators; don't hand-roll a tab bar.
+- Safe areas are handled: `ThemedTabs` pads above the home indicator and `Screen` knows it sits in tabs,
+  so it does not pad the bottom twice.
 
 ## Active states
 

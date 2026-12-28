@@ -67,7 +67,6 @@ import { openrouterProviderPrefs } from './openrouter-provider-prefs.js';
 import {
   DEEPINFRA_ENGINE_BASE_URL,
   DEEPINFRA_PROVIDER_ID,
-  DEEPINFRA_SDK_PACKAGE,
   isDeepinfraRoute,
   routeEngineModelRef,
   stripGatewayPrefix,
@@ -94,7 +93,33 @@ export interface AstraConfigInput {
  * the secret never enters the config string.
  */
 const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
-const OPENROUTER_SDK_PACKAGE = '@openrouter/ai-sdk-provider';
+// The harness (packages/astra) ships three provider packages and OpenRouter's own is
+// not one of them. OpenRouter speaks the OpenAI chat-completions wire format, so it
+// is driven through the generic package; `options.provider` (upstream pinning) is
+// forwarded into the request body unchanged. DeepInfra is the same story.
+const OPENROUTER_SDK_PACKAGE = '@ai-sdk/openai-compatible';
+const OPENAI_COMPATIBLE_SDK_PACKAGE = '@ai-sdk/openai-compatible';
+
+/**
+ * Harness features on by default (packages/astra/src/phase2/features.ts — every one
+ * is OFF in the harness itself). This is the set v2 runs in production, minus
+ * the flags that need its host pipeline, plus `guard.verify`: a thread turn has no
+ * host-side gate behind it, so the agent checks its own work (typecheck, then
+ * build:verify, when the workspace declares them) before it is allowed to stop.
+ *
+ * Override per deployment with VESSEL_AGENT_FEATURES, which the launcher passes to
+ * the container as ASTRA_FEATURES; the harness applies it on top of this block.
+ */
+export const DEFAULT_AGENT_FEATURES = {
+  cacheStable: { freezeSystem: true, freezeTools: true, freezeDate: true, persistReminders: true },
+  compaction: { fork: true },
+  guard: { stuck: true, verify: true },
+  invalid: { echoCapChars: 800 },
+  sse: { replayEvents: 20000 },
+  dispose: { scoped: true },
+  tools: { multiOp: true },
+  telemetry: { enabled: true },
+} as const;
 
 /**
  * Always-on UI/UX design skill. opencode resolves `instructions` file paths and
@@ -287,7 +312,10 @@ export function buildOpencodeConfig(
   const deepinfra = isDeepinfraRoute(env);
   const providerId = deepinfra ? DEEPINFRA_PROVIDER_ID : 'openrouter';
   const baseUrl = deepinfra ? DEEPINFRA_ENGINE_BASE_URL : OPENROUTER_BASE_URL;
-  const sdkPackage = deepinfra ? DEEPINFRA_SDK_PACKAGE : OPENROUTER_SDK_PACKAGE;
+  const sdkPackage = deepinfra ? OPENAI_COMPATIBLE_SDK_PACKAGE : OPENROUTER_SDK_PACKAGE;
+  // The harness reads a provider's key from the env names listed here; it has no
+  // built-in table of them (opencode did).
+  const keyEnv = deepinfra ? 'DEEPINFRA_API_KEY' : 'OPENROUTER_API_KEY';
 
   // Route the three refs ONCE, here, so `model`, `small_model`, `agent.*.model`
   // and the `models` record can never disagree about what is running. Throws on
@@ -387,6 +415,7 @@ export function buildOpencodeConfig(
         // > `/chat/completions` itself. See llm-routing.ts.
         npm: sdkPackage,
         api: baseUrl,
+        env: [keyEnv],
         models,
       },
     },
@@ -454,6 +483,7 @@ export function buildOpencodeConfig(
     compaction: {
       auto: true,
     },
+    experimental: { astra: DEFAULT_AGENT_FEATURES },
   };
 }
 

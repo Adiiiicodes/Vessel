@@ -137,7 +137,14 @@ export const agentEnvSchema = {
   VESSEL_AGENT_USER_PERMISSION_ASK_TIMEOUT_MS: Type.String({ default: '600000' }),
   // Blank = rules-only safety gate (no extra model spend); a slug adds a classifier.
   VESSEL_AGENT_SAFETY_CLASSIFIER_MODEL: Type.String({ default: '' }),
-  VESSEL_AGENT_OPENCODE_DB: Type.String({ default: '/app/.opencode/opencode.db' }),
+  VESSEL_AGENT_OPENCODE_DB: Type.String({ default: '/app/.astra-engine/astra.db' }),
+  /**
+   * Harness feature overrides, applied on top of the defaults the sealed config
+   * carries (controller/opencode-config.ts DEFAULT_AGENT_FEATURES). A comma list
+   * of dotted paths — `guard.verify=false,sse.replayEvents=500` — or a JSON
+   * object. Reaches only containers created afterwards.
+   */
+  VESSEL_AGENT_FEATURES: Type.String({ default: '' }),
   // CLEAN-BUILD GATE — host-side proof that the generated app compiles and
   // serves before the user is shown a preview. Set 'false' to fall back to the
   // model's own honour-system verification (the pre-gate behaviour).

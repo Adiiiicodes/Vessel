@@ -44,8 +44,8 @@ describe('the agent data home rides the workspace volume', () => {
     // A relative XDG_DATA_HOME resolves against the agent's cwd, which is /app
     // today and is not promised to be. Both degenerate inputs land on the
     // documented default rather than on something that happens to work.
-    expect(agentDataHome('opencode.db')).toBe('/app/.opencode/xdg-data');
-    expect(agentDataHome('/opencode.db')).toBe('/app/.opencode/xdg-data');
+    expect(agentDataHome('opencode.db')).toBe('/app/.astra-engine/xdg-data');
+    expect(agentDataHome('/opencode.db')).toBe('/app/.astra-engine/xdg-data');
   });
 });
 

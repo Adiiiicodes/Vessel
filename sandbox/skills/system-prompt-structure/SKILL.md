@@ -1,6 +1,6 @@
 ---
 name: system-prompt-structure
-description: Load when writing the system prompt that ships INSIDE the generated app — the string sent to an LLM API by the app's own AI feature. Covers the five sections (identity, context, behavioural rules, output spec, examples), ordering and specificity principles, and five structural mistakes that make prompts unreliable.
+description: "Writing the system prompt that ships INSIDE the generated app: the five sections, ordering, and five structural mistakes."
 ---
 # System Prompt Structure
 

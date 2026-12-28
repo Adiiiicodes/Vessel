@@ -1,0 +1,1 @@
+List files whose paths match a glob such as `src/**/*.tsx`. Results are absolute paths, one per line, capped at 100; when the cap is hit, tighten the pattern or `path`. `path` is the directory to search and defaults to the working directory (leave it out rather than passing a placeholder). To look inside files use grep. Send several globs together when you have several patterns.

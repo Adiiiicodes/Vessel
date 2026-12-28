@@ -1,6 +1,6 @@
 ---
 name: mixed-initiative-flow
-description: Load when deciding how much autonomy the generated app's AI feature takes — whether it waits for instructions, proposes drafts, or walks the user through a flow. Covers the user-driven/shared/AI-driven spectrum, four handoff styles for transferring control, when each side should lead, and the four initiative anti-patterns.
+description: "How much autonomy the app's AI feature takes: the user-driven/shared/AI-driven spectrum, handoff styles, initiative anti-patterns."
 ---
 # Mixed-Initiative Flow
 

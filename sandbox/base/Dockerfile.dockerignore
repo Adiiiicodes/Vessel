@@ -34,3 +34,16 @@ infra
 apps
 packages
 scripts
+
+# The agent harness is built into this image from the workspace (agent-build
+# stage), so its package and the workspace manifests the lockfile names must be
+# in the context. Re-included AFTER the blanket excludes above; the generated
+# directories are excluded again after that.
+!packages/astra
+!packages/contract/package.json
+!packages/shared/package.json
+!apps/api/package.json
+!apps/web/package.json
+packages/astra/node_modules
+packages/astra/dist
+packages/astra/test

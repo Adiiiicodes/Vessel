@@ -1,7 +1,10 @@
 ---
 name: design-and-style
-description: Deep visual-design reference — design tokens for Tailwind v3, WCAG-audited color palettes by product vertical, type scale and font pairing without webfonts, spacing/radius/shadow/z-index ladders, layout and section archetypes, dark mode, responsive rules, dashboard and chart design, and recipes for the shadcn primitives this template does NOT ship. Load when styling a screen, choosing colors, building a component the template lacks, or reviewing a design.
+description: "Deep visual reference: Tailwind tokens, audited palettes, type scale, spacing ladders, layout archetypes, recipes for missing primitives."
 ---
+
+For interactive 3D builds, the brief-specific design plan takes precedence over the preset examples below. Author Layout:, Type:, Palette: and 3D direction: in DESIGN.md; no listed visual world, font pair or section sequence is mandatory. Use these references for craft and coherence, not as a menu of finished layouts.
+
 
 # Design & style — the deep reference
 
@@ -12,13 +15,16 @@ tokens, ramps, ladders, palettes, and build recipes. Load it when you are actual
 palette, font, era or layout overrides any table below.
 
 **Companion skills:** `art-direction` (choosing and executing a visual world), `brand-identity`
-(naming, wordmark, logo mark, favicon), `shadcn-usage`, `motion-ui`, `expo-react-native`.
+(naming, wordmark, logo mark, favicon), `shadcn-usage`, `motion`, `expo-react-native`.
 
 **Deep references in this folder** — read them when you need the detail:
-- `references/palettes.md` — 30 WCAG-audited semantic palettes keyed to product vertical, ready to
-  paste into `globals.css`.
-- `references/component-recipes.md` — build recipes for the primitives the template does **not**
-  vendor (Skeleton, Badge, Dialog, Tabs, Select, Toast, Tooltip, Switch, Accordion, Pagination).
+- `references/palettes.md` — WCAG-audited role and contrast relationships to inspect after candidate
+  generation, never to copy as category defaults.
+- `references/palette-selection.md` — model-led candidate generation, brief comparison,
+  perceptual anti-repeat checks and authoritative colour-system sources.
+- `references/component-recipes.md` — recipes for what the shipped `components/ui` kit lacks (Accordion, Pagination).
+- `references/section-patterns.md` — compact recipes for hero, features, proof, pricing, CTA band, footer, header and
+  media that compose the kit into a distinctive page.
 - `references/layout-archetypes.md` — landing-page section orders, dashboard layouts, app shells.
 - `references/review-rubric.md` — Nielsen heuristics scoring, cognitive-load checklist, persona
   red flags. Use before declaring a screen done.
@@ -54,17 +60,12 @@ brand: {
 },
 ```
 
-**Tokens that already exist:** `background`, `foreground`, `card`, `primary`, `secondary`, `muted`,
-`accent` (each with a `-foreground` pair), `border`, `input`, `ring`, and `--radius`.
+**Token slots that already exist** (web templates; `app/globals.css` + `tailwind.config.ts`; HSL channels, light + `.dark`):
+- Colour roles, each with a `-foreground` pair: `background foreground card popover primary secondary muted accent destructive success warning info`; plus `border input ring` and `chart-1..5`.
+- `--radius` (scale `rounded-sm|md|lg|xl|2xl` derives from it: 0 = square world, 1rem = soft world).
+- Elevation `shadow-xs|sm|md|lg|xl|elevated|glow`; gradients `bg-gradient-primary|accent|subtle|hero|mesh`; motion `duration-instant|fast|base|slow|slower`, `ease-snap|ui|gentle|lead|trail|exit|sheet`.
 
-**Tokens that do NOT exist** — add them yourself before use, or `bg-destructive` / `bg-popover` will
-fail to compile:
-```css
---destructive: 0 84% 60%;  --destructive-foreground: 0 0% 98%;
---success: 142 71% 45%;    --warning: 38 92% 50%;   --info: 217 91% 60%;
---popover: 0 0% 100%;      --popover-foreground: 240 10% 3.9%;
-```
-Add the matching `theme.extend.colors` entries in the same edit.
+**THEME BY REMAPPING, not by restyling.** Your first edit is the values in `globals.css` (`:root` AND `.dark`) for your world: primary/accent hue, `--radius`, shadow strength, gradient stops. Every component in `components/ui` follows. Need a colour that is not a slot (a brand tint)? Add `--brand` + `brand` in `theme.extend.colors` as above, never a hex in a component. Never `@apply` a token that is not defined. Components get new LOOKS as new **variants** (`cva`), never per-call-site colour/border/shadow overrides.
 
 ### Three token layers
 `primitive` (a raw value: `--blue-600: 217 91% 60%`) → `semantic` (a purpose:
@@ -134,18 +135,18 @@ Exit ≈ **60–70%** of the entering duration. Nothing over 500ms for routine U
 ## 3. Color
 
 ### Choosing
-1. Pick the **strategy** (Restrained / Committed / Full palette / Drenched — see `ui-ux-design` §0).
+1. Read `references/palette-selection.md`, then pick the **strategy** (Restrained / Committed / Full palette / Drenched — see `ui-ux-design` references/composition.md).
 2. Pick the **hue from product meaning**, not category reflex.
 3. Derive the ramp: hold hue roughly constant, vary lightness, and **reduce saturation as you
    approach white and black** (holding chroma flat at the extremes is what makes a ramp look
    synthetic).
 4. Audit every foreground/background pair for contrast and adjust the *accent*, not the text.
 
-`references/palettes.md` has 30 ready-made, contrast-audited semantic palettes keyed to product
+`references/palettes.md` has contrast-audited semantic relationship examples keyed to product
 vertical (SaaS, fintech dashboard, healthcare, luxury commerce, cybersecurity, restaurant, legal,
-streaming, education, real estate, …). Each is a drop-in set of `--background/--foreground/--primary/
---secondary/--accent/--muted/--border` values. Use one as a **starting point to depart from**, never
-as the reason for a choice.
+streaming, education, real estate, …). Inspect a nearby row only after generating candidates. It is
+a check on `--background/--foreground/--primary/--secondary/--accent/--muted/--border`
+relationships, never the reason for a choice or a drop-in category answer.
 
 ### Neutrals
 Build 9 steps. **Tint them with the brand hue at 4–12% saturation** so the whole UI feels of one
@@ -190,31 +191,21 @@ is at least one full step, reinforced by weight and color. Display caps around 6
 - Paragraph rhythm: spacing **or** first-line indent, never both.
 - Numbers: `tabular-nums`, right-aligned in table columns.
 
-### Fonts — offline, no exceptions
-`next/font/google` **downloads at build time and will fail the build.** So will `@import url()` and
-a CDN `<link>`. Use system stacks, which render instantly and cost nothing:
+### Fonts — offline, chosen by name
+`next/font/google`, `@import url()` and a CDN `<link>` fetch at build time and fail the build. The sandbox ships
+**13 families offline** (Geist + 12 `@fontsource` faces) wired as named **pairings** in `lib/fonts.ts`; the table in
+that file maps each pairing to the art-direction world it suits. Pick the pairing for your world, then run
+`npm run pairing -- <name>` (it sets `ACTIVE_PAIRING` and rewrites `app/fonts.css`, so only that pairing's CSS ships).
+Headings `font-display`, body `font-sans` (already on `<body>`), `font-serif` / `font-mono` always available.
+Never import a font any other way and never `npm install` one.
 
-```css
-:root {
-  --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-  --font-display: 'SF Pro Display', 'Segoe UI', ui-sans-serif, system-ui, sans-serif;
-  --font-serif: ui-serif, Georgia, Cambria, 'Times New Roman', serif;
-  --font-mono: ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas, monospace;
-}
-```
-Expose as `theme.extend.fontFamily = { sans: ['var(--font-sans)'], display: ['var(--font-display)'],
-serif: ['var(--font-serif)'], mono: ['var(--font-mono)'] }`, then use `font-display` on headings.
+**Pairing craft:** one display family + one text family; contrast the *roles*, not five families. Display at weight
+600-800 with tracking -0.02 to -0.04em reads confident; a serif display over a clean sans reads editorial, a grotesk
+display reads technical. Vary the weight extremes (300 vs 800) and jump sizes by 3x or more; typography alone is the
+biggest single lift. The default pairing (system serif + Geist) is a fallback, not a choice: choose one.
 
-**Pairing:** one display family for headings + one neutral sans for body is plenty. Contrast the
-*roles*, not five families. Two similar sans-serifs read as an accident. Max two families + mono.
-A serif display over a clean sans reads editorial; a grotesk display over the same sans reads
-technical. Since you cannot fetch a distinctive face, **create voice through weight, size, tracking,
-case and measure** instead — a system grotesk at 800 weight with −0.03em tracking at 72px has plenty
-of personality.
-
-If a `.woff2`/`.ttf` file already exists in the repo, you may self-host it via `next/font/local`
-(build-time, no network) — check the file exists first, and fall back to the system stack if not.
-React Native has **no `expo-font`** installed: mobile gets the platform face, full stop.
+For a web + mobile product the host supplies identical bundled font files and tokens to both clients. Use that shared
+contract instead of a pairing; load native fonts through `expo-font` and web fonts through the supplied `@font-face`.
 
 ---
 
@@ -252,11 +243,11 @@ Verify at 375px, at 200% zoom, and with the longest string your content can prod
 
 ## 6. Components
 
-Only `Button` and `Card` are vendored everywhere (`Table` in the dashboard template;
-`Input`/`Label`/`Textarea` in the CRUD template). **Everything else you build yourself** —
-`references/component-recipes.md` has copy-ready recipes for Skeleton, Badge, Dialog, Tabs, Select,
-Toast, Tooltip, Switch, Accordion and Pagination, including the keyboard and focus behavior you must
-implement by hand because there is no Radix here.
+The templates vendor a full primitive kit in `components/ui/` (button, card, badge, inputs, select, checkbox, switch,
+tabs, dialog, sheet, tooltip, toast, avatar, alert, empty-state, skeleton, separator, table, site-header, media). Use it,
+and **add a variant, never override styles inline**: a new look is one more `cva` variant in the kit file, used by name.
+Only Accordion and Pagination are missing (`references/component-recipes.md`). Header = `SiteHeader` (menu button
+below 768px, never a horizontal nav row on a phone); hero/feature/pricing/CTA shapes in `references/section-patterns.md`.
 
 ### State specs
 Precedence when several apply: **disabled > loading > active > focus > hover > default.**

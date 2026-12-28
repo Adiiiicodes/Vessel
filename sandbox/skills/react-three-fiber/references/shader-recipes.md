@@ -226,7 +226,7 @@ float field = fbm(p + 4.0 * r);
 ```
 
 For a proper simplex noise, **copy the Ashima/Gustavson `snoise` already inlined in
-`components/three/scenes/ShaderGradient.tsx`** rather than writing one from memory.
+the GLSL examples in this reference** rather than writing one from memory.
 
 ---
 
@@ -287,7 +287,7 @@ gl_Position = projectionMatrix * modelViewMatrix * vec4(displaced, 1.0);
 
 The displaced surface now has **wrong normals**, so it lights flat. Two fixes: recompute the
 normal from two nearby samples of the same displacement function, or accept it and use
-`flatShading` / an unlit look. `WireframeTerrain` takes the second route on purpose.
+`flatShading` / an unlit look. Choose deliberately for the authored surface.
 
 ### Triplanar colour — procedural surface with no UVs and no seams
 

@@ -1,0 +1,1 @@
+General agent for research and multi-step execution. Several can run side by side on independent jobs.

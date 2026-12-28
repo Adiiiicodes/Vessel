@@ -225,10 +225,10 @@ describe('ContainerLauncher.buildCreateOptions', () => {
     try {
       const launcher = new ContainerLauncher(makeMockDocker().docker, makeConfig());
       const bound = launcher.buildCreateOptions({ ...SPEC, projectId: 'ws-a' });
-      expect(bound.Env).toContain(`OPENCODE_SERVER_PASSWORD=${agentPassword('ws-a')}`);
+      expect(bound.Env).toContain(`ASTRA_SERVER_PASSWORD=${agentPassword('ws-a')}`);
       const { projectId: _none, ...warmSpec } = { ...SPEC, projectId: 'x' };
       const warm = launcher.buildCreateOptions(warmSpec);
-      expect(warm.Env?.some((e) => e.startsWith('OPENCODE_SERVER_PASSWORD='))).toBe(false);
+      expect(warm.Env?.some((e) => e.startsWith('ASTRA_SERVER_PASSWORD='))).toBe(false);
     } finally {
       configureAgentAuth('');
     }
@@ -319,8 +319,8 @@ describe('ContainerLauncher.buildCreateOptions', () => {
       'PREVIEW_PORT',
       'BACKEND_PORT',
       'OPENROUTER_API_KEY',
-      'OPENCODE_CONFIG_CONTENT',
-      'OPENCODE_DB',
+      'ASTRA_CONFIG_CONTENT',
+      'ASTRA_DB',
     ]) {
       expect(injected, `${name} should still be injected`).toContain(name);
     }

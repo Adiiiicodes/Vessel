@@ -1,0 +1,6 @@
+Change part of an existing file by swapping `oldString` for `newString` (they must differ). Use absolute `filePath`s.
+- `oldString` should be the shortest snippet that occurs exactly once, with enough neighbouring lines to be unambiguous. If it matches in several places the call fails and asks for more context; set `replaceAll` to true to change every occurrence (renames).
+- Copy the text as it appears in the file, without the `N: ` line prefixes. Small whitespace or indentation drift is tolerated, but do not count on it.
+- An empty `oldString` creates a new file from `newString`; for an existing file use write.
+- Several edits to one file run in order, so each must match the text the earlier ones left behind. Edits to different files can share a step.
+- With `replaceAll`, sequences such as `$&`, `$1` and `$$` inside `newString` are expanded rather than kept literally.

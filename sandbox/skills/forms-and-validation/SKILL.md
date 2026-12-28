@@ -1,11 +1,11 @@
 ---
 name: forms-and-validation
-description: Load before building any form — signup, login, checkout, contact, settings, or a CRUD create/edit screen. Covers field layout and width, label and helper-text rules, matching input type to data, when to validate (blur, not keystroke), where errors go, multi-step flows, and the accessibility wiring (label/for, aria-describedby, error summary) that makes a form usable. Includes which form libraries each template actually ships.
+description: "Load before any form: field layout, labels, input types, when to validate, error placement, multi-step flows, accessibility wiring."
 ---
 
 # Forms and Validation
 
-> Depth beneath the one-line form rule in `ui-ux-design`. That skill sets the baseline —
+> Depth beneath the states rule in `ui-ux-design`. That skill sets the baseline —
 > persistent `<label>` above each field, one column, `space-y-4`, required marked beyond colour,
 > inline validation, one clear primary submit. **Those rules still win.** This skill is what to do
 > underneath them.
@@ -120,6 +120,20 @@ This is the part that is usually skipped and is cheap to get right:
 - Don't ask for data you can derive (city from postcode, country from locale).
 - Don't ask for profile photos, preferences, or billing before the user has experienced any value.
 
+## Personal data needs consent (DPDP Act 2023)
+
+Any form that stores personal data (name, email, phone, address, message, upload, signup) gets a required,
+unticked consent checkbox that says what is stored and why and links the privacy notice at `/privacy`:
+"I agree that <site> stores my name, email and message to reply to me." followed by a link whose visible text is always set ("Read the privacy notice"), never an empty or content-driven link; keep the link beside the label, not an empty trailing "See the ."
+
+- Put `consent: z.literal(true, { errorMap: () => ({ message: '…' }) })` in the SHARED zod schema so the
+  server action rejects a request without it. Leave it out of `defaultValues`; never pre-tick it.
+- Use a native `<input type="checkbox" {...register('consent')}>` with a `<Label htmlFor>`; a Radix
+  checkbox does not work with `register`.
+- Do not store consent as a column: a saved row implies it. Insert only the real fields, not `parsed.data`.
+- Keep `/privacy` linked from the footer and update it when the form collects a new kind of data.
+- Never `console.log` submitted values.
+
 ## Checklist before you call a form done
 
 - Every field has a visible persistent label and, where useful, helper text?
@@ -129,6 +143,7 @@ This is the part that is usually skipped and is cheap to get right:
 - Submit has idle / submitting / success / error states and blocks double-submission?
 - Labels, `aria-describedby`, `aria-invalid`, and a live region are wired?
 - Works at 320px wide and with the on-screen keyboard open?
+- Collects personal data? Required consent checkbox linking `/privacy`, validated server-side?
 
 ## Related
 
@@ -136,3 +151,15 @@ This is the part that is usually skipped and is cheap to get right:
 - `ui-states-and-feedback` — submitting, success, and error states in depth.
 - `shadcn-usage` — the installed primitives to compose, and the styled-native-control preference.
 - `copywriting` — label, helper, and error message voice.
+
+## Typed form submission
+
+For React Native controlled TextInput values, use `numberField` and `dateField` from `@/lib/form-validation` when that shipped helper exists. For older projects without it, implement equivalent field normalization locally before constructing the API payload; never import a missing module. Keep draft inputs as strings; send successful numeric results as numbers. Apply the exact backend integer/range constraints; do not reject zero by truthiness when zero is valid. Blank required values are not zero. Calendar dates stay `YYYY-MM-DD` unless the API explicitly requires timestamps. Show each failed field result next to its field, preserve inputs on server errors, and clear stale errors after a valid retry. Every requested create/edit/delete form needs a reachable button from the authenticated collection and its empty state.
+
+## Consent and personal data (the platform checks these after your build)
+
+When `components/privacy/ConsentField.tsx` exists, use it instead of hand-writing the checkbox:
+`<ConsentField purpose="your name, email and message to reply to you" error={errors.consent?.message} {...register('consent')} />`.
+When it does not exist, `web-crud-db` ships `components/consent-checkbox.tsx` (`ConsentCheckbox`, same props) and `consentField()` in `@/lib/validations`: use those; never hand-write a consent checkbox or schema.
+The server schema requires `consent: z.literal(true)`. Where the data is stored, write the consent record in the same `db.batch([...])` as the data, with `consentRecord(email, 'contact form: name, email and message', 'contact-form')` from `@/lib/consent` and the `consents` table in `@/lib/db/consents`; the shipped `app/actions.ts` is the pattern to copy.
+Never invent a contact address, grievance officer or retention period in the privacy notice: `content/privacy-notice.json`, `content/privacy-inventory.json` and the privacy contact fields are filled by the platform or the owner. Do not render a visitor's name, email, phone, address or message on a public page; show counts or ids.

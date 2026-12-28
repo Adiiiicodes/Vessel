@@ -1,0 +1,1 @@
+Regex search over file contents (ripgrep syntax). Matches are listed per absolute file path as `Line N: text`, capped at 100; narrow `pattern`, `path` or `include` when the cap is hit. `include` filters files by glob (`*.ts`, `*.{ts,tsx}`); `path` is the directory to search. Run independent searches in the same step.

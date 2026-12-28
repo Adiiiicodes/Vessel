@@ -1,6 +1,6 @@
 ---
 name: progressive-disclosure
-description: Load when the generated app must teach users what its AI feature can do — empty chat states, suggestion chips, first-run hints, capability tiers. Covers the mental-model gap users arrive with, five disclosure strategies, layering capabilities surface/intermediate/power, and pacing so users are neither overwhelmed nor left underusing the feature.
+description: "Teaching users what the app's AI feature can do: empty chat states, suggestion chips, first-run hints, capability tiers."
 ---
 # Progressive Disclosure
 

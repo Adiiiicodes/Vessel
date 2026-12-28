@@ -1,6 +1,6 @@
 ---
 name: charts-and-dataviz
-description: Load before building any chart, graph, sparkline, KPI tile, or analytics dashboard. Covers the AreaChart component already in web-dashboard and its frozen prop API, the Server/Client boundary rule that makes Recharts crash, which templates ship Recharts at all, zero-dependency chart patterns for the templates that do not, chart-type selection, theme-token colouring that tracks dark mode, and the dashboard density mistakes that make generated analytics look fake.
+description: "Load before any chart, sparkline or KPI tile: the vendored AreaChart, the Recharts Server/Client boundary, chart choice and colour."
 ---
 
 # Charts and Data Visualisation
@@ -51,7 +51,7 @@ a Server Component** (SEO, and it is the default). Therefore:
 | --- | --- |
 | `web-dashboard` | **`recharts` 2.13.3 installed** + the `AreaChart` wrapper above |
 | `web-blank`, `web-crud-db`, `web-experience` | **Not installed.** Use the zero-dependency patterns in §4 |
-| `mobile-expo` | **Not installed**, and `react-native-svg` is not either. Use `View`-based bars (§4) |
+| `mobile-expo` | **No chart library**, but `react-native-svg` IS installed: draw sparklines, donuts and line charts with `Svg`/`Path`/`Circle`, or use `View`-based bars (§4) for simple cases |
 
 Check `package.json` before importing. If a brief genuinely needs a rich interactive chart in a
 template that lacks Recharts, installing it is possible (the npm registry is reachable) — but say so
@@ -68,8 +68,8 @@ These look deliberate rather than degraded, and they work in every template.
   `viewBox="0 0 100 30"` with `preserveAspectRatio="none"` makes it stretch to any container.
 - **Donut** — one `<circle>` with `strokeDasharray` and `strokeDashoffset`; no library needed.
 - **Distribution / heat strip** — a grid of cells with opacity mapped to value.
-- **Mobile** — `View` with a percentage `width`/`height` and a background colour. Do not try to draw
-  SVG paths without `react-native-svg`.
+- **Mobile** — `View` with a percentage `width`/`height` and a background colour for bars and meters; `react-native-svg`
+  (`Svg`, `Path`, `Circle`, installed) for sparklines, donuts and lines. Colours from `useTheme().colors`.
 
 ## 5. Choosing the chart
 

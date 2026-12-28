@@ -1554,7 +1554,7 @@ export class ContainerService {
         // AUTH_SECRET), /app/.env and /app/server/.env at preview-boot time — all
         // of which were previously shipped verbatim. `.env.example` and the other
         // documentation variants are deliberately kept. See env-file.util.ts.
-        `cd /app && zip -r ${zipPath} . --exclude ".git/*" --exclude "node_modules/*" --exclude ".figma/*" --exclude ".source/*" --exclude ".next/*" --exclude ".next-verify/*" --exclude ".expo/*" --exclude ".turbo/*" --exclude ".cache/*" --exclude "*.log" --exclude ".opencode/*" --exclude "__astra_dehydrate_snap__/*" --exclude "AGENTS.md" --exclude ".vessel-template" --exclude ".vessel-layout.json" --exclude ".dev-server.*" --exclude "tsconfig.tsbuildinfo" ${ZIP_ENV_EXCLUDE_ARGS} 2>&1; ZRC=$?; sync; exit $ZRC`,
+        `cd /app && zip -r ${zipPath} . --exclude ".git/*" --exclude "node_modules/*" --exclude ".figma/*" --exclude ".source/*" --exclude ".next/*" --exclude ".next-verify/*" --exclude ".expo/*" --exclude ".turbo/*" --exclude ".cache/*" --exclude "*.log" --exclude ".opencode/*" --exclude ".astra-engine/*" --exclude ".astra/*" --exclude "__astra_dehydrate_snap__/*" --exclude "AGENTS.md" --exclude ".vessel-template" --exclude ".vessel-layout.json" --exclude ".dev-server.*" --exclude "tsconfig.tsbuildinfo" ${ZIP_ENV_EXCLUDE_ARGS} 2>&1; ZRC=$?; sync; exit $ZRC`,
       ],
       AttachStdout: true,
       AttachStderr: true,

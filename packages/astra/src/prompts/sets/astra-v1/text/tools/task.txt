@@ -1,0 +1,5 @@
+Hand a self-contained job to a subagent that runs in its own session and returns one final message.
+- `prompt` must carry everything the subagent needs, because it cannot see this conversation: the goal, file paths, constraints and the form of answer you want. `description` is a 3-5 word label; `subagent_type` picks the agent.
+- Pass the `task_id` of an earlier run to continue that subagent with its context intact.
+- When several jobs are independent, start them together in one step.
+- Skip it for lookups that one grep or read can answer. The reply comes back to you, not to the user, so report what matters yourself.

@@ -1,0 +1,43 @@
+{
+  "name": "@vessel/astra",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.js",
+  "bin": {
+    "astra": "dist/main.js"
+  },
+  "engines": {
+    "node": ">=24.23.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint --max-warnings 0 --ext .ts src",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "3.0.82",
+    "@ai-sdk/openai": "3.0.84",
+    "@ai-sdk/openai-compatible": "2.0.41",
+    "@ai-sdk/provider": "3.0.8",
+    "@ai-sdk/provider-utils": "4.0.23",
+    "@fastify/websocket": "8.3.1",
+    "ai": "6.0.168",
+    "better-sqlite3": "12.9.0",
+    "diff": "8.0.2",
+    "fastify": "4.26.2",
+    "gray-matter": "4.0.3",
+    "tree-sitter-bash": "0.25.0",
+    "web-tree-sitter": "0.25.10",
+    "zod": "4.1.8"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "9.6.0",
+    "@types/node": "20.11.30",
+    "@types/ws": "8.18.1",
+    "typescript": "5.9.3",
+    "vitest": "1.4.0",
+    "ws": "8.18.1"
+  }
+}

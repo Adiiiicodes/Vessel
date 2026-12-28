@@ -23,10 +23,10 @@ describe('agent auth', () => {
     expect(agentAuthHeaders(undefined, 's3cret')).toEqual({});
   });
 
-  it('sends Basic opencode:<password>', () => {
+  it('sends Basic astra:<password>', () => {
     const { authorization } = agentAuthHeaders('ws-a', 's3cret');
     expect(Buffer.from(authorization!.slice(6), 'base64').toString()).toBe(
-      `opencode:${agentPassword('ws-a', 's3cret')}`,
+      `astra:${agentPassword('ws-a', 's3cret')}`,
     );
   });
 

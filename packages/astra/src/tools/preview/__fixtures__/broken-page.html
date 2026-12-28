@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+<head><style>
+  body { margin: 0; font-family: sans-serif; background: #fff; }
+  .hero { padding: 40px; }
+  .faint { color: #bbbbbb; }
+  .wide { width: 900px; background: #eee; }
+  .empty { }
+</style></head>
+<body>
+  <section class="hero"><h2>Fixture</h2><p class="faint">Pale grey text on white</p></section>
+  <section class="empty"></section>
+  <img src="/missing.png" alt="gone">
+  <img src="https://images.unsplash.com/photo-1/x.jpg" alt="stock">
+  <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+  <div class="wide">a block wider than a phone</div>
+  <script>console.error('boom from fixture'); fetch('/api/nope')</script>
+</body>
+</html>

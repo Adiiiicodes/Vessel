@@ -15,7 +15,7 @@
 set -eu
 
 while true; do
-  # setpriv preserves the injected OPENCODE_*/OPENROUTER_* env onto the dropped uid.
+  # setpriv preserves the injected ASTRA_*/OPENROUTER_* env onto the dropped uid.
   setpriv --reuid=vessel --regid=vessel --init-groups /vessel-agent/bin/agent-server.sh &
   VESSEL_AGENT_PID=$!
   echo "[entrypoint] vessel pid=$VESSEL_AGENT_PID"

@@ -437,6 +437,8 @@ export interface AppConfig {
     userPermissionAskMs: number;
     safetyClassifierModel: string;
     opencodeDb: string;
+    /** Harness feature overrides (ASTRA_FEATURES in the container). Empty = the sealed config's defaults. */
+    features: string;
     /**
      * Enforce, host-side, that the generated app typechecks, builds and serves
      * before the preview is shown. False ⇒ verification is left to the model.
@@ -765,6 +767,7 @@ export const config = {
     userPermissionAskMs: Number(env.VESSEL_AGENT_USER_PERMISSION_ASK_TIMEOUT_MS) || 600_000,
     safetyClassifierModel: env.VESSEL_AGENT_SAFETY_CLASSIFIER_MODEL,
     opencodeDb: env.VESSEL_AGENT_OPENCODE_DB,
+    features: env.VESSEL_AGENT_FEATURES,
     // Default-ON: shipping a preview we never checked is the behaviour this
     // replaces, so the opt-out has to be explicit.
     cleanBuildGate: env.VESSEL_AGENT_CLEAN_BUILD_GATE !== 'false',

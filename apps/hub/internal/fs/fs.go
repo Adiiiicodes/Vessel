@@ -118,6 +118,8 @@ var Excluded = map[string]bool{
 	// Platform internals: present in /app for the harness to run, never the
 	// user's code and never shown.
 	".opencode":                true,
+	".astra-engine":            true,
+	".astra":                   true,
 	"__astra_dehydrate_snap__": true,
 	".figma":                   true,
 	"AGENTS.md":                true,

@@ -1,6 +1,6 @@
 ---
 name: brand-identity
-description: Give a generated product a real identity — name treatment, wordmark and logo mark built from inline SVG and CSS (no image tools needed), favicon and OG image via Next.js file routes, voice and tone, and the identity tokens that keep header, footer, empty states and metadata consistent. Load when a product needs a logo, a wordmark, a name in the header, a favicon, an OG image, or a consistent voice.
+description: "Give the product a real identity: name, wordmark and logo mark in inline SVG, favicon, OG image, voice and tone."
 ---
 
 # Brand identity — build it from code

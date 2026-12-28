@@ -1,6 +1,6 @@
 ---
 name: search-ux
-description: Load when building a search field, filter bar, command palette, or any results list — catalogues, dashboards, docs, admin tables, mobile lists. Covers writing the input and its placeholder, autocomplete and recent-search suggestions, result layout and what each result must show, filtering and refinement, and the zero-results state that generated apps almost always get wrong.
+description: Load when building a search field, filter bar, command palette or results list - including the zero-results state.
 ---
 
 # Search UX

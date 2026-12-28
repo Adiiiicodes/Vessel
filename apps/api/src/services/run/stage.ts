@@ -176,6 +176,9 @@ export const WORKSPACE_GITIGNORE = [
   '.dev.log',
   '.dev-server.*',
   '.opencode',
+  // The agent's session store, logs and undo snapshots (packages/astra).
+  '.astra-engine',
+  '.astra',
   '.attachments',
   '.figma',
   '.source',
@@ -201,7 +204,7 @@ const VESSEL_GIT_IDENTITY = '-c user.name=vessel -c user.email=agent@vessel.loca
  * WHY THIS IS NOT OPTIONAL. `POST /runs/:id/undo` reads as working and is inert
  * without it. The agent refuses to snapshot a project that is not a git repo —
  * one line, `if (state.vcs !== "git") return false`
- * (sandbox/agent/packages/opencode/src/snapshot/index.ts) — and with snapshots
+ * (the opencode harness's snapshot module; packages/astra/src/snapshot no longer needs the repository, and it stays for the user's own git) — and with snapshots
  * off, `track()` records nothing, the session diff is `[]`, and `revert`
  * restores no files while answering 200 the whole way. T099 shipped undo
  * against a workspace where `/app` had no `.git`, watched it return
@@ -770,6 +773,8 @@ const IMPORT_EXCLUDES = [
   '.dev.log',
   '.dev-server.*',
   '.opencode/',
+  '.astra-engine/',
+  '.astra/',
   '.attachments/',
   '.figma/',
   '.source/',
@@ -884,7 +889,7 @@ export async function stageImportedRepository(
   const excludes = IMPORT_EXCLUDES.map((l) => `'${l}'`).join(' ');
   await deps
     .makeExec(containerId, WORKSPACE_USER)(
-      `mkdir -p "${outputDir}/.git/info" "${outputDir}/.opencode/xdg-data" && ` +
+      `mkdir -p "${outputDir}/.git/info" "${outputDir}/.astra-engine/xdg-data" && ` +
         `printf '%s\\n' ${excludes} >> "${outputDir}/.git/info/exclude" && ` +
         `echo IMPORT_PREPARED`,
     )

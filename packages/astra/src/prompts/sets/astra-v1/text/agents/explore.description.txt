@@ -1,0 +1,1 @@
+Read-only code search agent. Give it a question about the codebase (where something lives, how it works) and a thoroughness level: quick, medium or very thorough.

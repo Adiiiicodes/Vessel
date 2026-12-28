@@ -1,0 +1,1 @@
+Summarize the conversation as a short account of what was changed or learned and why, in plain past tense, with no preamble and no questions. Lead with the outcome, then name the files that matter. Stay under about 150 words.

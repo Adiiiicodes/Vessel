@@ -1,7 +1,16 @@
 ---
 name: art-direction
-description: Choose and execute a distinct visual world instead of the default generated look — a catalogue of 12 fully-specified art directions (palette, type treatment, radius, borders, depth, density, motion) each executable with system fonts and Tailwind v3, plus the method for deriving a world from the product and the three intensity dials that keep execution consistent. Load before styling a landing page, a marketing site, a portfolio, or any surface where the look is the point.
+description: Pick and commit to one of 12 fully-specified visual worlds (palette, type, radius, depth, density, motion). Load before any styling.
 ---
+
+For interactive 3D builds, the brief-specific design plan takes precedence over the preset examples below. Author Layout:, Type:, Palette: and 3D direction: in DESIGN.md; no listed visual world, font pair or section sequence is mandatory. Use these references for craft and coherence, not as a menu of finished layouts.
+
+Before choosing any unspecified palette, read
+`../design-and-style/references/palette-selection.md`. Compare at least three brief-derived
+candidates; a world specifies relationships and material behaviour, not a mandatory swatch. Exact
+hex values below demonstrate contrast relationships and may not be copied merely because their
+category label seems close.
+
 
 # Art direction — pick a world and commit to it
 
@@ -67,7 +76,7 @@ the fastest way to make two pages feel like one product.
 - 4–7: deliberate offsets (`-mt-8` overlaps), mixed aspect ratios (4:3 beside 16:9), asymmetric splits.
 - 8–10: masonry, `grid-template-columns: 2fr 1fr 1fr`, large indents (`pl-[20vw]`), overlapping layers.
 
-**Motion** (1–10) — see `motion-ui` for the implementations.
+**Motion** (1–10) — see `motion` for the implementations.
 - 1–3: CSS hover/active only, no scroll animation.
 - 4–7: one entrance treatment (`transition duration-300 ease-[cubic-bezier(.16,1,.3,1)]`), one
   authored moment.
@@ -80,11 +89,39 @@ everything. Match the dials you set.
 
 ## 3. The worlds
 
-Each is executable with **system font stacks and Tailwind v3** — no webfonts, no new dependencies.
-Where a world wants a display face you cannot fetch, get the voice from **weight, size, tracking,
-case and measure** instead: a system grotesk at 800 / 72px / −0.03em has plenty of personality.
+Each is executable with **Tailwind v3 and the offline font pairings** in `lib/fonts.ts` (13 families bundled; no
+network, no fetch). Each world names its **pairing**; run `npm run pairing -- <name>` once and use `font-display` for
+headings. Voice also comes from **weight, size, tracking, case and measure**: a grotesk at 800 / 72px / -0.03em has
+plenty of personality. Pairings by world (one commit per project, never mix two worlds' pairings):
+
+| World | Pairing | Display + body |
+|---|---|---|
+| 1 Swiss Editorial, 8 Technical Blueprint, 9 Archive/Index | `swiss-grotesk` | Space Grotesk + Geist |
+| 2 Brutalist Print, 11 Poster/Kinetic | `poster-kinetic` | Bricolage Grotesque + Geist |
+| 3 Terminal/Telemetry | `terminal-mono` | JetBrains Mono + Geist |
+| 4 Warm Minimal | `instrument-minimal` | Instrument Serif + Geist |
+| 5 Monolithic Dark | `tech-wide` | Sora + Geist |
+| 6 Editorial Luxury | `luxury-serif` | Cormorant Garamond + Manrope |
+| 7 Soft Structuralism | `soft-geometric` | Outfit + DM Sans |
+| 10 Botanical/Organic | `botanical-soft` | Fraunces + Plus Jakarta Sans |
+| 12 Utility Console | `utility-console` | Manrope + Geist |
+| editorial magazine / essays / books | `editorial-serif` | Fraunces + Newsreader |
+| heritage, hospitality, law | `classic-serif` | Playfair Display + DM Sans |
+| education, community, health, kids | `humanist-friendly` | Plus Jakarta Sans + DM Sans |
+
+The brief wins: a pinned face or era overrides the table. The assigned page archetype's `Type:` line (system serif / Geist /
+Geist Mono) is a floor: a named pairing that keeps its role (serif display + clean body, grotesk display, mono display) is
+an upgrade, not a deviation. Web + mobile products use the host's shared fonts instead.
+
+Each world also names a **preset** - the `ArtDirection` in the web templates'
+`lib/motion/presets.ts` (`editorial`, `kinetic`, `immersive-dark`, `product`, `minimal`) that
+carries this world's type scale, rhythm and motion budget in code. The WORLD is the decision;
+the preset is how you spell it. Several worlds share a preset - that is expected, and the
+world's own palette, radius and structural signature are what tell them apart. Never pick a
+preset independently of a world: there is exactly ONE art-direction decision.
 
 ### 1. Swiss Editorial
+**Preset:** `editorial`
 Grid discipline, ink on paper, typography carries everything.
 Palette: paper `#FFFDF8`, ink `#111111`, one signal red `#B91C1C`. Type: `font-display` at 700–800,
 `tracking-tight`, huge size jumps; body serif or grotesk at 16–18px, measure 65ch. Radius **0**.
@@ -92,6 +129,7 @@ Borders: hairline `1px` rules as structure, not decoration. Depth: none. Density
 motion 2–3. Signature: a rule-and-column system you can see with the text removed.
 
 ### 2. Brutalist Print
+**Preset:** `editorial`
 Raw structure, oversized type, deliberate roughness.
 Palette: newsprint `#F4F4F0`/`#EAE8E3`, near-black `#050505`, ONE red `#E61919`. Type: heaviest
 available weight, `text-[clamp(3rem,12vw,9rem)]`, `tracking-[-0.04em]`, `leading-[0.9]`, uppercase.
@@ -100,6 +138,7 @@ Depth: none, or a hard offset shadow **only if** the world is genuinely neobruta
 (bimodal: dense mono metadata beside vast empty space), variance 6–9, motion 1–3.
 
 ### 3. Terminal / Telemetry
+**Preset:** `immersive-dark`
 Instrumentation, dark, monospace as the actual voice.
 Palette: `#0A0A0A` ground, `#E5E5E5` text, one readout green `#22C55E` or amber `#FBBF24`, alert
 `#EF4444`. Type: `font-mono` throughout, uppercase labels at 11–12px with `tracking-[0.1em]`; body
@@ -108,6 +147,7 @@ Palette: `#0A0A0A` ground, `#E5E5E5` text, one readout green `#22C55E` or amber 
 never as a costume elsewhere.
 
 ### 4. Warm Minimal
+**Preset:** `minimal`
 Quiet, generous, confident restraint.
 Palette: `#FBFBFA` ground, `#111111` text, `#787774` secondary, borders `#EAEAEA`, one muted accent.
 Type: one family, 400/600, generous leading (`leading-7`), measure 65ch. Radius 8–12px cards. Borders
@@ -117,13 +157,16 @@ cluster — keep the ground *neutral-warm*, not cream, and let the accent be som
 terracotta.
 
 ### 5. Monolithic Dark
+**Preset:** `immersive-dark`
 One near-black field, one high-chroma accent, mass as the effect.
-Palette: `#0A0A0A`/`#121212`, text `#FAFAFA` at 87%, one accent that is **not** violet-blue (try
-`#A3E635` lime, `#F97316` orange, `#22D3EE` cyan). Type: large, tight, 600–800. Radius 0–8px.
+Palette: a tinted near-black ground, high-contrast off-white text and one high-chroma accent selected
+from the brief after comparing different hue families. No accent hue is the default; neon lime on
+black is specifically an overused reflex, not a recommendation. Type: large, tight, 600–800. Radius 0–8px.
 Depth: elevation by *lighter surface*, not shadow. Density 3–5, variance 3–5, motion 4–6.
 Warning: near-black + neon glow + bloom is cluster (b). Skip the glow and it works.
 
 ### 6. Editorial Luxury
+**Preset:** `editorial`
 Restraint reading as expense.
 Palette: bone `#FAFAF9`, near-black `#1C1917`, one metal `#A16207`. Type: high-contrast serif display
 (`font-serif` at 300–400 weight, large), grotesk body at 15–16px, wide-tracked small caps for labels
@@ -132,6 +175,7 @@ overlays. Density 2–4, variance 3–5, motion 3–5 (slow, 600–800ms). Nothi
 shouts.
 
 ### 7. Soft Structuralism
+**Preset:** `product`
 Diffuse light, large forms, calm.
 Palette: `#F7F7F8` ground, `#FFFFFF` surfaces, `#1F2937` text, muted accent. Type: large bold
 grotesk headings, ordinary body. Radius **large and consistent** — `rounded-2xl`/`rounded-[2rem]`.
@@ -140,6 +184,7 @@ Density 3–5, variance 2–4, motion 4–6 (springy, `cubic-bezier(.16,1,.3,1)`
 large radius everywhere, including buttons — mixed radii kill this world instantly.
 
 ### 8. Technical Blueprint
+**Preset:** `product`
 Measurement, annotation, systems drawing.
 Palette: `#0B1120` or paper `#F8FAFC`, one cyan `#38BDF8`, hairlines everywhere. Type: grotesk
 headings, mono for all numerals and labels. Radius 0–2px. Signature: a visible measurement system —
@@ -148,6 +193,7 @@ callouts that carry real information. Density 6–8, variance 4–6, motion 2–
 something; a decorative grid overlay is chrome.
 
 ### 9. Archive / Index
+**Preset:** `minimal`
 The content is the product; the interface is a catalogue.
 Palette: paper ground, ink text, one accent for interactive only. Type: one family, tight scale
 (1.125 ratio), heavy use of `tabular-nums` and aligned columns. Radius 0. Borders: `divide-y
@@ -155,6 +201,7 @@ divide-border` lists rather than cards. Density 7–9, variance 1–3, motion 1�
 scannable, beautifully aligned rows; typographic hierarchy alone does the work.
 
 ### 10. Botanical / Organic
+**Preset:** `editorial`
 Natural material, asymmetry, growth.
 Palette: deep green `#166534`, bone `#F7F9F5`, harvest `#CA8A04`, earth `#78350F`. Type: humanist
 sans or a soft serif display; sentence case, relaxed leading. Radius: **irregular** —
@@ -163,6 +210,7 @@ Depth: soft, warm-tinted shadows. Density 3–5, variance 5–7, motion 4–6 (s
 low opacity). Signature: organic blob shapes in CSS, never stock leaf clip-art.
 
 ### 11. Poster / Kinetic
+**Preset:** `kinetic`
 Type as image, high contrast, one loud gesture.
 Palette: two flat colors and one break color; commit hard (Drenched or Committed strategy). Type:
 one enormous headline set at `clamp(3rem, 14vw, 11rem)`, `leading-[0.85]`, `tracking-[-0.045em]`,
@@ -171,6 +219,7 @@ possibly rotated or overlapping the artifact. Radius 0. Density 1–3, variance 
 gesture reads.
 
 ### 12. Utility Console
+**Preset:** `product`
 Familiar, dense, trustworthy — the Operate default done well.
 Palette: neutral ground, a second neutral layer for sidebar/toolbar, one accent used **only** for
 primary action, current selection and state. Type: one system sans, ratio 1.125–1.2, fixed rem scale
@@ -216,9 +265,10 @@ someone could guess your aesthetic from the category alone, or from category-plu
 black + tan · cobalt + cream · terracotta + slate · olive + brick + paper · pure monochrome with one
 pop · oxblood · deep teal + sand.
 
-**Font names that signal "stopped looking"** (and are unfetchable here anyway): Playfair Display,
-Fraunces, Cormorant, Lora, Crimson, Newsreader, Syne, Space Grotesk, Space Mono, IBM Plex,
-Inter-as-display, DM Sans, DM Serif, Outfit, Plus Jakarta Sans, Instrument Sans.
+**Faces that signal "stopped looking" when used by reflex:** Inter-as-display, Space Grotesk, Playfair Display, Fraunces,
+Poppins, Roboto, Lato, Open Sans, system UI as the display face. They are in or out of reach by choice now: pick a pairing
+because the WORLD needs it (the table above), never because it is the first serif or grotesk that comes to mind; two builds in a
+row should not share a display face unless the brief pins it.
 
 ---
 
@@ -241,8 +291,7 @@ hotlink a random host. Only image URLs handed to you in the prompt may be used.
   everything is glass, nothing is.
 - **Never** build fake screenshots, dashboards, terminals or chat windows out of styled `<div>`s.
   That is the single most recognizable generated-UI tell. Show the real component, or show nothing.
-- **Icons** are drawn at one size and one stroke: `lucide-react` on web. Mobile has no icon library —
-  compose marks from `View`s or design without them. Never emoji or unicode glyphs as an icon system.
+- **Icons** are drawn at one size and one stroke: `lucide-react` on web. On mobile: `lucide-react-native` via the kit `Icon` / `IconTile`. Never emoji or unicode glyphs as an icon system.
 
 ---
 

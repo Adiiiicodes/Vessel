@@ -52,7 +52,7 @@ describe('buildOpencodeConfig (sealed harness config)', () => {
     // V1 config: api is the plain baseURL string, npm is the SDK package. Without
     // the baseURL the SDK builds "undefined/chat/completions" and every gen dies.
     expect(provider.openrouter.api).toMatch(/^https:\/\/openrouter\.ai\/api\/v1$/);
-    expect(provider.openrouter.npm).toBe('@openrouter/ai-sdk-provider');
+    expect(provider.openrouter.npm).toBe('@ai-sdk/openai-compatible');
   });
 
   // REGRESSION (2026-08-03). `order:['deepseek']` + `allow_fallbacks:true` was a
@@ -392,7 +392,7 @@ describe('flag off ⇒ the emitted config is byte-identical to what shipped', ()
     };
     expect(provider.deepinfra).toBeUndefined();
     expect(provider.openrouter.api).toBe('https://openrouter.ai/api/v1');
-    expect(provider.openrouter.npm).toBe('@openrouter/ai-sdk-provider');
+    expect(provider.openrouter.npm).toBe('@ai-sdk/openai-compatible');
     expect(cfg['model']).toBe('openrouter/deepseek/deepseek-v4-pro');
     // The hard upstream pin stays on this path — it is the only thing making the
     // local price table a true statement about OpenRouter.
@@ -427,7 +427,7 @@ describe('flag on ⇒ the DeepInfra provider block', () => {
   });
 
   it('pins the SDK package opencode can load for this provider', () => {
-    expect(provider.deepinfra.npm).toBe('@ai-sdk/deepinfra');
+    expect(provider.deepinfra.npm).toBe('@ai-sdk/openai-compatible');
   });
 
   // THE SINGLE EASIEST THING TO GET WRONG HERE. `@ai-sdk/deepinfra` builds every

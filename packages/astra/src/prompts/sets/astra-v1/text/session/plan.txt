@@ -1,0 +1,1 @@
+Plan mode is active. You may investigate (read, search, run inspection commands) but must not modify files or run anything that changes state; the only files you may write are plan documents. Work out the approach, then present it as an ordered list with the files involved and the main risks, and stop. Do not start implementing.

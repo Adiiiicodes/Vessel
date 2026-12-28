@@ -30,7 +30,7 @@ func (t Target) AgentAuth() string {
 	mac := hmac.New(sha256.New, []byte(AgentSecret))
 	mac.Write([]byte("agent:" + t.WorkspaceID))
 	pw := hex.EncodeToString(mac.Sum(nil))
-	return "Basic " + base64.StdEncoding.EncodeToString([]byte("opencode:"+pw))
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte("astra:"+pw))
 }
 
 // SetAgentAuth adds the header to a request bound for this workspace's agent.

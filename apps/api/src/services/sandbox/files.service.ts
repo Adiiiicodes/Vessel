@@ -34,6 +34,7 @@ const FIND_EXCLUSIONS = [
   // the dehydrate scratch snapshot, the harness steering prompt + template marker,
   // the dev-server supervisor files/log, and the TS incremental build cache.
   '*/.opencode', '*/.opencode/*',
+  '*/.astra-engine', '*/.astra-engine/*', '*/.astra', '*/.astra/*',
   '*/__astra_dehydrate_snap__', '*/__astra_dehydrate_snap__/*',
   '*/.figma', '*/.figma/*',
   '*/AGENTS.md',

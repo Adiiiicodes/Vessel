@@ -1,6 +1,6 @@
 ---
 name: interfaces-that-feel
-description: Load when a build is technically correct but flat — everything works, nothing lands. A lens for adding emotional legibility at the copy, motion, and timing layer: naming the state the person is actually in, finding its physical analogue, and mapping that to concrete interface behaviour. Includes a copy-voice table per state (loading, empty, error, success, onboarding) and the review questions that catch a soulless screen.
+description: "For a build that works but feels flat: emotional legibility in copy, motion and timing, with a voice table per UI state."
 ---
 
 # Interfaces That Feel
@@ -12,7 +12,7 @@ Technical correctness is the floor. The ceiling is emotional legibility — a pr
 a person.
 
 > This is a **lens for judgment, not a mandate for effects.** It never licenses more animation. The
-> motion budgets in the motion section of `ui-ux-design` and `motion-ui` — one signature moment, restraint on ordinary
+> motion budgets in the `motion` skill — one signature moment, restraint on ordinary
 > sites, `prefers-reduced-motion` respected, transform and opacity only — **still win**. Most of the
 > work here happens in copy and timing, which cost nothing.
 
@@ -43,7 +43,7 @@ spacing? Pick one. Applying it to all of them at once is how a screen becomes no
 - **Loading is not neutral** — it sets the expectation for what's coming. Match its tone to the
   payload.
 
-For the actual duration and easing numbers, use the ladder in the motion section of `ui-ux-design`. Don't invent
+For the actual duration and easing numbers, use the ladder in the `motion` skill. Don't invent
 competing values.
 
 ## Copy voice by state
@@ -99,5 +99,5 @@ not as something to imitate.
 
 - `ui-ux-design` — the design bar and motion durations; takes precedence.
 - `copywriting` — the voice rules this table applies to concrete states.
-- `motion-ui` — the motion budget and transition vocabulary; takes precedence on all motion.
+- `motion` — the motion budget and transition vocabulary; takes precedence on all motion.
 - `ui-states-and-feedback` — the states this lens is most often applied to.

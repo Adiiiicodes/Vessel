@@ -1,11 +1,11 @@
 ---
 name: ui-states-and-feedback
-description: Load when a view fetches data, submits something, or can be empty — dashboards, lists, feeds, CRUD screens, search results, any async action. Covers modelling a view as a state machine so impossible states cannot render, designing the loading/empty/error/success states properly, first-run empty states and sample data, the perceived-performance ladder, optimistic UI and rollback, and where to put confirmations, toasts, and undo.
+description: "Load when a view fetches, submits or can be empty: the state machine, loading/empty/error states, optimistic UI, toasts and undo."
 ---
 
 # UI States and Feedback
 
-> Depth beneath the "nothing is stateless" section of `ui-ux-design`. That skill sets the baseline — design
+> Depth beneath the states rules in `ui-ux-design`. That skill sets the baseline — design
 > every interactive state, and design the empty / loading / error states, not just the happy path.
 > **Those rules still win.** This skill is how to actually do it.
 
@@ -59,7 +59,7 @@ Rules that pay for themselves:
   `@media (prefers-reduced-motion: reduce)`.
 
 **Perceived-performance ladder** (complements — does not replace — the duration ladder in
-the motion section of `ui-ux-design`):
+the `motion` skill):
 
 | Wait | Treatment |
 | --- | --- |
@@ -79,10 +79,6 @@ an edge case.
 - **Say why it's empty in plain words** and give **one meaningful action**:
   "No projects yet — create your first" with a primary button.
 - **Never an empty table with column headers and nothing under them.** Never a bare box.
-- **Show what it looks like populated** — an illustration, a ghosted preview row, or genuinely seeded
-  sample content. For dashboards and CRMs an empty state actively defeats comprehension; sample data
-  is usually the right call.
-- If you seed sample data, **make it obviously sample** and make it easy to clear.
 - Distinguish the three empties, because they need different copy:
   - **First run** — nothing exists yet → invite creation.
   - **No results** — filters or a search removed everything → offer to clear the filter (see
@@ -122,10 +118,11 @@ an edge case.
 - **Prefer undo over "Are you sure?"**. A confirmation dialog interrupts every user to protect against
   a rare mistake; undo protects the mistake without taxing the rest. Reserve confirmation for the
   genuinely irreversible.
-- No toast primitive is installed — compose one from a fixed-position container plus state, following
-  the zero-dependency primitive pattern in `shadcn-usage`.
-- Haptics are **not available** in `mobile-expo` (`expo-haptics` is not a dependency). Use visual and
-  layout feedback; don't import it.
+- On the web templates no toast primitive is installed — compose one from a fixed-position container plus state, following
+  the zero-dependency primitive pattern in `shadcn-usage`. In `mobile-expo` use `useToast().show({ message, tone })` and
+  `EmptyState`/`Skeleton` from `@/components/kit`.
+- Haptics exist in `mobile-expo` only: `haptic.success()` / `haptic.error()` from `@/lib/haptics` after an action settles (the toast
+  already does it); they are a no-op on web, so never rely on them as the only feedback.
 - Feedback must not be colour-only or sound-only — it has to survive a screen reader and a muted phone.
 
 ## 6. Optimistic UI
@@ -146,7 +143,7 @@ Do **not** use optimistic UI for anything with money, permissions, or irreversib
 - Maintain scroll position when content refreshes in place.
 - Don't stack competing indicators — a page spinner plus row skeletons plus a button spinner for one
   fetch is noise. One signal per wait.
-- Durations, easing, and list stagger are owned by the motion section of `ui-ux-design` and `motion-ui` — follow those,
+- Durations, easing, and list stagger are owned by the `motion` skill — follow those,
   don't invent new numbers here.
 
 ## Checklist
@@ -154,7 +151,7 @@ Do **not** use optimistic UI for anything with money, permissions, or irreversib
 - The view renders from **one** state value, not several booleans that can contradict?
 - Loading, empty, error, and success are all designed — and reachable in the code?
 - Skeletons match the real layout, and nothing shifts when data lands?
-- Empty states explain why and offer one action; first-run has sample content or a preview?
+- Empty states explain why and offer one action (never invented sample rows in the screen)?
 - Errors say what/why/next, keep the user's input, and offer retry or an alternative?
 - Every action gets acknowledged at the closest reasonable level?
 - Undo offered instead of a confirm dialog where the action is reversible?
@@ -165,6 +162,6 @@ Do **not** use optimistic UI for anything with money, permissions, or irreversib
 
 - `ui-ux-design` — the baseline state rules and motion durations; they take precedence.
 - `forms-and-validation` — submit states, validation timing, error placement in forms.
-- `motion-ui` — transition and stagger vocabulary for moving between these states.
+- `motion` — transition and stagger vocabulary for moving between these states.
 - `copywriting` — the actual words in empty, error, and success states.
 - `self-verify-and-repair` — proving each state actually renders.

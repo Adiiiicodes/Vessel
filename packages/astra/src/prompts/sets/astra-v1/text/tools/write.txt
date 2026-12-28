@@ -1,0 +1,1 @@
+Create a file, or replace one entirely, with `content`; `filePath` should be absolute and missing directories are created. Prefer edit for changes to an existing file. A single call that is too long gets cut off and fails, so build big files in parts: write the first section or a skeleton, then add the rest with edit, or divide the code across several smaller files.

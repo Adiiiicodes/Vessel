@@ -1,0 +1,1 @@
+The previous request was rejected as too big because of attached media. The conversation has been summarised and those attachments dropped from context. If the user asked about them, tell them they could not be processed at that size and invite them to resend fewer or smaller files.

@@ -1,0 +1,1 @@
+Ask the user to choose between options. Give each question a short `header`, the `question` itself, and `options`, each with a `label` and a `description`; set `multiple` to accept several answers. Put the recommended option first.

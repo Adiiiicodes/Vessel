@@ -1,6 +1,6 @@
 ---
 name: nextjs-app-router
-description: App Router conventions: server vs client components, routing, layouts, data patterns, metadata. The "you are customizing a pre-installed app" contract.
+description: "App Router conventions: server vs client components, routing, layouts, data patterns, metadata, and the pre-installed-app contract."
 ---
 
 # Next.js 14 App Router
@@ -12,7 +12,7 @@ that build cleanly. Everything below is how this codebase already works — foll
 
 ## The contract (read first)
 - **Do not run `npm install`.** It fails (no network). Only use packages already in
-  `package.json`: `next` (14.2.15), `react`/`react-dom` (18.3.1), `lucide-react`, `clsx`,
+  `package.json`: `next` (14.2.35), `react`/`react-dom` (18.3.1), `lucide-react`, `clsx`,
   `tailwind-merge`, `class-variance-authority`, `tailwindcss-animate`.
 - **Do not touch** `package.json`, `next.config.mjs`, `postcss.config.mjs`, `tsconfig.json`,
   or `tailwind.config.ts` unless the task genuinely requires it.
@@ -70,7 +70,7 @@ export function LikeButton() {
   const [liked, setLiked] = useState(false);
   return (
     <Button variant="outline" onClick={() => setLiked((v) => !v)}>
-      <Heart className={liked ? 'fill-current text-red-500' : ''} />
+      <Heart className={liked ? 'fill-current text-primary' : ''} />
       {liked ? 'Liked' : 'Like'}
     </Button>
   );
@@ -362,9 +362,9 @@ export default async function Page() {
 ```
 
 ## Offline gotchas (these break the build — avoid them)
-- **`next/font/google` downloads fonts at build time** → fails with no network. Use the default
-  system font stack (already fine via `antialiased`) or `next/font/local` with a font file that
-  is actually present in the repo. Do not add Google Fonts.
+- **`next/font/google` downloads fonts at build time** → fails with no network. Use the offline
+  pairings in `lib/fonts.ts` (`npm run pairing -- <name>`, fonts load from `@fontsource` packages already in
+  node_modules) or Geist from `layout.tsx`. Do not add Google Fonts.
 - **`next/image` with a remote host** needs `remotePatterns` config and throws at runtime for
   unconfigured hosts. For placeholder imagery use local files under `public/`, a solid
   `bg-muted` block, or a plain `<img>` — don't wire up remote images.

@@ -1,9 +1,10 @@
 # Semantic palettes by product vertical
 
-Contrast-audited starting points, not answers. **Pick the hue from what the product means**, then use
-the nearest row as a sanity check on lightness relationships. Departing from the row is the point —
-`ui-ux-design` §0.4 (the rut) still applies: if someone could guess your palette from the category
-alone, change it.
+Contrast-audited relationship examples, not answers or a palette picker. First follow
+`palette-selection.md`: derive at least three candidates from the brief and choose among them. Only
+then use a nearby row to sanity-check role and lightness relationships. Do not copy a row because its
+vertical label matches. Departing from the row is the point — if someone could guess your palette
+from the category alone, change it.
 
 Every row gives hex. To install, convert to the template's **space-separated HSL** form and write it
 into `app/globals.css` (`--primary: 217 91% 60%;`), because the unwrapped triplet is what makes
@@ -38,7 +39,7 @@ hex looks; if `bg-primary` comes out far darker or lighter than the swatch, the 
 | Fintech / crypto | `#F59E0B` / `#0F172A` | `#8B5CF6` / `#FFF` | `#0F172A` / `#F8FAFC` | `#272F42` / `#94A3B8` | `#334155` | Gold + violet. |
 | Cybersecurity | `#22C55E` / `#0A0A0A` | `#EF4444` / `#FFF` | `#0A0A0A` / `#E5E5E5` | `#171717` / `#A3A3A3` | `#262626` | Terminal green for exactly one readout, never body text. |
 | Streaming / media | `#E11D48` / `#FFF` | `#6366F1` / `#FFF` | `#0A0A0F` / `#F8FAFC` | `#18181F` / `#A1A1AA` | `#27272E` | Cinema dark; art supplies the color. |
-| Music / audio | `#A3E635` / `#0A0A0A` | `#F472B6` / `#0A0A0A` | `#0C0A09` / `#FAFAF9` | `#1C1917` / `#A8A29E` | `#292524` | Night-use surface; high-chroma accents on near-black. |
+| Music / audio | `#0284C7` / `#FFF` | `#E11D48` / `#FFF` | `#0C0A09` / `#FAFAF9` | `#1C1917` / `#A8A29E` | `#292524` | One possible night-use relationship, deliberately not the familiar lime-on-black reflex. Derive the actual hue from the sound, audience and artwork. |
 | Gaming | `#8B5CF6` / `#FFF` | `#22D3EE` / `#0A0A0A` | `#09090B` / `#FAFAFA` | `#18181B` / `#A1A1AA` | `#27272A` | Only where the brief actually wants it — this is cluster (b). |
 | Analytics / observability | `#38BDF8` / `#0A0A0A` | `#FBBF24` / `#0A0A0A` | `#0B1120` / `#E2E8F0` | `#151E32` / `#94A3B8` | `#1E293B` | Reserve saturation for series colors; chrome stays neutral. |
 | AI / ML product | `#E4E4E7` / `#09090B` | `#F97316` / `#FFF` | `#09090B` / `#FAFAFA` | `#18181B` / `#A1A1AA` | `#27272A` | Deliberately *not* purple-glow — see the banned cluster below. |
@@ -60,8 +61,10 @@ brand becomes invisible. Legitimate only when the brief explicitly asks:
 - Accents `#b08947` `#b6553a` `#9a2436` `#9c6e2a` `#bc7c3a` `#7d5621`
 - Text `#1a1714` `#1a1814` `#1b1814`
 
-Also on the by-default list: AI purple/blue glow (`violet-500` on `slate-900` with a bloom), and
-`Inter` + `slate-900` as the reflex pairing.
+Also on the by-default list: neon lime on black; AI purple/blue glow (`violet-500` on `slate-900`
+with a bloom); and `Inter` + `slate-900` as the reflex pairing. These remain valid when supplied
+brand evidence or the brief genuinely calls for them; they are prohibited only as unattended
+defaults.
 
 **Rotations that are not the rut:** cold silver / chrome / smoke · forest green + bone + amber ·
 black + tan · cobalt + cream · terracotta + slate · olive + brick + paper · pure monochrome with a

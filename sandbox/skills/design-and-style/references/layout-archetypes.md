@@ -22,7 +22,7 @@ them.
 | **Demonstration-led** | hero with the product *doing its job* → how it works → proof → CTA | The product is visual or interactive and self-explains. Strongest option when you can show real output. |
 | **Bento showcase** | hero → asymmetric grid of differently-sized cells → CTA | Several capabilities of unequal weight. **Exactly as many cells as real content items** — no filler. |
 | **Comparison-led** | hero → comparison table → objection handling → CTA | Entering a category with an incumbent. Highlight your row; never misrepresent theirs. |
-| **Narrative scroll** | sequential chapters, one idea per viewport | Experience mode, a story or a process worth pacing. Needs a real motion budget — see `motion-ui`. |
+| **Narrative scroll** | sequential chapters, one idea per viewport | Experience mode, a story or a process worth pacing. Needs a real motion budget — see `motion`. |
 | **Directory / index** | filter rail + dense result grid | The content *is* the product (catalog, gallery, docs index). |
 
 **The first viewport is a thesis, not a header.** Demonstrate the mechanism immediately. If someone

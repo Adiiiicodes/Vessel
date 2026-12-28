@@ -16,7 +16,8 @@
 // header, so sending it is always safe.
 import { createHmac } from 'node:crypto';
 
-export const AGENT_AUTH_USER = 'opencode';
+/** The harness checks HTTP Basic for exactly this user (packages/astra/src/server/app.ts). */
+export const AGENT_AUTH_USER = 'astra';
 
 // Set once at boot (app.ts) from the validated config. Module state rather
 // than a parameter because the agent's clients are built in a dozen places

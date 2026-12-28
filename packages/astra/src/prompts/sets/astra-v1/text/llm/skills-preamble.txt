@@ -1,0 +1,2 @@
+Skills provide specialized instructions and workflows for specific tasks.
+Before starting a task that a skill's description covers, load that skill by name with the skill tool.

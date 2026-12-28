@@ -1,0 +1,5 @@
+Apply changes to one or more files in a single call. `patchText` starts with `*** Begin Patch`, ends with `*** End Patch`, and holds one section per file:
+- `*** Add File: <path>`, then the whole new file with every line prefixed `+`.
+- `*** Delete File: <path>`.
+- `*** Update File: <path>`, optionally followed by `*** Move to: <new path>`, then hunks. A hunk begins with `@@` (optionally followed by a nearby header line such as a function name), then lines prefixed with a space (unchanged), `-` (remove) or `+` (add). Give about three unchanged lines around each change so it locates exactly one spot.
+Paths are relative to the working directory. All hunks are checked before anything is written, so a failed patch changes nothing.

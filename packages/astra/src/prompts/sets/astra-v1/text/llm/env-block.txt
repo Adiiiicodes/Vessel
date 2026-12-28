@@ -1,0 +1,9 @@
+You are powered by the model named {{modelApiId}} (full id {{modelId}}).
+Facts about this session's environment, for resolving paths and dates:
+<env>
+  Working directory: {{directory}}
+  Workspace root: {{worktree}}
+  Git repository: {{git}}
+  Platform: {{platform}}
+  Today's date: {{date}}
+</env>

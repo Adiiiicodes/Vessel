@@ -1,0 +1,12 @@
+# Phrases the n-gram check (scripts/ngram-check.mjs) cuts out of both sides before comparing.
+# Only things Astra's code, host or parsers depend on belong here: identifiers, argument names, exact error strings and
+# parser anchors. Prose never does. One phrase per line; case, punctuation and spacing are ignored.
+
+# Parser anchor of prefix/system.ts (SKILLS_ANCHOR): the skills block is found by this sentence. Changing it needs a
+# coordinated change in the prefix freeze parser; until then it stays verbatim.
+Skills provide specialized instructions and workflows for specific tasks.
+
+# Parser anchor of prefix/system.ts (ENV_ANCHOR): the environment block starts with this phrase.
+You are powered by the model named
+
+# The five summary headings (context/fork.ts SUMMARY_SECTIONS) need no entry: they are shorter than eight words.

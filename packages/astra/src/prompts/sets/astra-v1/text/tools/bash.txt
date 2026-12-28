@@ -1,0 +1,7 @@
+Run a command in {{shell}} on {{os}} and return its combined stdout and stderr. Every call is a fresh `-c` shell in the working directory: nothing (cwd, variables, aliases) carries over, so pass `workdir` instead of writing `cd`. Scratch space: {{tmp}}.
+
+- Commands that do not depend on each other: issue several bash calls in one step. Commands that must run in order: one call, joined with `&&`.
+- Reach for glob, grep, read, edit and write before shell equivalents (find, rg, cat, sed, heredocs); keep bash for builds, tests, installs, git and other real programs.
+- `timeout` is in milliseconds (default {{timeoutMs}}). A command that overruns is killed, so launch servers and watchers detached, redirect their output to a file, and read that file afterwards.
+- Past {{maxLines}} lines or {{maxBytes}} bytes only the end of the output is returned; the complete text is saved to a file whose path is shown. Search that file with grep or page through it with read instead of re-running with head or tail.
+- Put paths that contain spaces in quotes, and confirm a parent directory exists before creating files in it.

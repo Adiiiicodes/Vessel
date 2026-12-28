@@ -1,6 +1,6 @@
 ---
 name: generative-ui
-description: Load when the AI feature in the generated app should reply with UI — cards, tables, charts, forms, selectors — instead of plain text. Covers the guardrails a generating model needs (fixed component set, layout/style boundaries, accessibility), when rendered UI beats text, when it does NOT, and fallbacks when generation fails.
+description: "For an AI feature that should reply with UI (cards, tables, forms) instead of text: guardrails, when it beats text, fallbacks."
 ---
 # Generative UI
 

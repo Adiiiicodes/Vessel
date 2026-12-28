@@ -1,0 +1,149 @@
+{
+  "version": 1,
+  "lane": "web",
+  "summary": [
+    "A Figma design rebuilt page for page: the foundation is the design system, the site shell and the data layer; one unit per designed page."
+  ],
+  "design": {
+    "direction": "the Figma design (.astra/figma/DESIGN.md)",
+    "tokensFile": "app/globals.css",
+    "designDoc": ".astra/figma/DESIGN.md"
+  },
+  "foundation": {
+    "owns": [
+      "app/layout.tsx",
+      "app/globals.css",
+      "app/fonts.css",
+      "components/**",
+      "lib/**",
+      "app/api/**",
+      "app/seed/**",
+      "app/actions.ts",
+      "public/**"
+    ],
+    "tasks": [
+      "design tokens and fonts",
+      "the root layout and the site shell",
+      "shared components",
+      "the data layer, seed route and actions every page needs"
+    ],
+    "sharedComponents": [],
+    "deps": []
+  },
+  "units": [
+    {
+      "id": "home",
+      "title": "/",
+      "kind": "page",
+      "route": "/",
+      "owns": [
+        "app/page.tsx"
+      ],
+      "brief": "Build / exactly as .astra/figma/pages/home.md describes, from its reference slices. The site shell (header, footer, container) is the foundation's: never rebuild it. Put components only this page uses in components/units/home/.",
+      "estOutputTokens": 12000
+    },
+    {
+      "id": "flights-search",
+      "title": "/flights-search",
+      "kind": "page",
+      "route": "/flights-search",
+      "owns": [
+        "app/flights-search/page.tsx"
+      ],
+      "brief": "Build /flights-search exactly as .astra/figma/pages/flights-search.md describes, from its reference slices. The site shell (header, footer, container) is the foundation's: never rebuild it. Put components only this page uses in components/units/flights-search/.",
+      "estOutputTokens": 12000
+    },
+    {
+      "id": "flight-listing",
+      "title": "/flight-listing",
+      "kind": "page",
+      "route": "/flight-listing",
+      "owns": [
+        "app/flight-listing/page.tsx"
+      ],
+      "brief": "Build /flight-listing exactly as .astra/figma/pages/flight-listing.md describes, from its reference slices. The site shell (header, footer, container) is the foundation's: never rebuild it. Put components only this page uses in components/units/flight-listing/.",
+      "estOutputTokens": 12000
+    },
+    {
+      "id": "flight-detail",
+      "title": "/flight-detail",
+      "kind": "page",
+      "route": "/flight-detail",
+      "owns": [
+        "app/flight-detail/page.tsx"
+      ],
+      "brief": "Build /flight-detail exactly as .astra/figma/pages/flight-detail.md describes, from its reference slices. The site shell (header, footer, container) is the foundation's: never rebuild it. Put components only this page uses in components/units/flight-detail/.",
+      "estOutputTokens": 12000
+    },
+    {
+      "id": "hotel-search",
+      "title": "/hotel-search",
+      "kind": "page",
+      "route": "/hotel-search",
+      "owns": [
+        "app/hotel-search/page.tsx"
+      ],
+      "brief": "Build /hotel-search exactly as .astra/figma/pages/hotel-search.md describes, from its reference slices. The site shell (header, footer, container) is the foundation's: never rebuild it. Put components only this page uses in components/units/hotel-search/.",
+      "estOutputTokens": 12000
+    },
+    {
+      "id": "hotel-listing",
+      "title": "/hotel-listing",
+      "kind": "page",
+      "route": "/hotel-listing",
+      "owns": [
+        "app/hotel-listing/page.tsx"
+      ],
+      "brief": "Build /hotel-listing exactly as .astra/figma/pages/hotel-listing.md describes, from its reference slices. The site shell (header, footer, container) is the foundation's: never rebuild it. Put components only this page uses in components/units/hotel-listing/.",
+      "estOutputTokens": 12000
+    },
+    {
+      "id": "booking-detail",
+      "title": "/booking-detail",
+      "kind": "page",
+      "route": "/booking-detail",
+      "owns": [
+        "app/booking-detail/page.tsx"
+      ],
+      "brief": "Build /booking-detail exactly as .astra/figma/pages/booking-detail.md describes, from its reference slices. The site shell (header, footer, container) is the foundation's: never rebuild it. Put components only this page uses in components/units/booking-detail/.",
+      "estOutputTokens": 12000
+    },
+    {
+      "id": "login",
+      "title": "/login",
+      "kind": "page",
+      "route": "/login",
+      "owns": [
+        "app/login/page.tsx"
+      ],
+      "brief": "Build /login exactly as .astra/figma/pages/login.md describes, from its reference slices. The site shell (header, footer, container) is the foundation's: never rebuild it. Put components only this page uses in components/units/login/.",
+      "estOutputTokens": 12000
+    },
+    {
+      "id": "sign-up",
+      "title": "/sign-up",
+      "kind": "page",
+      "route": "/sign-up",
+      "owns": [
+        "app/sign-up/page.tsx"
+      ],
+      "brief": "Build /sign-up exactly as .astra/figma/pages/sign-up.md describes, from its reference slices. The site shell (header, footer, container) is the foundation's: never rebuild it. Put components only this page uses in components/units/sign-up/.",
+      "estOutputTokens": 12000
+    },
+    {
+      "id": "account",
+      "title": "/account",
+      "kind": "page",
+      "route": "/account",
+      "owns": [
+        "app/account/page.tsx"
+      ],
+      "brief": "Build /account exactly as .astra/figma/pages/account.md describes, from its reference slices. The site shell (header, footer, container) is the foundation's: never rebuild it. Put components only this page uses in components/units/account/.",
+      "estOutputTokens": 12000
+    }
+  ],
+  "integration": {
+    "owns": [],
+    "checks": []
+  }
+}

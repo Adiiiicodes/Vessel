@@ -1,0 +1,1 @@
+Search the web for current information through Exa. Use it for recent events or documentation that may have changed. The year is {{year}}, so include it when asking about recent material. `numResults` defaults to 8, `type` is auto, fast or deep, and `livecrawl` set to preferred favours freshly fetched pages.

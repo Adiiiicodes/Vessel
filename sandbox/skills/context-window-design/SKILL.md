@@ -1,6 +1,6 @@
 ---
 name: context-window-design
-description: Load when the app you are building keeps AI conversation history or "memory" — chat threads, assistants that recall past sessions, saved preferences. Covers context budgets, what to persist vs drop, summarisation/retrieval strategies, user-facing memory controls, and graceful degradation when history is truncated.
+description: "For an app whose AI feature keeps conversation memory: context budgets, what to persist, summarisation, truncation fallbacks."
 ---
 # Context Window Design
 

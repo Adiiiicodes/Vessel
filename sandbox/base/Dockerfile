@@ -13,7 +13,40 @@
 # over HTTP. gVisor + cap-drop + Squid egress allowlist remain the isolation wall.
 # ─────────────────────────────────────────────────────────────────────────────
 
-FROM node:20-slim
+# ── agent-build: the harness, from packages/astra ────────────────────────────
+#
+# The agent is v2's in-house harness (packages/astra): TypeScript compiled by
+# tsc, run by plain Node. This stage installs its dependencies from the workspace
+# lockfile, builds it, and produces /out — the package with a self-contained
+# production node_modules — which the image copies to /opt/vessel-agent.
+#
+# The other workspace manifests are copied only so `--frozen-lockfile` can match
+# the lockfile's importers; nothing of theirs is installed (`--filter`).
+#
+# NPM_CONFIG_IGNORE_SCRIPTS=false overrides the repo's .npmrc for this stage
+# alone: better-sqlite3 fetches its prebuilt binding in an install script, and
+# the root package.json allow-lists exactly that one package to run one.
+FROM node:24.23.0-bookworm-slim AS agent-build
+RUN npm install -g pnpm@10.33.0
+WORKDIR /build
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc tsconfig.base.json ./
+COPY apps/api/package.json apps/api/
+COPY apps/web/package.json apps/web/
+COPY packages/contract/package.json packages/contract/
+COPY packages/shared/package.json packages/shared/
+COPY packages/astra packages/astra
+ENV NPM_CONFIG_IGNORE_SCRIPTS=false NPM_CONFIG_ENGINE_STRICT=false
+RUN set -eux; \
+    pnpm install --frozen-lockfile --filter "@vessel/astra..."; \
+    pnpm --filter @vessel/astra run build; \
+    test -f packages/astra/dist/main.js; \
+    pnpm --filter @vessel/astra deploy --legacy --prod /out; \
+    test -f /out/dist/main.js; \
+    cd /out; \
+    node -e "const D=require('better-sqlite3'); new D(':memory:').prepare('select 1').get()"; \
+    node --input-type=module -e "await import('/out/dist/main.js')"
+
+FROM node:24.23.0-bookworm-slim
 
 # apt hardening for Docker Desktop hash-sum-mismatch (Fastly CDN + pipelining).
 #
@@ -76,17 +109,11 @@ RUN npm install -g "bun@${BUN_VERSION}" \
 RUN groupadd -g 1100 vessel \
  && useradd  -u 1100 -g 1100 -m -s /bin/bash vessel
 
-# ── Vendored Vessel agent harness (editable Bun source) ─────────────────────────────
-# bun install at BUILD time (egress available; runtime sandbox is offline).
-# --ignore-scripts skips native postinstalls (node-pty/tree-sitter — used only by
-# the dropped TUI/LSP, not by `serve`).
-COPY sandbox/agent /opt/vessel-agent
-RUN set -eux; \
-    cd /opt/vessel-agent; \
-    bun install --ignore-scripts; \
-    # sanity: the serve entry must load. (Full boot is validated at container run.)
-    test -f packages/opencode/src/index.ts; \
-    chown -R vessel:vessel /opt/vessel-agent
+# ── The agent harness (packages/astra), built by the agent-build stage above ──
+# Plain Node: no Bun, no native compile here. Importing it is the smoke test —
+# a missing dependency or a bad build fails the image, not the first turn.
+COPY --from=agent-build --chown=vessel:vessel /out /opt/vessel-agent
+RUN node --input-type=module -e "await import('/opt/vessel-agent/dist/main.js')"
 ENV VESSEL_AGENT_HARNESS_DIR=/opt/vessel-agent
 
 # ── /opt/resources/templates: baked, offline-installable starter templates ────

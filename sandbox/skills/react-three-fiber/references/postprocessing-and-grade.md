@@ -61,10 +61,9 @@ The four presets, as the numbers they actually apply (`components/three/scene-lo
 | `noir` | 0.92 | 0.62 | `saturate(0.35) contrast(1.24)` | 2.4 / 0.45 |
 | `dreamy` | 1.20 | 0.28 | `saturate(1.14) brightness(1.03)` | 3 / 0.72 |
 
-Those numbers are also the calibration to judge a grade by: `contrast(1.06) saturate(1.06)` at
-exposure 1.12 is a tasteful "cinematic", and anything much stronger reads as a filter. You set a
-grade by passing `look` — the scene files themselves are frozen (§3 of the skill) and are not
-where a grade is applied.
+Those are good reference values for a **scene-level** composer too: if you are hand-grading a
+bespoke scene, `contrast(1.06) saturate(1.06)` at exposure 1.12 is a tasteful "cinematic", and
+anything much stronger reads as a filter.
 
 ---
 
