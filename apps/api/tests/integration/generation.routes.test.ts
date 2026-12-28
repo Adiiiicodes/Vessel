@@ -453,6 +453,27 @@ describe('POST /generate/plan/stream', () => {
     expect(res.headers['content-type']).toContain('text/event-stream');
   });
 
+  it("404s on a project_id the caller does not own, before anything is claimed", async () => {
+    const { ProjectsRepository } = await import('../../src/services/project/project.repository.js');
+    // generationRoutes() built its repository when the app was built; that
+    // instance is the one whose answer the route reads.
+    const repo = vi.mocked(ProjectsRepository).mock.results.at(-1)!.value as {
+      findByIdForUser: ReturnType<typeof vi.fn>;
+      insertMessage: ReturnType<typeof vi.fn>;
+    };
+    repo.findByIdForUser.mockResolvedValueOnce(null);
+    repo.insertMessage.mockClear();
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/generate/plan/stream',
+      payload: { prompt: VALID_PROMPT, project_id: '11111111-1111-4111-8111-111111111111' },
+    });
+
+    expect(res.statusCode).toBe(404);
+    expect(repo.insertMessage).not.toHaveBeenCalled();
+  });
+
   // TODO(astra-cutover): rewrite for the in-process Astra pipeline + safety gate (was Anton HTTP-proxy / IC-classify behavior).
   it.skip('pipes SSE chunks from Anton through to the client', async () => {
     const sseChunk = 'event: agent_start\ndata: {"agent_name":"planner"}\n\n';

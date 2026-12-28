@@ -881,6 +881,14 @@ export async function generationRoutes(fastify: FastifyInstance): Promise<void> 
       // re-use it; otherwise mint one.
       let projectId: string;
       if (request.body.project_id) {
+        // A caller-supplied id is a claim, not a fact. Without this check the
+        // run below claims a container for somebody else's project and
+        // re-points `project_containers.user_id` at the caller, which is what
+        // every /sandbox/* route authorizes on. 404, like the sibling routes.
+        const owned = await projectsRepo.findByIdForUser(request.body.project_id, userId);
+        if (!owned) {
+          return reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Project not found' } });
+        }
         projectId = request.body.project_id;
       } else {
         const placeholderTitle = request.body.prompt.slice(0, 50) || 'Untitled';
