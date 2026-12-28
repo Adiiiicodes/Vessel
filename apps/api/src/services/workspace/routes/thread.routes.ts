@@ -15,6 +15,9 @@
 //
 //   POST /threads/:id/turns   opens a run, writes the user's message, starts
 //                             the turn, and answers 202 {runId} at once.
+//                             409 `turn_in_progress` (with the run that holds
+//                             it) while another turn is running anywhere in
+//                             the workspace — see `workspace-turn-lease.ts`.
 //   GET  /runs/:id/events     replays and tails that run's frames. It is a
 //                             READER. It never starts anything and closing it
 //                             cannot stop anything — there is no path from this
@@ -57,6 +60,8 @@ import {
   writeSseHeaders,
 } from '../../generation/utils/sse-persist.util.js';
 import { runThreadTurn, THREAD_WORK_DIR } from '../../run/thread-turn.js';
+import { capturePagesBeforeTurn, runPostTurnChecks } from '../../run/post-turn-checks.js';
+import { ensurePreviewAfterTurn } from '../../run/preview.js';
 import {
   userRejectionFeedback,
   type PermissionReply,
@@ -67,6 +72,7 @@ import { BillingService } from '../../billing/billing.service.js';
 import { RunChargeService } from '../../billing/run-charge.service.js';
 import { isTurnIntent, type TurnIntent } from '../../run/thread-policy.js';
 import { cancelMarkerKey } from '../../sandbox/cancel-registry.js';
+import { WORKSPACE_USER } from '../../sandbox/workspace-user.js';
 import { OpencodeClient } from '../../controller/opencode-client.js';
 import {
   MAX_ATTACHMENTS_PER_GENERATION,
@@ -81,6 +87,14 @@ import {
 } from '../../generation/attachment-storage-error.util.js';
 import { takeDesignBrief } from '../../figma/design-brief.store.js';
 import { visionPrepassConfigured } from '../../run/thread-attachments.js';
+import {
+  acquireWorkspaceTurnLease,
+  TURN_IN_PROGRESS_CODE,
+  readWorkspaceTurnHolder,
+} from '../../run/workspace-turn-lease.js';
+import { walletCeilingUsd } from '../../run/turn-budget.js';
+import { loadPricingConfigFromEnv } from '../../billing/utils/cost-pricing.util.js';
+import { currentPriceBasis } from '../../../config/env/billing.js';
 
 /** Longest prompt a turn accepts. Matches the safety gate's own ceiling. */
 const MAX_PROMPT_CHARS = 100_000;
@@ -141,7 +155,27 @@ interface RunView {
   startedAt: string;
   finishedAt: string | null;
   error: Record<string, unknown> | null;
+  /** What the user was told about a turn that did not complete (`turn-failure.ts`). */
+  failure: Record<string, unknown> | null;
+  /**
+   * What was found after a turn that changed files — the agent's own build
+   * gate, the preview, the host's checks (`runs.summary.postTurn`). Null when
+   * nothing was checked. A `succeeded` run can carry findings here.
+   */
+  postTurn: Record<string, unknown> | null;
 }
+
+/**
+ * How long a generation's `runs` row is believed to be live work.
+ *
+ * The generation pipeline (`POST /workspaces/:id/prompt`, `/generate/*`) does
+ * not take the workspace turn lease; its queued/running run row is the only
+ * record that it is driving the container. Nothing sweeps a row whose process
+ * died, so the row is only believed this long — past it, refusing would lock
+ * every thread of the workspace behind a generation that no longer exists.
+ * Thirty minutes is longer than any generation's wall clock.
+ */
+const GENERATION_RUN_LIVE_WINDOW_MS = 30 * 60_000;
 
 export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
   const threads = new ThreadsRepository(fastify.db);
@@ -165,20 +199,32 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
     return run;
   };
 
-  const viewRun = (run: NonNullable<Awaited<ReturnType<RunsRepository['findById']>>>): RunView => ({
-    id: run.id,
-    threadId: run.thread_id,
-    workspaceId: run.workspace_id,
-    status: run.status,
-    terminationReason: run.termination_reason,
-    intent: run.intent ?? {},
-    costUsd: run.cost_usd,
-    creditsCharged: run.credits_charged,
-    tokens: run.tokens ?? {},
-    startedAt: new Date(run.started_at).toISOString(),
-    finishedAt: run.finished_at ? new Date(run.finished_at).toISOString() : null,
-    error: run.error,
-  });
+  const viewRun = (run: NonNullable<Awaited<ReturnType<RunsRepository['findById']>>>): RunView => {
+    const failure = (run.summary?.['failure'] ?? null) as Record<string, unknown> | null;
+    return {
+      id: run.id,
+      threadId: run.thread_id,
+      workspaceId: run.workspace_id,
+      status: run.status,
+      terminationReason: run.termination_reason,
+      intent: run.intent ?? {},
+      costUsd: run.cost_usd,
+      creditsCharged: run.credits_charged,
+      tokens: run.tokens ?? {},
+      startedAt: new Date(run.started_at).toISOString(),
+      finishedAt: run.finished_at ? new Date(run.finished_at).toISOString() : null,
+      // `runs.error` holds the engine's own words — the operator's record. A run
+      // that carries a taxonomy failure answers with THAT instead, so a poll
+      // cannot read back the provider text the stream was just stopped from
+      // sending.
+      error:
+        run.error && failure
+          ? { code: failure['code'], message: failure['title'], incidentId: failure['incidentId'] }
+          : run.error,
+      failure,
+      postTurn: (run.summary?.['postTurn'] ?? null) as Record<string, unknown> | null,
+    };
+  };
 
   // ─── POST /workspaces/:workspaceId/threads ────────────────────────────────
   fastify.post<{ Params: { workspaceId: string }; Body: { title?: string } }>(
@@ -525,7 +571,8 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
       // (`run_charge_refused`) noticed. `getWallet` also opens the wallet and
       // its starter grant, so a brand-new user is not refused here.
       // ponytail: checks for ANY balance, not for the turn's cost, which is not
-      // known yet; the last turn may overshoot and is charged what is left.
+      // known yet. How far the turn may then go is bounded below, by the same
+      // balance (`walletCeilingUsd`).
       const wallet = await billing.getWallet(request.userId!);
       if (wallet.total_credits <= 0) {
         return reply.code(402).send({ error: 'insufficient_credits' });
@@ -572,39 +619,109 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
         throw err;
       }
 
+      // A GENERATION IS A TURN TOO, and it does not hold the lease below: the
+      // pipeline behind `/prompt` and `/generate/*` drives the same container
+      // with its own agent session, and a workspace created from a brief is
+      // mid-generation at exactly the moment its IDE opens. Without this the
+      // thread turn was accepted and a second agent edited /app beside the
+      // first, then force-restarted the dev server the pipeline was booting.
+      // Thread turns are excluded by their intent: they ARE serialised by the
+      // lease, and a `running` one with no lease behind it is a dead process's.
+      // ponytail: closes this direction only. A generation STARTED under a
+      // running thread turn is still let through until the pipeline's entry
+      // point takes the same lease.
+      const newest = await runs.latestForWorkspace(workspaceId);
+      if (
+        newest &&
+        (newest.status === 'queued' || newest.status === 'running') &&
+        (newest.intent as { source?: unknown } | null)?.source !== 'thread_turn' &&
+        Date.now() - new Date(newest.started_at).getTime() < GENERATION_RUN_LIVE_WINDOW_MS
+      ) {
+        return reply.code(409).send({
+          error: TURN_IN_PROGRESS_CODE,
+          message: 'This workspace is still being generated. Wait for it to finish, or stop it.',
+          activeRun: { runId: newest.id, threadId: newest.thread_id },
+        });
+      }
+
       const runId = randomUUID();
 
-      // ONE STATEMENT OPENS BOTH. `thread_messages.run_id` has a foreign key and
-      // the write order is backwards from what that implies — the user's
-      // message is written now and the `runs` row is only closed at the end of
-      // the turn — so the message insert carries an `ensured_run` CTE that
-      // opens the run it names, `queued`, with this turn's intent on it. T096
-      // found this the hard way: without it the first statement of every turn
-      // dies on the constraint.
-      await threads.insertMessage({
-        threadId: thread.id,
-        workspaceId,
-        role: 'user',
-        content: prompt,
-        runId,
-        intent: { kind: intent, source: 'thread_turn' },
-        // The RESOLVED ids, not the request's. What is on the message is what
-        // the turn was actually given: an id the resolver rejected never
-        // reaches here (the request 404s), and an adopted pending upload has no
-        // id in the request at all.
-        ...(attachmentRecords.length > 0
-          ? { attachments: attachmentRecords.map((a) => a.id) }
-          : {}),
-      });
+      // ONE TURN PER WORKSPACE. Taken LAST of the refusals and before the first
+      // write, so a turn that is refused has left nothing behind — no message,
+      // no queued run. The same thread is refused like any other: the driver
+      // has no way to join a session that is already mid-turn.
+      const claim = await acquireWorkspaceTurnLease(
+        fastify.redis,
+        { workspaceId, runId, threadId: thread.id },
+        fastify.log,
+      );
+      if (!claim.acquired) {
+        return reply.code(409).send({
+          error: TURN_IN_PROGRESS_CODE,
+          message: 'Another turn is already running in this workspace. Wait for it to finish, or stop it.',
+          // The run to watch or cancel. Null only if it ended in the instant
+          // between the refusal and the read — retrying then succeeds.
+          activeRun: claim.holder
+            ? { runId: claim.holder.runId, threadId: claim.holder.threadId }
+            : null,
+        });
+      }
+      const { lease } = claim;
 
-      const { writer } = await openRunStream({
-        redis: fastify.redis,
-        store: eventStore,
-        ttlSeconds: replayTtlSeconds,
-        workspaceId,
-        runId,
-        log: fastify.log,
-      });
+      // WHAT THIS CALLER CAN PAY FOR, as a ceiling on the turn's spend. No
+      // ceiling when the balance is not what limits them: pay-as-you-go bills
+      // the overflow, and flat pricing does not charge by cost at all. A failed
+      // read is also no ceiling — the configured cap still stands, and a
+      // billing hiccup must not shrink somebody's turn to cents.
+      let walletCeiling: number | undefined;
+      try {
+        const subscription = await billing.getActiveSubscription(request.userId!);
+        if (!subscription?.payg_enabled && currentPriceBasis() === 'measured') {
+          walletCeiling = walletCeilingUsd(wallet.total_credits, loadPricingConfigFromEnv());
+        }
+      } catch (err) {
+        request.log.warn({ err, runId }, 'thread_turn_wallet_ceiling_unavailable');
+      }
+
+      // Between the claim and the hand-off to the turn, nothing else will give
+      // the workspace back: a throw here would lock it for a full TTL.
+      let writer: Awaited<ReturnType<typeof openRunStream>>['writer'];
+      try {
+        // ONE STATEMENT OPENS BOTH. `thread_messages.run_id` has a foreign key and
+        // the write order is backwards from what that implies — the user's
+        // message is written now and the `runs` row is only closed at the end of
+        // the turn — so the message insert carries an `ensured_run` CTE that
+        // opens the run it names, `queued`, with this turn's intent on it. T096
+        // found this the hard way: without it the first statement of every turn
+        // dies on the constraint.
+        await threads.insertMessage({
+          threadId: thread.id,
+          workspaceId,
+          role: 'user',
+          content: prompt,
+          runId,
+          intent: { kind: intent, source: 'thread_turn' },
+          // The RESOLVED ids, not the request's. What is on the message is what
+          // the turn was actually given: an id the resolver rejected never
+          // reaches here (the request 404s), and an adopted pending upload has no
+          // id in the request at all.
+          ...(attachmentRecords.length > 0
+            ? { attachments: attachmentRecords.map((a) => a.id) }
+            : {}),
+        });
+
+        ({ writer } = await openRunStream({
+          redis: fastify.redis,
+          store: eventStore,
+          ttlSeconds: replayTtlSeconds,
+          workspaceId,
+          runId,
+          log: fastify.log,
+        }));
+      } catch (err) {
+        await lease.release();
+        throw err;
+      }
 
       // FIRE AND FORGET, deliberately. Awaiting this is the blocking route all
       // over again. `runThreadTurn` never throws — it closes its own run row and
@@ -623,8 +740,41 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
           waitForEngineServices: (host, ports) =>
             fastify.sandboxPipeline.waitForEngineServices(host, ports),
           cancelRegistry: fastify.sandboxPipeline.cancelRegistry,
+          // The cold-session workspace primer's one exec. `makeExec` is the
+          // scrubbed seam (exec-env.ts) and it runs as the workspace user: the
+          // command lists a tenant's files and has no business being root.
+          exec: (containerId, cmd) =>
+            fastify.sandboxPipeline.makeExec(containerId, WORKSPACE_USER)(cmd),
           // T107 — the images and the imported design. Both are OPTIONAL on the
           // driver, so a turn with neither reaches exactly the code T097 wrote.
+          // After a turn that changed files: is the preview still up, and do
+          // the pages still answer. Arrow-wrapped so the pipeline keeps its
+          // `this`; every exec underneath is the scrubbed seam, as the
+          // workspace user. Findings are reported on the run, never fail it.
+          postTurn: {
+            capturePages: (spec) =>
+              capturePagesBeforeTurn(
+                { makeExec: (id, user) => fastify.sandboxPipeline.makeExec(id, user), log: fastify.log },
+                spec,
+              ),
+            ensurePreview: (spec) =>
+              ensurePreviewAfterTurn(
+                { container: fastify.containerService, pipeline: fastify.sandboxPipeline, log: fastify.log },
+                spec,
+              ),
+            runChecks: ({ budgetMs, ...spec }) =>
+              runPostTurnChecks(
+                {
+                  log: fastify.log,
+                  container: fastify.containerService,
+                  makeExec: (id, user) => fastify.sandboxPipeline.makeExec(id, user),
+                  detectWorkspaceStack: (exec, workDir) =>
+                    fastify.sandboxPipeline.detectWorkspaceStack(exec, workDir),
+                  budgetMs,
+                },
+                spec,
+              ),
+          },
           attachments: fastify.attachmentService,
           designBrief: { take: (id: string) => takeDesignBrief(fastify.redis, id) },
         },
@@ -637,6 +787,12 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
           intent,
           platform: 'web',
           writer,
+          // The turn owns the lease from here and releases it on every exit.
+          lease,
+          // A turn with a post-turn phase closes its row before the phase;
+          // charged then, so a restart in the phase does not make it free.
+          onRunClosed: () => runCharge.chargeRun({ runId, actorUserId: request.userId! }),
+          ...(walletCeiling !== undefined ? { walletCeilingUsd: walletCeiling } : {}),
           ...(attachmentRecords.length > 0 ? { attachments: attachmentRecords } : {}),
         },
       )
@@ -653,7 +809,19 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
         //
         // FAILED and CANCELLED runs arrive here too, and are refused inside, so
         // exactly one place in the codebase knows which endings bill.
-        .then(() => runCharge.chargeRun({ runId, actorUserId: request.userId! }))
+        // The rejection arm is for the turn that did not run: `runThreadTurn`
+        // rejecting is a bug, and a bug must not also lock the workspace. It
+        // is NOT a `finally`: a turn that returned has released its own lease,
+        // or is deliberately keeping it over post-turn work still running in
+        // the container, and releasing it here would hand the workspace to the
+        // next turn underneath that work.
+        .then(
+          () => runCharge.chargeRun({ runId, actorUserId: request.userId! }),
+          (err: unknown) => {
+            void lease.release();
+            throw err;
+          },
+        )
         .catch((err: unknown) => {
           fastify.log.error({ err, runId, threadId: thread.id }, 'thread_turn_unhandled');
         });
@@ -786,9 +954,15 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
       const run = await runForCaller(request.params.id, request.userId!);
       if (!run) return reply.code(404).send({ error: 'not_found' });
       if (run.status !== 'queued' && run.status !== 'running') {
-        // Already over. Idempotent rather than an error: a user pressing Stop
-        // twice, or pressing it as the turn lands, is not doing anything wrong.
-        return reply.send({ runId: run.id, status: run.status, cancelled: false });
+        // A run's row closes BEFORE its post-turn phase (preview restart, the
+        // checks), and Stop has to keep working through it: while this run
+        // still holds the workspace's turn slot there is something to stop.
+        const holder = await readWorkspaceTurnHolder(fastify.redis, run.workspace_id);
+        if (holder?.runId !== run.id) {
+          // Already over. Idempotent rather than an error: a user pressing Stop
+          // twice, or pressing it as the turn lands, is not doing anything wrong.
+          return reply.send({ runId: run.id, status: run.status, cancelled: false });
+        }
       }
 
       const signalled = fastify.sandboxPipeline.cancelRegistry.abortLocal(run.id);
@@ -1027,85 +1201,131 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
         const messageId = summary.agentMessageId;
         if (!messageId) return reply.code(409).send({ error: 'run_not_revertable' });
 
-        const agent = await agentForThread(run.workspace_id, run.thread_id);
-        if (!agent) return reply.code(409).send({ error: 'agent_unavailable' });
-        // The run's OWN session, not the thread's current one. They are normally
-        // the same string; they are not when the thread has since started a cold
-        // session, and reverting a message id into a session that never saw it
-        // is how an undo silently does nothing.
-        const sessionId = summary.agentSessionId ?? agent.sessionId;
-
-        const res =
-          direction === 'undo'
-            ? await agent.client.revert(sessionId, messageId)
-            : await agent.client.unrevert(sessionId);
-        if (!res.ok) {
-          if (res.status === 409) return reply.code(409).send({ error: 'agent_session_busy' });
-          fastify.log.error(
-            { runId: run.id, direction, status: res.status },
-            'thread_run_revert_failed',
-          );
-          return reply.code(502).send({ error: 'agent_refused', status: res.status });
+        // A REVERT REWRITES THE WORKTREE, so it takes the workspace's turn slot
+        // like a turn does. The status check above is about THIS run; it says
+        // nothing about another thread's turn editing the same files, or about
+        // a later run of this thread that has answered and is in its post-turn
+        // phase — the session is idle then, so the agent's own busy refusal
+        // does not fire, and the checks would report a tree that is neither
+        // run's. Held for the revert, so a turn cannot start under it either.
+        const claim = await acquireWorkspaceTurnLease(
+          fastify.redis,
+          { workspaceId: run.workspace_id, runId: run.id, threadId: run.thread_id },
+          fastify.log,
+        );
+        if (!claim.acquired) {
+          return reply.code(409).send({
+            error: TURN_IN_PROGRESS_CODE,
+            message: 'A turn is running in this workspace. Wait for it to finish, or stop it.',
+            activeRun: claim.holder,
+          });
         }
+        try {
+          const agent = await agentForThread(run.workspace_id, run.thread_id);
+          if (!agent) return reply.code(409).send({ error: 'agent_unavailable' });
+          // The run's OWN session, not the thread's current one. They are normally
+          // the same string; they are not when the thread has since started a cold
+          // session, and reverting a message id into a session that never saw it
+          // is how an undo silently does nothing.
+          const sessionId = summary.agentSessionId ?? agent.sessionId;
 
-        // What moved, from the agent's own snapshot diff — the only source that
-        // knows, because no tool call happened here to read arguments off.
-        const diff = await agent.client.sessionDiff(sessionId, messageId);
-        const wide = diff.length === 0 ? await agent.client.sessionDiff(sessionId) : diff;
-        const patches = wide
-          .map((entry) => filePatchFromSnapshot(entry))
-          .filter((x): x is NonNullable<typeof x> => x !== null);
-        const files = patches.map((p) => p.path);
-        const additions = patches.reduce((n, p) => n + p.additions, 0);
-        const deletions = patches.reduce((n, p) => n + p.deletions, 0);
+          const res =
+            direction === 'undo'
+              ? await agent.client.revert(sessionId, messageId)
+              : await agent.client.unrevert(sessionId);
+          if (!res.ok) {
+            if (res.status === 409) return reply.code(409).send({ error: 'agent_session_busy' });
+            // 0 = the agent was never reached. An asleep workspace, not a verdict
+            // on the run — and retryable, which the two below are not.
+            if (res.status === 0) return reply.code(409).send({ error: 'agent_unavailable' });
+            // THE AGENT'S 404 IS THE ANSWER, and only its 404. Its sessions live
+            // in its own store, and that store can be younger than the run: the
+            // harness was swapped, or the container was recreated without its
+            // volume. That used to leave here as a 502 `agent_refused` — "the
+            // agent is broken" for what is really "this run's history no longer
+            // exists". A code of its own rather than `run_not_revertable`: that
+            // one means the run never recorded a message; this one means it did
+            // and the snapshots behind it are gone.
+            //
+            // Decided on the STATUS of the revert itself rather than on a probe
+            // beforehand: a probe that reads "not ok" as "gone" turns one 500
+            // from a briefly locked store into "your undo history is gone", which
+            // a user acts on. Anything that is not a 404 stays a retryable 502.
+            if (res.status === 404) {
+              fastify.log.info(
+                { runId: run.id, workspaceId: run.workspace_id, direction, sessionId },
+                'thread_run_revert_session_gone',
+              );
+              return reply.code(409).send({ error: 'run_session_gone' });
+            }
+            fastify.log.error(
+              { runId: run.id, direction, status: res.status },
+              'thread_run_revert_failed',
+            );
+            return reply.code(502).send({ error: 'agent_refused', status: res.status });
+          }
 
-        // Onto the run's stream, continuing its id space. The turn is over, so
-        // nothing else is stamping ids — see `openRunStreamAppender` for why
-        // that makes a second writer legitimate here and nowhere else, and for
-        // why this response carries the whole result as well.
-        const lastSeq = await eventStore.latestSeqForRun(run.id).catch(() => null);
-        const writer = openRunStreamAppender({
-          redis: fastify.redis,
-          store: eventStore,
-          ttlSeconds: replayTtlSeconds,
-          workspaceId: run.workspace_id,
-          runId: run.id,
-          log: fastify.log,
-          startSeq: lastSeq ?? 0,
-        });
-        writer.write(direction === 'undo' ? 'run_reverted' : 'run_restored', {
-          runId: run.id,
-          files,
-          additions,
-          deletions,
-        });
-        for (const patch of patches) {
-          // BOTH events, in that order, for the same reason the turn emits both:
-          // a panel that only knows `file_write` refreshes, and one that knows
-          // `file_patch` can show what changed without fetching.
-          writer.write('file_write', { engine: 'astra', path: patch.path });
-          writer.write('file_patch', { engine: 'astra', ...patch, source: 'revert' });
-        }
+          // What moved, from the agent's own snapshot diff — the only source that
+          // knows, because no tool call happened here to read arguments off.
+          const diff = await agent.client.sessionDiff(sessionId, messageId);
+          const wide = diff.length === 0 ? await agent.client.sessionDiff(sessionId) : diff;
+          const patches = wide
+            .map((entry) => filePatchFromSnapshot(entry))
+            .filter((x): x is NonNullable<typeof x> => x !== null);
+          const files = patches.map((p) => p.path);
+          const additions = patches.reduce((n, p) => n + p.additions, 0);
+          const deletions = patches.reduce((n, p) => n + p.deletions, 0);
 
-        fastify.log.info(
-          {
-            runId: run.id,
+          // Onto the run's stream, continuing its id space. The turn is over, so
+          // nothing else is stamping ids — see `openRunStreamAppender` for why
+          // that makes a second writer legitimate here and nowhere else, and for
+          // why this response carries the whole result as well.
+          const lastSeq = await eventStore.latestSeqForRun(run.id).catch(() => null);
+          const writer = openRunStreamAppender({
+            redis: fastify.redis,
+            store: eventStore,
+            ttlSeconds: replayTtlSeconds,
             workspaceId: run.workspace_id,
-            direction,
-            files: files.length,
+            runId: run.id,
+            log: fastify.log,
+            startSeq: lastSeq ?? 0,
+          });
+          writer.write(direction === 'undo' ? 'run_reverted' : 'run_restored', {
+            runId: run.id,
+            files,
             additions,
             deletions,
-          },
-          'thread_run_reverted',
-        );
-        return reply.send({
-          runId: run.id,
-          direction,
-          files,
-          additions,
-          deletions,
-          patches,
-        });
+          });
+          for (const patch of patches) {
+            // BOTH events, in that order, for the same reason the turn emits both:
+            // a panel that only knows `file_write` refreshes, and one that knows
+            // `file_patch` can show what changed without fetching.
+            writer.write('file_write', { engine: 'astra', path: patch.path });
+            writer.write('file_patch', { engine: 'astra', ...patch, source: 'revert' });
+          }
+
+          fastify.log.info(
+            {
+              runId: run.id,
+              workspaceId: run.workspace_id,
+              direction,
+              files: files.length,
+              additions,
+              deletions,
+            },
+            'thread_run_reverted',
+          );
+          return reply.send({
+            runId: run.id,
+            direction,
+            files,
+            additions,
+            deletions,
+            patches,
+          });
+        } finally {
+          await claim.lease.release();
+        }
       },
     );
   };

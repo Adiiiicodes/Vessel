@@ -139,9 +139,20 @@ export const PLATFORM_ARTIFACT_RULES: readonly PlatformArtifactRule[] = [
     },
     // ── Engine / capture scratch ─────────────────────────────────────────────
     {
-        // opencode's session DB — the whole conversation, including prompts.
+        // The previous (opencode) harness's session DB — the whole conversation,
+        // including prompts. Still on disk in workspaces staged before the
+        // 2026-12-28 harness swap; the current store is `.astra-engine`.
         id: 'opencode-session',
         pattern: /(^|\/)\.opencode\//,
+    },
+    {
+        // The current harness's session store, logs and undo snapshots
+        // (packages/astra; `.astra` is its per-project scratch). Same content as
+        // the rule above — the conversation, prompts included — under the names
+        // it has had since the swap. Without this rule a change-set would
+        // deliver the user's chat history into their repository.
+        id: 'astra-engine-store',
+        pattern: /(^|\/)\.astra(-engine)?\//,
     },
     {
         // The dehydrate scratch copy taken on the way to the project volume.

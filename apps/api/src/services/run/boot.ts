@@ -84,6 +84,24 @@ export type BootDeps = Pick<
  * `workDir` is the app workspace to boot from: `/app` for a single-engine run,
  * `/app/website` for the web app of a dual web+mobile run. Defaults to `/app`.
  */
+/**
+ * The web lane's "kill whatever dev server is squatting the port" command.
+ *
+ * It used to end in a bare `pkill -9 node`. That was safe while the in-container
+ * agent ran on Bun. The agent is now a NODE process (packages/astra,
+ * `node /opt/vessel-agent/dist/main.js serve`) running as the same user, so the
+ * blanket kill took the agent down with the dev server: on a first boot that
+ * costs a restart, and on a forced restart after a turn it would kill the agent
+ * mid-conversation. Node processes are still swept, one by one, and the one
+ * whose command line is the harness is spared.
+ */
+export const AGENT_HARNESS_DIR = '/opt/vessel-agent/';
+export const WEB_LANE_KILL_CMD =
+  'pkill -9 -f next 2>/dev/null; pkill -9 -f vite 2>/dev/null; pkill -9 -f expo 2>/dev/null; ' +
+  `for p in $(pgrep -x node 2>/dev/null); do ` +
+  `tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q '${AGENT_HARNESS_DIR}' || kill -9 "$p" 2>/dev/null; ` +
+  'done; true';
+
 export async function bootPreviewBestEffort(
   deps: BootDeps,
   containerId: string,
@@ -440,7 +458,8 @@ export async function bootPreviewBestEffort(
   // Kill any dev server the engine left running — Anton/Dax boot one during
   // codegen to self-verify, and a leftover would squat the preview port so
   // core-services' own server can't bind and we'd poll a stale, broken build.
-  // `pkill -9 node` (run as the engine user) covers next/vite AND expo/metro.
+  // The node sweep (run as the engine user) covers next/vite AND expo/metro, and
+  // spares the agent harness — see WEB_LANE_KILL_CMD.
   //
   // MOBILE LANE: this blanket kill is FATAL here. The dual mobile boot runs
   // AFTER the website's dev server is already live on :3000, and `pkill -9 node`
@@ -463,7 +482,7 @@ export async function bootPreviewBestEffort(
       ? `pkill -TERM -f 'dev-server.sh ${workDir} ' 2>/dev/null; sleep 1; ` +
           `pkill -9 -f 'dev-server.sh ${workDir} ' 2>/dev/null; ` +
           `pkill -9 -f 'expo start --web --port ${internalPort}' 2>/dev/null; true`
-      : 'pkill -9 -f next 2>/dev/null; pkill -9 -f vite 2>/dev/null; pkill -9 -f expo 2>/dev/null; pkill -9 node 2>/dev/null; true',
+      : WEB_LANE_KILL_CMD,
   );
   // Deterministically install every bare import the app actually uses but that
   // isn't in node_modules (e.g. a frontend run that imports `zustand` but never

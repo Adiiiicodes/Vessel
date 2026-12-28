@@ -12,6 +12,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 
+import { shellCmd } from './exec-env.js';
 import { ContainerService } from './container.service.js';
 import { WORKSPACE_USER } from './pipeline.service.js';
 import {
@@ -26,11 +27,14 @@ interface ExecSpy {
 
 /** Minimal dockerode double: records the exec spec and returns an empty stream. */
 function makeDocker(spy: ExecSpy): unknown {
+  // `once` + `destroy`: the exec is bounded now (bounded-exec.ts), which
+  // listens once and destroys the stream when it is done with it.
   const stream = {
-    on: (event: string, cb: () => void) => {
+    once: (event: string, cb: () => void) => {
       if (event === 'end') setImmediate(cb);
       return stream;
     },
+    destroy: () => undefined,
   };
   const container = {
     id: 'cid',
@@ -65,7 +69,8 @@ describe('ContainerService.execCaptureAsUser (FIX-P3b clone identity)', () => {
     await svc.execCaptureAsUser('cid', WORKSPACE_USER, 'git clone https://x /app');
 
     expect(spy.spec?.User).toBe(WORKSPACE_USER);
-    expect(spy.spec?.Cmd).toEqual(['sh', '-c', 'git clone https://x /app']);
+    // Scrubbed (exec-env.ts): a clone runs the repo's own git config and hooks.
+    expect(spy.spec?.Cmd).toEqual(shellCmd('git clone https://x /app'));
   });
 
   // The default exec is what made the clone root-owned in the first place; it

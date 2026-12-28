@@ -248,6 +248,13 @@ export interface AppConfig {
     gvisorRuntimeName: string;     // empty string = skip runtime flag (dev)
     seccompProfilePath: string;    // empty string = skip seccomp flag
     apparmorProfileName: string;   // empty string = skip apparmor flag
+    /** Refuse to launch when a configured isolation layer is missing on the host (default: degrade loudly). */
+    isolationStrict: boolean;
+    /** Limits beyond memory/CPU — see services/sandbox/container-limits.ts. 0 = that limit off. */
+    pidsLimit: number;
+    fsizeLimitMb: number;
+    nofileLimit: number;
+    diskQuota: string;             // empty string = no writable-layer quota
     coreServicesUrl: string;
     backendPortMin: number;
     backendPortMax: number;
@@ -439,6 +446,14 @@ export interface AppConfig {
     opencodeDb: string;
     /** Harness feature overrides (ASTRA_FEATURES in the container). Empty = the sealed config's defaults. */
     features: string;
+    /**
+     * Whether workspace containers call the model through this API's LLM gateway
+     * (services/llm-gateway) with a per-container token, instead of holding the
+     * provider key. `llmGatewayUrl` is this API's origin as a sandbox reaches it;
+     * blank (the default) means the gateway is not used.
+     */
+    llmGatewayEnabled: boolean;
+    llmGatewayUrl: string;
     /**
      * Enforce, host-side, that the generated app typechecks, builds and serves
      * before the preview is shown. False ⇒ verification is left to the model.
@@ -655,6 +670,11 @@ export const config = {
     gvisorRuntimeName: env.GVISOR_RUNTIME_NAME,
     seccompProfilePath: env.SECCOMP_PROFILE_PATH,
     apparmorProfileName: env.APPARMOR_PROFILE_NAME,
+    isolationStrict: env.SANDBOX_ISOLATION_STRICT === 'true',
+    pidsLimit: parseInt(env.SANDBOX_PIDS_LIMIT, 10),
+    fsizeLimitMb: parseInt(env.SANDBOX_FSIZE_LIMIT_MB, 10),
+    nofileLimit: parseInt(env.SANDBOX_NOFILE_LIMIT, 10),
+    diskQuota: env.SANDBOX_DISK_QUOTA,
     coreServicesUrl: env.CORE_SERVICES_URL,
     backendPortMin: parseInt(env.BACKEND_PORT_MIN, 10),
     backendPortMax: parseInt(env.BACKEND_PORT_MAX, 10),
@@ -768,6 +788,9 @@ export const config = {
     safetyClassifierModel: env.VESSEL_AGENT_SAFETY_CLASSIFIER_MODEL,
     opencodeDb: env.VESSEL_AGENT_OPENCODE_DB,
     features: env.VESSEL_AGENT_FEATURES,
+    // Anything but an explicit 'false' is on: a typo must not put the key back.
+    llmGatewayEnabled: env.VESSEL_AGENT_LLM_GATEWAY_ENABLED.trim().toLowerCase() !== 'false',
+    llmGatewayUrl: env.VESSEL_AGENT_LLM_GATEWAY_URL,
     // Default-ON: shipping a preview we never checked is the behaviour this
     // replaces, so the opt-out has to be explicit.
     cleanBuildGate: env.VESSEL_AGENT_CLEAN_BUILD_GATE !== 'false',

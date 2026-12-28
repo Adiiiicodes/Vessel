@@ -383,4 +383,24 @@ export class ThreadsRepository {
     );
     return rows;
   }
+
+  /**
+   * A thread's NEWEST messages, returned oldest first.
+   *
+   * Not `listMessages` with a smaller limit: that one orders ascending and
+   * limits, so on a long thread it answers with the OLDEST rows — right for a
+   * panel that pages forward, and exactly wrong for the cold-start recap
+   * (`run/thread-turn.ts`), which would brief the agent on how the conversation
+   * began and omit everything the user said last.
+   */
+  async listRecentMessages(threadId: string, limit: number): Promise<ThreadMessageRow[]> {
+    const { rows } = await this.db.query<ThreadMessageRow>(
+      `SELECT * FROM thread_messages
+        WHERE thread_id = $1
+        ORDER BY created_at DESC
+        LIMIT $2`,
+      [threadId, limit],
+    );
+    return rows.reverse();
+  }
 }

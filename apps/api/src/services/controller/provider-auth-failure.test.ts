@@ -103,7 +103,12 @@ describe('a turn whose only output was its error', () => {
     // The terminal really did arrive. That is the point: before the fix this
     // alone decided the outcome.
     expect(res.sawTerminal).toBe(true);
-    expect(res.errorMessage).toBe('User not found.');
+    // Recognised as the provider rejecting OUR key, and reported in fixed
+    // public copy: `errorMessage` is what the run row and the panel show, and
+    // OpenRouter's own sentence reads to a user as a problem with THEIR account.
+    expect(res.providerFailure).toMatchObject({ kind: 'authentication', code: 'provider_authentication', retryable: false });
+    expect(res.errorMessage).toBe(res.providerFailure?.message);
+    expect(res.errorMessage).not.toContain('User not found');
     expect(res.spentUsd).toBe(0);
     expect(res.tokens.input + res.tokens.output).toBe(0);
 
@@ -119,7 +124,8 @@ describe('a turn whose only output was its error', () => {
     expect(verdict.status).toBe('failed');
     expect(verdict.terminationReason).toBe('failed_engine');
     expect(verdict.event).toBe('run_error');
-    expect(verdict.errorCode).toBe('engine_failed');
+    // The driver's own code, not the generic one an engine crash gets.
+    expect(verdict.errorCode).toBe('provider_authentication');
 
     // `RunChargeService.BILLABLE_STATUSES` is {succeeded, succeeded_with_warnings}.
     expect(['succeeded', 'succeeded_with_warnings']).not.toContain(verdict.status);
@@ -145,6 +151,7 @@ describe('a turn whose only output was its error', () => {
     expect(res.errorMessage).toBe('rate limited');
     expect(res.spentUsd).toBeGreaterThan(0);
     expect(res.outcome).toBe('completed');
+    expect(res.providerFailure).toBeNull();
   });
 });
 

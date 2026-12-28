@@ -761,7 +761,9 @@ describe('runAstraOverHttp', () => {
    */
   it('takes the turn s prose off the stream', async () => {
     const script: AstraEvent[] = [
-      { type: 'message.updated', properties: { sessionID: 'ses_test' } },
+      // The role is what makes the text the AGENT's: the driver relays and
+      // keeps a text part only for a message known to be an assistant message.
+      { type: 'message.updated', properties: { sessionID: 'ses_test', info: { id: 'msg_1', role: 'assistant' } } },
       {
         type: 'message.part.updated',
         properties: {
@@ -788,6 +790,10 @@ describe('runAstraOverHttp', () => {
     const res = await runAstraOverHttp(baseSpec({ noProgressMs: 400 }), {
       makeClient: () =>
         fakeTimedClient(async (emit) => {
+          emit({
+            type: 'message.updated',
+            properties: { sessionID: 'ses_test', info: { id: 'msg_1', role: 'assistant' } },
+          });
           emit({
             type: 'message.part.updated',
             properties: {

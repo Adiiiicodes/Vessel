@@ -68,6 +68,18 @@ describe('isPlatformArtifact', () => {
         expect(isPlatformArtifact('website/packages/api/.vessel-motion')).toBe(true);
     });
 
+    // The session store moved from `.opencode` to `.astra-engine` at the harness
+    // swap; a rule naming only the old directory delivers the user's chat history.
+    it('drops the agent store under its old and current names, and nothing that merely resembles them', () => {
+        for (const p of ['.opencode/opencode.db', '.astra-engine/astra.db', 'mobile-app/.astra-engine/snapshots/1/a.ts', '.astra/plans/p.md']) {
+            expect(isPlatformArtifact(p), `expected ${p} to be dropped`).toBe(true);
+        }
+        expect(platformArtifactRuleFor('.astra-engine/astra.db')).toBe('astra-engine-store');
+        for (const p of ['src/.astra-engineering/notes.md', 'src/astra/index.ts', 'docs/.astra.md']) {
+            expect(isPlatformArtifact(p), `expected ${p} to be delivered`).toBe(false);
+        }
+    });
+
     it('matches a path SEGMENT, never a substring of a filename', () => {
         // `.dev-server.sup.lock` is a directory, so its children match too...
         expect(isPlatformArtifact('frontend/.dev-server.sup.lock/pid')).toBe(true);

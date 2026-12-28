@@ -152,9 +152,10 @@ export async function apiFetch<T = unknown>(path: string, init: RequestInit = {}
  * (`/opt/resources/templates/<id>/node_modules`, read-only, shared): the slashed
  * pattern would miss it and git would happily record the link.
  *
- * `.opencode` is on the list because the agent's own session database and — as
- * of this task — its snapshot store live there, inside `/app` so they survive a
- * resume. A workspace that committed its own undo history into the history it
+ * `.astra-engine` is on the list because the agent's own session database and
+ * its snapshot store live there, inside `/app` so they survive a resume;
+ * `.opencode` is where the previous harness kept the same two things, and stays
+ * listed for workspaces staged before the 2026-12-28 swap. A workspace that committed its own undo history into the history it
  * can undo would be a loop with no bottom.
  */
 export const WORKSPACE_GITIGNORE = [
@@ -857,7 +858,7 @@ export async function stageImportedRepository(
   args.run.onChunk?.(`[import] cloning ${source.repoFullName}@${branch}\n`);
 
   // /app must be EMPTY for a clone, and a warm container's /app is not: the
-  // agent's own boot creates `/app/.opencode` there. `resetAppDir` sweeps as
+  // agent's own boot creates `/app/.astra-engine` there. `resetAppDir` sweeps as
   // both root and the workspace user, which a plain `rm` as root cannot do —
   // the sandbox drops CAP_DAC_OVERRIDE.
   await deps.container.resetAppDir(containerId);

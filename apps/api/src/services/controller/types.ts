@@ -1,6 +1,7 @@
-// Controller types — the Astra (opencode) drive layer.
+// Controller types — the Astra drive layer. "opencode" in identifiers here is
+// the previous harness's name; the agent is packages/astra since 2026-12-28.
 //
-// The Controller drives `opencode serve` over localhost HTTP inside the warm
+// The Controller drives the agent harness over HTTP inside the warm
 // container. It OWNS everything the harness does not: safety gate, spend
 // watchdog, secret scan, event-map, session persistence. See Astra_Plan.md §4/§6.
 //
@@ -9,6 +10,7 @@
 // V1 gives a blocking prompt, a real `session.status: idle`, and real cost (V2
 // hardcodes cost:0). We meter tokens ourselves regardless (D9).
 
+import type { ProviderFailure } from './provider-failure.js';
 import type { FastifyBaseLogger } from 'fastify';
 
 /** A project targets exactly one platform (D3). */
@@ -187,6 +189,54 @@ export interface AstraRunSpec {
    * to change files — build and the gate repairs — pass it.
    */
   noWriteProgressMs?: number | undefined;
+  /**
+   * The user's OWN words for this turn, unwrapped — no preamble, recap or
+   * context blocks. Restated at the top of every truncation continuation (see
+   * `request-anchor.ts`). Absent ⇒ the driver anchors on `prompt` itself, whose
+   * tail is where a thread turn's rendered prompt carries the user's message.
+   */
+  userRequest?: string | undefined;
+  /**
+   * Consecutive provider failures (engine retries) that end the turn, and how
+   * long the streak must have lasted. Absent ⇒ the driver's defaults (3 over
+   * two minutes); 0 disables the arm. See `BreachReason` → `provider_failures`.
+   */
+  maxConsecutiveProviderFailures?: number | undefined;
+  providerFailureWindowMs?: number | undefined;
+}
+
+/**
+ * What the harness's in-session checks reported this turn, folded from its
+ * `astra.verify` (typecheck/build, `guard.verify`) and `astra.acceptance` events.
+ *
+ * ALL ZERO MEANS "NEVER RAN", NOT "PASSED": the gate only runs after a turn
+ * that wrote something, so a chat turn, a read-only turn and a workspace with
+ * no checks declared all land there. A caller that reads `failed === 0` as a
+ * green build is reporting a check nobody ran.
+ */
+export interface AstraVerification {
+  verify: {
+    runs: number;
+    passed: number;
+    failed: number;
+    maxRound: number;
+    /** Rounds exhausted with a check still failing — the turn ended on a broken build. */
+    giveUps: number;
+    /** Names of the checks that failed at least once, in first-seen order. */
+    failedChecks: string[];
+    autofixResolved: number;
+    autofixReverted: number;
+  };
+  acceptance: {
+    runs: number;
+    passed: number;
+    failed: number;
+    maxRound: number;
+    giveUps: number;
+    /** Unmet count of the LAST acceptance run (a level, not a sum). */
+    unmet: number;
+    firsts: string[];
+  };
 }
 
 /** Result of one driven Astra turn. Superset of EngineHttpResult so a pipeline
@@ -321,6 +371,40 @@ export interface AstraRunResult {
    * answers 204 with no body.
    */
   promptMessageId: string | null;
+  /** In-session verify / acceptance outcomes — see `AstraVerification`. */
+  verification: AstraVerification;
+  /**
+   * How full the session's context is after this turn: the prompt occupancy of
+   * the last METERED call (`contextTokensFromCalls`). 0 ⇒ unknown, which
+   * session reuse treats as "no headroom". Persist this, not a figure re-derived
+   * from `calls[last]` — an aborted final step carries zero tokens.
+   */
+  contextTokens: number;
+  /**
+   * Set when the MODEL PROVIDER is what stopped the turn: a rejected key, an
+   * empty balance, or an outage the engine could not retry its way out of.
+   * null on every other turn, including one that hit a provider error and then
+   * recovered.
+   *
+   * `code` is stable and is what to branch and alert on; `message` is fixed
+   * public copy. When this is set `errorMessage` carries that same public
+   * sentence — the provider's own text reaches the server log and nothing else,
+   * because it is not ours to vouch for and has carried key fragments before.
+   *
+   * Optional in the type only so a hand-built fixture still compiles; the
+   * driver always sets it.
+   */
+  providerFailure?: ProviderFailure | null;
+  /**
+   * The driver asked the engine to stop this turn and could NOT confirm that it
+   * did (the abort was refused, or the session was still busy afterwards).
+   *
+   * A cancelled or timed-out turn whose session is still running is still
+   * WRITING FILES. A caller about to undo the turn, or start another one in the
+   * same workspace, must not read `cancelled` as "nothing is touching the
+   * worktree" when this is true. Optional for the same reason as above.
+   */
+  abortUnconfirmed?: boolean;
 }
 
 /** Zero-value token accumulator. */

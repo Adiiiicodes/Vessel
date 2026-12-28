@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   buildOpencodeConfig,
   buildOpencodeConfigContent,
+  ANSWER_AGENT,
   modelForAgent,
 } from './opencode-config.js';
 
@@ -352,6 +353,47 @@ describe('modelForAgent (shared by the config writer and the ledger)', () => {
   it('falls back to the build model when no planner is configured', () => {
     expect(modelForAgent('plan', { model: 'build-model' })).toBe('build-model');
   });
+
+  it('prices the answer agent as the model its config entry pins', () => {
+    expect(modelForAgent(ANSWER_AGENT, refs)).toBe('planner-model');
+    expect(modelForAgent(ANSWER_AGENT, { model: 'build-model' })).toBe('build-model');
+  });
+});
+
+// A thread's question turn used to run as `plan`, whose read-only rules are
+// NATIVE ones — and the top-level `edit: 'allow'` in this same config merges
+// after native rules and beats them. Only a per-agent block merges later still.
+describe('the read-only answer agent', () => {
+  const answerOf = (plannerModel?: string): Record<string, unknown> =>
+    (
+      buildOpencodeConfig({
+        model: 'openrouter/deepseek/deepseek-v4-pro',
+        smallModel: 'openrouter/deepseek/deepseek-v4-flash',
+        plannerModel,
+      })['agent'] as Record<string, Record<string, unknown>>
+    )[ANSWER_AGENT]!;
+
+  it('denies, at the AGENT level, every tool that can change the workspace', () => {
+    expect(answerOf()['permission']).toMatchObject({
+      edit: 'deny',
+      bash: 'deny',
+      // A subagent runs under its own rules: `general` edits, `explore` has bash.
+      task: 'deny',
+      webfetch: 'deny',
+      question: 'deny',
+    });
+  });
+
+  it('is a hidden primary agent, so build is never offered it as a subagent', () => {
+    expect(answerOf()).toMatchObject({ mode: 'primary', hidden: true });
+  });
+
+  it('pins its model — the planner when there is one, else the build model', () => {
+    expect(answerOf()['model']).toBe('openrouter/deepseek/deepseek-v4-pro');
+    expect(answerOf('openrouter/anthropic/claude-sonnet-4')['model']).toBe(
+      'openrouter/anthropic/claude-sonnet-4',
+    );
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -430,13 +472,13 @@ describe('flag on ⇒ the DeepInfra provider block', () => {
     expect(provider.deepinfra.npm).toBe('@ai-sdk/openai-compatible');
   });
 
-  // THE SINGLE EASIEST THING TO GET WRONG HERE. `@ai-sdk/deepinfra` builds every
-  // request URL as `${baseURL}/openai${path}`. Handing it the `/openai` suffix
-  // yields `/v1/openai/openai/chat/completions` and 404s every turn — a failure
-  // that only appears after a warm container exists and a user is watching.
-  it('pins the base URL WITHOUT /openai, because the SDK appends it', () => {
-    expect(provider.deepinfra.api).toBe('https://api.deepinfra.com/v1');
-    expect(provider.deepinfra.api).not.toContain('/openai');
+  // `@ai-sdk/openai-compatible` calls `${baseURL}/chat/completions` and appends
+  // nothing else — the `/openai` that `@ai-sdk/deepinfra` used to add is gone
+  // with that package. Without it here every turn goes to `/v1/chat/completions`,
+  // a failure that only appears after a warm container exists and a user is
+  // watching.
+  it('pins the base URL WITH /openai, because the generic SDK does not append it', () => {
+    expect(provider.deepinfra.api).toBe('https://api.deepinfra.com/v1/openai');
   });
 
   it('maps model, small_model and BOTH agents to DeepInfra ids', () => {
@@ -514,5 +556,33 @@ describe('flag on ⇒ the DeepInfra provider block', () => {
         ROUTE_ON,
       ),
     ).toThrow(/no DeepInfra mapping/);
+  });
+});
+
+// The provider key stays on the host: the container calls the API's LLM gateway
+// with a token, so the sealed base URL has to be the gateway's (services/llm-gateway).
+describe('llmGatewayBase ⇒ the provider base URL is the host gateway', () => {
+  const input = {
+    model: 'openrouter/deepseek/deepseek-v4-pro',
+    smallModel: 'openrouter/deepseek/deepseek-v4-flash',
+  };
+  const gateway = 'http://api:3000/internal/agent-llm';
+  type Block = { api: string; npm: string; env: string[]; models: unknown };
+
+  it('points OpenRouter at the gateway and changes nothing else', () => {
+    const direct = (buildOpencodeConfig(input, {})['provider'] as { openrouter: Block }).openrouter;
+    const viaGateway = (buildOpencodeConfig({ ...input, llmGatewayBase: gateway }, {})['provider'] as { openrouter: Block }).openrouter;
+    expect(viaGateway.api).toBe('http://api:3000/internal/agent-llm/openrouter');
+    expect({ ...viaGateway, api: direct.api }).toEqual(direct);
+  });
+
+  it('points DeepInfra at the gateway under its own provider id', () => {
+    const provider = buildOpencodeConfig({ ...input, llmGatewayBase: gateway }, { DEEPINFRA_ENABLED: 'true' })['provider'] as { deepinfra: Block };
+    expect(provider.deepinfra.api).toBe('http://api:3000/internal/agent-llm/deepinfra');
+    expect(provider.deepinfra.env).toEqual(['DEEPINFRA_API_KEY']);
+  });
+
+  it('emits the same config as before when no gateway is given', () => {
+    expect(buildOpencodeConfigContent({ ...input, llmGatewayBase: undefined }, {})).toBe(buildOpencodeConfigContent(input, {}));
   });
 });

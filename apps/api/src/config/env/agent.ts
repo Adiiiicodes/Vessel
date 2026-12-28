@@ -145,6 +145,21 @@ export const agentEnvSchema = {
    * object. Reaches only containers created afterwards.
    */
   VESSEL_AGENT_FEATURES: Type.String({ default: '' }),
+  // LLM GATEWAY — keeps the provider key out of workspace containers. A
+  // container is given a token only it can use and calls the model through
+  // `POST /internal/agent-llm/...` on this API, which holds the real key
+  // (services/llm-gateway). Used only when VESSEL_AGENT_LLM_GATEWAY_URL is set;
+  // 'false' here goes back to injecting the real key whatever the URL says, as
+  // does a missing INTERNAL_SHARED_SECRET (nothing to mint from).
+  VESSEL_AGENT_LLM_GATEWAY_ENABLED: Type.String({ default: 'true' }),
+  // This API's origin as a SANDBOX reaches it (compose: http://api:3000) — not
+  // the public URL: the gateway refuses anything that arrived through the edge.
+  // NO DEFAULT, on purpose. Nothing can check from here that a sandbox reaches
+  // the address, and when it does not (API run on the host; a firewall that
+  // only lets sandboxes reach Squid) every model call fails to connect, which
+  // the harness retries without limit: the turn spins instead of failing.
+  // Blank = containers hold the real key, with the launcher's warning.
+  VESSEL_AGENT_LLM_GATEWAY_URL: Type.String({ default: '' }),
   // CLEAN-BUILD GATE — host-side proof that the generated app compiles and
   // serves before the user is shown a preview. Set 'false' to fall back to the
   // model's own honour-system verification (the pre-gate behaviour).

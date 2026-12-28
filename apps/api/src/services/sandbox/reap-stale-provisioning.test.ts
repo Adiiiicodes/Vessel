@@ -19,6 +19,8 @@ function makeService(
   opts?: { remove?: MockInstance },
 ): { svc: ContainerService; query: MockInstance; transitionSpy: MockInstance; release: MockInstance; remove: MockInstance } {
   const query = vi.fn().mockImplementation((sql: string) => {
+    // No live run: the guard in front of every automatic stop/remove asks first.
+    if (/FROM runs/.test(sql)) return Promise.resolve({ rowCount: 0, rows: [] });
     if (/status = 'provisioning'/.test(sql)) {
       return Promise.resolve({ rowCount: rows.length, rows });
     }

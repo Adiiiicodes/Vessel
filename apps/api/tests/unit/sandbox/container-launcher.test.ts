@@ -12,6 +12,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type Dockerode from 'dockerode';
 import { ContainerLauncher } from '../../../src/services/sandbox/container-launcher.js';
 import type { AppConfig } from '../../../src/config/app.config.js';
+import { readFile } from 'node:fs/promises';
+import { EXEC_SCRUBBED_ENV_NAMES } from '../../../src/services/sandbox/exec-env.js';
+import type { IsolationProbeDeps } from '../../../src/services/sandbox/sandbox-isolation.js';
 
 // launch() reads the seccomp profile from disk (seccompProfilePath). That host
 // file (/etc/microdolphin/seccomp.json) is only present on B8-provisioned Linux
@@ -20,6 +23,8 @@ import type { AppConfig } from '../../../src/config/app.config.js';
 // the JSON inline and never hit this.
 vi.mock('node:fs/promises', () => ({
   readFile: vi.fn().mockResolvedValue('{"defaultAction":"SCMP_ACT_ALLOW"}'),
+  // The default host probe checks the seccomp profile path with access().
+  access: vi.fn().mockResolvedValue(undefined),
 }));
 
 function makeConfig(overrides?: Partial<AppConfig['docker']>): AppConfig {
@@ -219,6 +224,64 @@ describe('ContainerLauncher.buildCreateOptions', () => {
     expect(opts.HostConfig?.SecurityOpt).toEqual(['no-new-privileges']);
   });
 
+  // ── Limits beyond memory and CPU (container-limits.ts) ────────────────────
+  it('bounds pids, ulimits and swap by default', () => {
+    const { docker } = makeMockDocker();
+    const hc = new ContainerLauncher(docker, makeConfig()).buildCreateOptions(SPEC).HostConfig;
+
+    expect(hc?.PidsLimit).toBe(4096);
+    // Equal to Memory = no swap. Docker's default is 2x Memory, which lets a
+    // container at its cap push the HOST into swap instead of being OOM-killed.
+    expect(hc?.MemorySwap).toBe(hc?.Memory);
+    expect(hc?.Ulimits).toEqual([
+      { Name: 'core', Soft: 0, Hard: 0 },
+      { Name: 'nofile', Soft: 65536, Hard: 65536 },
+      { Name: 'fsize', Soft: 4096 * 1024 * 1024, Hard: 4096 * 1024 * 1024 },
+    ]);
+    // Opt-in only: Docker rejects the create on a storage driver that cannot enforce it.
+    expect(hc?.StorageOpt).toBeUndefined();
+  });
+
+  // Tenant code shares the agent's uid and can write to the container's stdout
+  // through /proc/<pid>/fd/1; dockerd stores that on the host with no cap unless
+  // the container asks for rotation.
+  it('caps the container log dockerd keeps on the host', () => {
+    const { docker } = makeMockDocker();
+    const hc = new ContainerLauncher(docker, makeConfig()).buildCreateOptions(SPEC).HostConfig;
+    expect(hc?.LogConfig).toEqual({ Type: 'json-file', Config: { 'max-size': '10m', 'max-file': '3' } });
+  });
+
+  it('applies configured limit overrides', () => {
+    const { docker } = makeMockDocker();
+    const hc = new ContainerLauncher(
+      docker,
+      makeConfig({ pidsLimit: 256, nofileLimit: 1024, fsizeLimitMb: 0, diskQuota: '10G' }),
+    ).buildCreateOptions(SPEC).HostConfig;
+
+    expect(hc?.PidsLimit).toBe(256);
+    expect(hc?.Ulimits).toEqual([
+      { Name: 'core', Soft: 0, Hard: 0 },
+      { Name: 'nofile', Soft: 1024, Hard: 1024 },
+    ]);
+    expect(hc?.StorageOpt).toEqual({ size: '10G' });
+  });
+
+  // A host `docker exec` inherits everything below, so every secret-shaped name
+  // the launcher injects must be on the exec scrub list (exec-env.ts) — this is
+  // the test that fails when someone adds a key here and forgets it there.
+  it('injects no secret-shaped variable the exec scrub does not know', () => {
+    const { docker } = makeMockDocker();
+    const cfg = makeConfig();
+    (cfg as { llmRoute?: string }).llmRoute = 'deepinfra';
+    (cfg.agent as { exaApiKey?: string }).exaApiKey = 'exa-test';
+    const names = (new ContainerLauncher(docker, cfg).buildCreateOptions(SPEC).Env ?? []).map(
+      (e) => e.split('=')[0]!,
+    );
+    const secretShaped = names.filter((n) => /(KEY|TOKEN|SECRET|PASSWORD|DSN)$/.test(n));
+    expect(secretShaped).toContain('OPENROUTER_API_KEY');
+    for (const name of secretShaped) expect(EXEC_SCRUBBED_ENV_NAMES, name).toContain(name);
+  });
+
   it('locks the agent to its workspace, and leaves a warm-pool build open', async () => {
     const { configureAgentAuth, agentPassword } = await import('../../../src/utils/agent-auth.util.js');
     configureAgentAuth('test-secret');
@@ -326,6 +389,72 @@ describe('ContainerLauncher.buildCreateOptions', () => {
     }
   });
 
+  // Audit 2026-12-28 item 4: with the gateway on, a workspace's environment
+  // carries a token only that container can spend, and no provider key at all.
+  describe('LLM gateway', () => {
+    const gatewayConfig = (docker?: Partial<AppConfig['docker']>): AppConfig => {
+      const cfg = makeConfig(docker);
+      Object.assign(cfg.agent, { llmGatewayEnabled: true, llmGatewayUrl: 'http://api:3000' });
+      return cfg;
+    };
+    const envOf = (cfg: AppConfig, log?: { warn: ReturnType<typeof vi.fn> }): Record<string, string> =>
+      Object.fromEntries(
+        (new ContainerLauncher(makeMockDocker().docker, cfg, log as never).buildCreateOptions(SPEC).Env ?? []).map((e) => {
+          const at = e.indexOf('=');
+          return [e.slice(0, at), e.slice(at + 1)];
+        }),
+      );
+
+    it('injects the container token under the key name, and the real key nowhere', async () => {
+      const { llmGatewayToken } = await import('../../../src/services/llm-gateway/token.js');
+      const log = { warn: vi.fn() };
+      const env = envOf(gatewayConfig(), log);
+      expect(env['OPENROUTER_API_KEY']).toBe(llmGatewayToken(SPEC.containerId, 'internal-sekret'));
+      expect(Object.values(env).join('\n')).not.toContain('sk-or-test');
+      const sealed = JSON.parse(env['ASTRA_CONFIG_CONTENT']!) as { provider: { openrouter: { api: string; env: string[] } } };
+      expect(sealed.provider.openrouter.api).toBe('http://api:3000/internal/agent-llm/openrouter');
+      expect(sealed.provider.openrouter.env).toEqual(['OPENROUTER_API_KEY']);
+      // through Squid the gateway would see Squid's address and refuse
+      expect(env['NO_PROXY']!.split(',')).toContain('api');
+      expect(log.warn).not.toHaveBeenCalled();
+    });
+
+    it('gives each container its own token', () => {
+      const launcher = new ContainerLauncher(makeMockDocker().docker, gatewayConfig());
+      const keyOf = (containerId: string): string | undefined =>
+        launcher.buildCreateOptions({ ...SPEC, containerId }).Env?.find((e) => e.startsWith('OPENROUTER_API_KEY='));
+      expect(keyOf('ctr-one')).not.toBe(keyOf('ctr-two'));
+    });
+
+    it('puts the token under DEEPINFRA_API_KEY too on that route', () => {
+      const cfg = gatewayConfig();
+      (cfg as { llmRoute?: string }).llmRoute = 'deepinfra';
+      const env = envOf(cfg);
+      expect(env['DEEPINFRA_API_KEY']).toBe(env['OPENROUTER_API_KEY']);
+      expect(env['DEEPINFRA_API_KEY']).not.toBe('sk-or-test');
+    });
+
+    it.each([
+      ['the flag is off', (c: AppConfig) => Object.assign(c.agent, { llmGatewayEnabled: false })],
+      ['there is no secret to mint a token from', (c: AppConfig) => Object.assign(c.internal, { sharedSecret: '' })],
+      ['sandboxes publish host ports', (c: AppConfig) => Object.assign(c.docker, { publishHostPorts: true })],
+    ])('injects the real key, and says so once, when %s', (_why, off) => {
+      const cfg = gatewayConfig();
+      off(cfg);
+      const log = { warn: vi.fn() };
+      const launcher = new ContainerLauncher(makeMockDocker().docker, cfg, log as never);
+      const first = launcher.buildCreateOptions(SPEC);
+      launcher.buildCreateOptions(SPEC);
+      expect(first.Env).toContain('OPENROUTER_API_KEY=sk-or-test');
+      const sealed = JSON.parse(first.Env!.find((e) => e.startsWith('ASTRA_CONFIG_CONTENT='))!.slice('ASTRA_CONFIG_CONTENT='.length)) as {
+        provider: { openrouter: { api: string } };
+      };
+      expect(sealed.provider.openrouter.api).toBe('https://openrouter.ai/api/v1');
+      expect(log.warn).toHaveBeenCalledTimes(1);
+      expect(String(log.warn.mock.calls[0]![1])).toContain('llm_provider_key_in_container');
+    });
+  });
+
   it('omits OPENROUTER_API_KEY when unconfigured', () => {
     const { docker } = makeMockDocker();
     const cfg = makeConfig();
@@ -382,6 +511,86 @@ describe('ContainerLauncher.launch', () => {
     await expect(launcher.launch(SPEC)).rejects.toThrow('start boom');
     expect(mocks.getContainer).toHaveBeenCalledWith('docker-id-1');
     expect(mocks.remove).toHaveBeenCalledWith({ force: true });
+  });
+
+  // ── Isolation probe: degrade loudly, refuse only under strict ─────────────
+  const bareHost: IsolationProbeDeps = {
+    runtimes: async () => ['runc'],
+    fileExists: async () => false,
+    apparmorProfiles: async () => '',
+  };
+
+  it('launches without the layers the host lacks, and names each one loudly', async () => {
+    vi.mocked(readFile).mockClear();
+    const error = vi.fn();
+    const log = { error, info: vi.fn(), warn: vi.fn() } as unknown as ConstructorParameters<typeof ContainerLauncher>[2];
+    const l = new ContainerLauncher(mocks.docker, makeConfig(), log, bareHost);
+
+    await l.launch(SPEC);
+
+    const hc = mocks.createContainer.mock.calls[0]![0].HostConfig;
+    expect(hc.Runtime).toBeUndefined();
+    expect(hc.SecurityOpt).toEqual(['no-new-privileges']);
+    // The missing profile is never read — this is the ENOENT-on-every-launch fix.
+    expect(readFile).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith(
+      expect.objectContaining({ unavailable: ['gvisor', 'seccomp', 'apparmor'] }),
+      'sandbox_isolation_layer_unavailable: gvisor, seccomp, apparmor',
+    );
+  });
+
+  it('probes the host once, not per launch', async () => {
+    const runtimes = vi.fn().mockResolvedValue(['runc']);
+    const l = new ContainerLauncher(mocks.docker, makeConfig(), undefined, { ...bareHost, runtimes });
+    await l.launch(SPEC);
+    await l.launch(SPEC);
+    expect(runtimes).toHaveBeenCalledOnce();
+  });
+
+  it('refuses to launch under SANDBOX_ISOLATION_STRICT when a layer is missing', async () => {
+    const l = new ContainerLauncher(mocks.docker, makeConfig({ isolationStrict: true }), undefined, bareHost);
+    await expect(l.launch(SPEC)).rejects.toMatchObject({ code: 'SANDBOX_ISOLATION_UNAVAILABLE' });
+    expect(mocks.createContainer).not.toHaveBeenCalled();
+  });
+
+  // The compose deployment: /info refused by the socket proxy, securityfs not
+  // visible from the API's container. Neither is evidence a layer is missing.
+  it('keeps configured layers it cannot ask about, even under strict, and says so once', async () => {
+    const runtimes = vi.fn().mockRejectedValue(new Error('403 Forbidden'));
+    const blindHost: IsolationProbeDeps = { runtimes, fileExists: async () => true, apparmorProfiles: async () => null };
+    const warn = vi.fn();
+    const error = vi.fn();
+    const log = { error, info: vi.fn(), warn } as unknown as ConstructorParameters<typeof ContainerLauncher>[2];
+    const l = new ContainerLauncher(mocks.docker, makeConfig({ isolationStrict: true }), log, blindHost);
+
+    await l.launch(SPEC);
+    await l.launch(SPEC);
+
+    const hc = mocks.createContainer.mock.calls[1]![0].HostConfig;
+    expect(hc.Runtime).toBe('runsc');
+    expect(hc.SecurityOpt).toContain('apparmor=microdolphin');
+    expect(runtimes).toHaveBeenCalledOnce();
+    // Once per process, not per launch (the other warn is the key-in-container one).
+    expect(warn.mock.calls.filter((c) => String(c[1]).startsWith('sandbox_isolation_layer_unprobed'))).toEqual([
+      [expect.objectContaining({ unprobed: ['gvisor', 'apparmor'] }), 'sandbox_isolation_layer_unprobed: gvisor, apparmor'],
+    ]);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('degrades when the seccomp profile vanishes between the probe and the read', async () => {
+    const fullHost: IsolationProbeDeps = {
+      runtimes: async () => ['runsc'],
+      fileExists: async () => true,
+      apparmorProfiles: async () => 'microdolphin (enforce)\n',
+    };
+    vi.mocked(readFile).mockRejectedValueOnce(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+    const l = new ContainerLauncher(mocks.docker, makeConfig(), undefined, fullHost);
+
+    await l.launch(SPEC);
+
+    const hc = mocks.createContainer.mock.calls[0]![0].HostConfig;
+    expect(hc.Runtime).toBe('runsc');
+    expect(hc.SecurityOpt).toEqual(['no-new-privileges', 'apparmor=microdolphin']);
   });
 
   it('throws CONTAINER_NO_BRIDGE_IP if inspect returns empty networks', async () => {

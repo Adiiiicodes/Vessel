@@ -522,9 +522,9 @@ export async function hydrateAndBootPreviewInner(
 
   // REOPEN THE SESSION DB — the single biggest lever on refinement cost.
   //
-  // The warm container booted `opencode serve` against an EMPTY /app, so it is
+  // The warm container booted the agent harness against an EMPTY /app, so it is
   // holding a fresh, empty session DB open. The hydrate above just dropped the
-  // project's REAL /app/.opencode/opencode.db in underneath that running
+  // project's REAL /app/.astra-engine/astra.db in underneath that running
   // process, which never re-reads it. So `GET /session/:id` 404s for every
   // session this project ever had, `decideRefineSessionReuse` correctly
   // fails cold, and EVERY refinement opens a fresh session that re-reads
@@ -535,9 +535,8 @@ export async function hydrateAndBootPreviewInner(
   // tokens. Paying a few seconds here buys that back on every refine for the
   // life of the project.
   //
-  // `restartOpencode` has existed and been correct for a while but was called
-  // from nowhere — it was wired once, its health poll timed out under load, and
-  // it was removed rather than given a longer fuse. It is safe to call now
+  // `restartOpencode` was once wired, had its health poll time out under load,
+  // and was removed rather than given a longer fuse. It is safe to call now
   // because it is BEST-EFFORT here: entrypoint.sh supervises the server
   // and relaunches it unconditionally, so a poll that gives up early means "not
   // back YET", not "dead". A miss costs this project's next refine a cold

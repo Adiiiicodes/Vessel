@@ -1,6 +1,9 @@
-// opencode V1 HTTP client — zero-dep fetch wrapper.
+// Agent harness HTTP client — zero-dep fetch wrapper. The name is the previous
+// harness's; since 2026-12-28 the server is packages/astra, which keeps the
+// same V1 contract and adds the routes Vessel uses (prompt_async, questions,
+// diff/revert — packages/astra/src/server/vessel-routes.ts).
 //
-// Drives the V1 surface that `opencode serve` mounts (confirmed in Phase 0):
+// Drives the V1 surface the harness mounts:
 //   POST /session                         -> create a session { id, directory, ... }
 //   POST /session/:id/message             -> BLOCKING prompt; returns the finished
 //                                            assistant message { info:{cost,tokens}, parts }
@@ -13,11 +16,11 @@
 //   GET  /config                          -> resolved config (used as a health probe)
 //
 // Project scoping: every call carries `?directory=<abs>` so the session operates
-// in the workspace we intend (opencode otherwise defaults to the server cwd).
+// in the workspace we intend (the harness otherwise defaults to the server cwd).
 //
-// Auth: every call carries `Authorization: Basic opencode:<password>`, where the
+// Auth: every call carries `Authorization: Basic astra:<password>`, where the
 // password is derived per workspace (utils/agent-auth.util.ts) and is what the
-// launcher set as OPENCODE_SERVER_PASSWORD. Without it any other workspace on
+// launcher set as ASTRA_SERVER_PASSWORD. Without it any other workspace on
 // the bridge could drive this agent.
 
 import { Agent } from 'undici';
@@ -70,6 +73,49 @@ export interface OpencodeSession {
 export interface TextPart {
   type: 'text';
   text: string;
+}
+
+/** Options for `subscribeEvents`. */
+export interface SubscribeOptions {
+  /** Reconnect on EOF / read error instead of ending. Off ⇒ a single pass. */
+  reconnect?: boolean;
+  /** Delay before each consecutive retry; its length is the retry budget. */
+  backoffMs?: readonly number[];
+  /**
+   * The id of the first message of the turn being driven (null until known).
+   * Used only when a reconnect could not be replayed and the turn has to be
+   * re-read from the message list.
+   */
+  turnAnchor?: () => string | null;
+}
+
+/**
+ * Five consecutive failed attempts over ~15 s. The first is quick because the
+ * common case is one dropped socket with the agent still up; the tail is long
+ * enough for an agent process restarting inside its container, and the total
+ * stays far inside the driver's stall window, so a container that is really
+ * gone still fails the turn promptly rather than at the no-progress timeout.
+ */
+const DEFAULT_SSE_BACKOFF_MS = [200, 1_000, 2_000, 4_000, 8_000] as const;
+
+/** Bounds on calls made while a turn is being torn down or resynchronised. */
+const ABORT_TIMEOUT_MS = 10_000;
+const STATUS_TIMEOUT_MS = 5_000;
+const RECONCILE_TIMEOUT_MS = 10_000;
+/** Sessions walked in one resync: a turn's subagent tree, with room to spare. */
+const MAX_RECONCILE_SESSIONS = 20;
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const done = (): void => {
+      clearTimeout(t);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const t = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
+  });
 }
 
 const JSON_HEADERS = { 'content-type': 'application/json', accept: 'application/json' } as const;
@@ -303,15 +349,24 @@ export class OpencodeClient {
     }
   }
 
-  /** Cooperatively interrupt the running turn. Best-effort (never throws). */
-  async abort(sessionId: string): Promise<void> {
+  /**
+   * Cooperatively interrupt the running turn. Never throws.
+   *
+   * Returns whether the engine ACCEPTED the abort. Callers that only want the
+   * stop can ignore it; the turn driver cannot — a refused or unreachable
+   * abort means the session may still be running, and it reports that rather
+   * than calling the turn stopped. Bounded, because the caller awaits it at
+   * teardown and an engine too wedged to answer must not hold the turn open.
+   */
+  async abort(sessionId: string): Promise<boolean> {
     try {
-      await this.fetch(
+      const res = await this.fetch(
         withDirectory(`${this.baseUrl}/session/${encodeURIComponent(sessionId)}/abort`, this.directory),
-        { method: 'POST', headers: JSON_HEADERS, body: '{}' },
+        { method: 'POST', headers: JSON_HEADERS, body: '{}', signal: AbortSignal.timeout(ABORT_TIMEOUT_MS) },
       );
+      return res.ok;
     } catch {
-      /* best-effort */
+      return false;
     }
   }
 
@@ -545,9 +600,13 @@ export class OpencodeClient {
       const res = await this.fetch(withDirectory(`${this.baseUrl}/session/status`, this.directory), {
         method: 'GET',
         headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
       });
       if (!res.ok) return false;
       const map = (await res.json()) as Record<string, { type?: string } | undefined>;
+      // Anything but the status map proves nothing, and "absent ⇒ idle" below
+      // would read an error body or an array as "stopped".
+      if (!map || typeof map !== 'object' || Array.isArray(map)) return false;
       const entry = map[sessionId];
       // Absent ⇒ idle (opencode deletes idle sessions from the map).
       return !entry || entry.type === 'idle';
@@ -575,34 +634,50 @@ export class OpencodeClient {
    * needed: descent from OUR session is the test, which stays correct even when
    * a dual (web+mobile) run drives two sessions on the same server, because each
    * driver only ever adopts its own descendants.
+   *
+   * RECONNECT (`opts.reconnect`). On `prompt_async` this stream is the only way
+   * a turn can END, so the API↔container connection dropping used to end the
+   * turn with it: a healthy agent, mid-build, reported as a failure. With the
+   * policy on, EOF or a read error reconnects with backoff and sends
+   * `Last-Event-ID`; the harness (sealed config: `sse.replayEvents`) answers
+   * `server.connected {resumed:true}` and replays exactly what was missed, once,
+   * in order. When it cannot — see `reconcile` below. Off by default: a caller
+   * that reads one pass keeps reading one pass.
    */
   async subscribeEvents(
     onEvent: (ev: AstraEvent) => void,
     signal: AbortSignal,
     sessionId?: string,
     /**
-     * Optional, and only ever used to report events this stream DROPPED at
-     * teardown. The client is otherwise deliberately logger-free.
+     * Optional, and only ever used to report what this stream had to do to keep
+     * going (a reconnect, a gap) or DROPPED at teardown. The client is otherwise
+     * deliberately logger-free.
      */
     log?: { warn?: (obj: unknown, msg: string) => void } | undefined,
+    opts?: SubscribeOptions,
   ): Promise<void> {
-    const res = await this.fetch(withDirectory(`${this.baseUrl}/event`, this.directory), {
-      method: 'GET',
-      headers: { accept: 'text/event-stream' },
-      signal,
-      // The /event stream can idle far longer than undici's default 300s
-      // bodyTimeout between frames on a long build/audit turn; without a
-      // no-timeout dispatcher it dies mid-gen and the live progress feed stops
-      // (the blocking prompt keeps running, so the user just sees a frozen feed).
-      // Match sendPromptBlocking's dispatcher.
-      dispatcher: NO_TIMEOUT_DISPATCHER,
-    } as RequestInit);
-    if (!res.ok || !res.body) {
-      throw new Error(`opencode /event failed: HTTP ${res.status}`);
-    }
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
+    const backoff = opts?.reconnect ? (opts.backoffMs ?? DEFAULT_SSE_BACKOFF_MS) : [];
+    // The last BUS frame id seen. Only `id:` lines move it: `server.connected`
+    // and the heartbeat are per-connection and carry none, so the resume point
+    // is never an id the harness's ring cannot find.
+    let lastId: string | undefined;
+    const connect = async (): Promise<ReadableStreamDefaultReader<Uint8Array>> => {
+      const res = await this.fetch(withDirectory(`${this.baseUrl}/event`, this.directory), {
+        method: 'GET',
+        headers: { accept: 'text/event-stream', ...(lastId ? { 'last-event-id': lastId } : {}) },
+        signal,
+        // The /event stream can idle far longer than undici's default 300s
+        // bodyTimeout between frames on a long build/audit turn; without a
+        // no-timeout dispatcher it dies mid-gen and the live progress feed stops
+        // (the blocking prompt keeps running, so the user just sees a frozen feed).
+        // Match sendPromptBlocking's dispatcher.
+        dispatcher: NO_TIMEOUT_DISPATCHER,
+      } as RequestInit);
+      if (!res.ok || !res.body) {
+        throw new Error(`opencode /event failed: HTTP ${res.status}`);
+      }
+      return res.body.getReader();
+    };
     // Sessions whose events are OURS: the driven session plus its descendants.
     const scope = new Set<string>();
     if (sessionId) scope.add(sessionId);
@@ -621,81 +696,323 @@ export class OpencodeClient {
     const parentOf = new Map<string, string>();
     const MAX_PENDING_SESSIONS = 200;
     const MAX_PENDING_PER_SESSION = 100;
-    const adopt = (sid: string): void => {
+    const announces = (ev: AstraEvent): boolean => ev.type === 'session.created' || ev.type === 'session.updated';
+    // THE ANNOUNCEMENT IS DELIVERED BEFORE WHAT IT EXPLAINS — `announcing` (the
+    // live event that caused the adoption), then any announcement sitting in
+    // the buffer (a grandchild's, held until its parent was adopted), then the
+    // rest in arrival order. The driver keeps its own set of the turn's
+    // sessions, learned from these same events; handed a child's buffered
+    // parts first, it processed them as a stranger's — metered, but never
+    // remembered as metered and never tracked as running tools — and a later
+    // gap reconcile then billed those steps a second time.
+    const adopt = (sid: string, announcing?: AstraEvent): void => {
       if (scope.has(sid)) return;
       scope.add(sid);
-      const buffered = pendingBySession.get(sid);
+      const buffered = pendingBySession.get(sid) ?? [];
       pendingBySession.delete(sid);
-      if (buffered) for (const ev of buffered) onEvent(ev);
+      if (announcing) onEvent(announcing);
+      for (const ev of buffered) if (announces(ev)) onEvent(ev);
+      for (const ev of buffered) if (!announces(ev)) onEvent(ev);
       // Cascade: a grandchild buffered under this session can now adopt too.
       for (const [child, parent] of parentOf) {
         if (parent === sid && !scope.has(child)) adopt(child);
       }
     };
-    try {
+    type Frame = { id?: string; type?: string; properties?: Record<string, unknown> };
+    /** One frame through the scope filter. Live frames and reconciled ones take the SAME path. */
+    const ingest = (parsed: Frame): void => {
+      if (!parsed || typeof parsed.type !== 'string') return;
+      if (parsed.type === 'server.heartbeat') return;
+      const props = parsed.properties ?? {};
+      const evSid = typeof props['sessionID'] === 'string' ? props['sessionID'] : undefined;
+      if (!sessionId || !evSid) {
+        // No scoping requested, or the event carries no sessionID — always ours.
+        onEvent({ id: parsed.id, type: parsed.type, properties: props });
+        return;
+      }
+      // Adopt subagent sessions BEFORE the filter runs — the announcing event
+      // is itself tagged with the CHILD's id, so filtering first would hide
+      // the only notice we get that this session's usage is ours to pay for.
+      if (!scope.has(evSid) && (parsed.type === 'session.created' || parsed.type === 'session.updated')) {
+        const info = props['info'];
+        const parentId =
+          info && typeof info === 'object' && typeof (info as Record<string, unknown>)['parentID'] === 'string'
+            ? ((info as Record<string, unknown>)['parentID'] as string)
+            : undefined;
+        if (parentId) {
+          parentOf.set(evSid, parentId);
+          if (scope.has(parentId)) {
+            adopt(evSid, { id: parsed.id, type: parsed.type, properties: props });
+            return;
+          }
+        }
+      }
+      if (scope.has(evSid)) {
+        onEvent({ id: parsed.id, type: parsed.type, properties: props });
+        return;
+      }
+      // Not (yet) known to be ours — buffer it rather than dropping it, in
+      // case a session.created/updated for evSid (or an ancestor) arrives
+      // later in the stream and adopts it. Capped so an unrelated sibling
+      // driver's session on the same server can't grow this unboundedly.
+      let arr = pendingBySession.get(evSid);
+      if (!arr) {
+        if (pendingBySession.size >= MAX_PENDING_SESSIONS) return;
+        arr = [];
+        pendingBySession.set(evSid, arr);
+      }
+      if (arr.length < MAX_PENDING_PER_SESSION) {
+        arr.push({ id: parsed.id, type: parsed.type, properties: props });
+      }
+    };
+
+    /**
+     * GAP RESYNC. The harness could not replay from our resume point (it fell
+     * out of the ring, or the process restarted and the ring is new), so an
+     * unknown number of frames is gone — possibly including the `session.idle`
+     * the driver is waiting on, which is the ONLY thing that ends an async
+     * turn. Assuming nothing was missed would leave that turn waiting for an
+     * event that has already been sent.
+     *
+     * So the durable record is re-read and fed through the same `ingest` as
+     * live frames: this turn's messages (their `info`, so an assistant error
+     * is seen; their tool and step-finish parts, so liveness and METERING are
+     * whole), the final answer's text, and the terminal if the session has in
+     * fact finished. The driver dedupes by part id and tool state, so what it
+     * already saw live is not counted twice.
+     *
+     * ONLY THIS TURN'S MESSAGES. A thread's session holds every earlier turn,
+     * and feeding those step-finishes to a driver that never saw them would
+     * bill the whole conversation again. `turnAnchor` names the turn's first
+     * message, and without one no message is re-read at all (pending asks
+     * still are — see `asks`).
+     *
+     * What is NOT recovered: text and reasoning of intermediate steps — the
+     * panel's running commentary for the length of the gap.
+     */
+    const reconcile = async (): Promise<void> => {
+      if (!sessionId) return;
+      type Msg = { info?: Record<string, unknown>; parts?: Array<Record<string, unknown>> };
+      const get = async (path: string): Promise<unknown> => {
+        const r = await this.fetch(withDirectory(`${this.baseUrl}${path}`, this.directory), {
+          method: 'GET',
+          headers: { accept: 'application/json' },
+          signal: AbortSignal.timeout(RECONCILE_TIMEOUT_MS),
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      };
+      const messages = async (sid: string): Promise<Msg[]> => {
+        const body = await get(`/session/${encodeURIComponent(sid)}/message`);
+        return Array.isArray(body) ? (body as Msg[]) : [];
+      };
+      const created = (info: Record<string, unknown> | undefined): number => {
+        const t = (info?.['time'] ?? {}) as Record<string, unknown>;
+        return typeof t['created'] === 'number' ? t['created'] : Number.NaN;
+      };
+      // Set once the status map has been read: nothing is executing any more.
+      let idle = false;
+      const feed = (sid: string, msgs: Msg[], textOf?: Msg): void => {
+        for (const m of msgs) {
+          if (m.info) ingest({ type: 'message.updated', properties: { sessionID: sid, info: m.info } });
+          for (let part of m.parts ?? []) {
+            const t = part['type'];
+            if (t === 'tool' && idle) {
+              // A tool STORED as running in a session that is idle is one
+              // nobody is running: the harness process died under it, and the
+              // store keeps the stale state until the next prompt rewrites it.
+              // Fed as-is, the driver tracked it as in flight and the dead turn
+              // held its container and run row for the fifteen-minute tool
+              // ceiling. Fed as ended, a copy the driver saw start live is
+              // closed too, and the stall arm reports the turn in its own time.
+              const state = (part['state'] ?? {}) as Record<string, unknown>;
+              if (state['status'] === 'pending' || state['status'] === 'running') {
+                part = { ...part, state: { ...state, status: 'error', error: 'Interrupted: the agent restarted while this was running' } };
+              }
+            }
+            if (t === 'tool' || t === 'step-finish' || (t === 'text' && m === textOf)) {
+              ingest({ type: 'message.part.updated', properties: { sessionID: sid, part: { ...part, sessionID: sid } } });
+            }
+          }
+        }
+      };
+      /**
+       * An ask published during the gap is the one lost frame the record above
+       * does not hold, and losing it is the worst of them: the agent is parked
+       * on a person who was never asked. The reconciled tool part says
+       * `running`, so the turn sat under a spinner until the tool ceiling
+       * killed it. The harness keeps what it is parked on, in the shape of the
+       * event it published; the driver ignores an id it has already shown.
+       *
+       * Through `ingest`, so only an ask for a session of this turn's tree is
+       * delivered — and after the children are announced, so theirs are too.
+       */
+      const asks = async (): Promise<void> => {
+        for (const [path, type] of [['/permission', 'permission.asked'], ['/question', 'question.asked']] as const) {
+          try {
+            const pending = await get(path);
+            for (const ask of Array.isArray(pending) ? (pending as Array<Record<string, unknown>>) : []) {
+              // One with no session would be delivered to every driver on the server.
+              if (ask && typeof ask['sessionID'] === 'string') ingest({ type, properties: ask });
+            }
+          } catch (err) {
+            // Its own catch: a list that could not be read must not cost the
+            // turn the terminal the rest of the reconcile is about to restore.
+            if (!signal.aborted) log?.warn?.({ sessionId, path, err }, 'astra_sse_gap_asks_unread');
+          }
+        }
+      };
+      try {
+        // FIRST, so "idle" is older than every message read below: a session
+        // seen idle and then read is a finished record, never a moving one.
+        const status = (await get('/session/status')) as Record<string, { type?: string } | undefined> | null;
+        const entry = status && typeof status === 'object' ? status[sessionId] : undefined;
+        idle = !entry || entry.type === 'idle'; // absent ⇒ idle
+        const anchorId = opts?.turnAnchor?.() ?? null;
+        const all = anchorId ? await messages(sessionId) : [];
+        const from = all.findIndex((m) => m.info?.['id'] === anchorId);
+        if (from < 0) {
+          // Nothing proves which messages are this turn's (the gap swallowed
+          // its first event, or no anchor was supplied). Guessing "the newest
+          // user message" is right until the stream drops BEFORE the prompt is
+          // sent, and then it re-bills the previous turn — so say so and leave
+          // it to the live stream and the driver's stall arm.
+          log?.warn?.({ sessionId, anchorId }, 'astra_sse_gap_unanchored');
+          // Whose turn a pending ask belongs to needs no anchor: it is pending NOW.
+          await asks();
+          return;
+        }
+        const turn = all.slice(from);
+        const newest = turn[turn.length - 1];
+        const answered = newest?.info?.['role'] === 'assistant';
+        feed(sessionId, turn, answered ? newest : undefined);
+
+        // Subagent sessions opened DURING this turn — the same "only ours"
+        // rule, by creation time against the turn's first message (both
+        // stamped by the engine's clock). One that cannot be dated is skipped:
+        // an unmetered child is a smaller wrong than an earlier turn's child
+        // billed twice.
+        const since = created(turn[0]?.info);
+        const queue: string[] = [sessionId];
+        for (let i = 0; i < queue.length && i < MAX_RECONCILE_SESSIONS; i++) {
+          const kids = await get(`/session/${encodeURIComponent(queue[i]!)}/children`);
+          for (const kid of Array.isArray(kids) ? (kids as Array<Record<string, unknown>>) : []) {
+            const id = kid['id'];
+            if (typeof id !== 'string' || !(created(kid) >= since)) continue;
+            queue.push(id);
+            ingest({ type: 'session.updated', properties: { sessionID: id, info: kid } });
+            feed(id, await messages(id));
+          }
+        }
+
+        await asks();
+
+        // The terminal is synthesised only when the record shows a FINISHED
+        // answer. Idle with an unfinished turn is a process that restarted
+        // under it (or a prompt not picked up yet): calling that "done" would
+        // record half a turn as a success, so it is left for the driver's
+        // stall arm to report as the failure it is.
+        const t = (newest?.info?.['time'] ?? {}) as Record<string, unknown>;
+        const finished = answered && (typeof t['completed'] === 'number' || Boolean(newest?.info?.['error']));
+        log?.warn?.(
+          { sessionId, messages: turn.length, children: queue.length - 1, idle, finished },
+          'astra_sse_gap_reconciled',
+        );
+        if (idle && finished) ingest({ type: 'session.idle', properties: { sessionID: sessionId } });
+      } catch (err) {
+        if (!signal.aborted) log?.warn?.({ sessionId, err }, 'astra_sse_gap_reconcile_failed');
+      }
+    };
+
+    let connections = 0;
+    /** Did this connection carry anything besides its own greeting? */
+    let healthy = false;
+    /** One connection's read loop; resolves on EOF, throws on a read error. */
+    const readOnce = async (reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> => {
+      // Per connection: half a frame from a dropped socket must not be glued to
+      // the first bytes of the next one.
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let pendingId: string | undefined;
       for (;;) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) return;
         buffer += decoder.decode(value, { stream: true });
         let nl: number;
         while ((nl = buffer.indexOf('\n')) >= 0) {
           const line = buffer.slice(0, nl).trim();
           buffer = buffer.slice(nl + 1);
+          if (line.startsWith('id:')) {
+            pendingId = line.slice(3).trim() || undefined;
+            continue;
+          }
           if (!line.startsWith('data:')) continue;
           const json = line.slice(5).trim();
           if (!json) continue;
-          let parsed: { id?: string; type?: string; properties?: Record<string, unknown> };
+          let parsed: Frame;
           try {
-            parsed = JSON.parse(json) as typeof parsed;
+            parsed = JSON.parse(json) as Frame;
           } catch {
             continue;
           }
-          if (!parsed || typeof parsed.type !== 'string') continue;
-          if (parsed.type === 'server.heartbeat') continue;
-          const props = parsed.properties ?? {};
-          const evSid = typeof props['sessionID'] === 'string' ? props['sessionID'] : undefined;
-          if (!sessionId || !evSid) {
-            // No scoping requested, or the event carries no sessionID — always ours.
-            onEvent({ id: parsed.id, type: parsed.type, properties: props });
-            continue;
+          // Moved only once the frame it labels has parsed, so a frame cut off
+          // mid-way is asked for again rather than skipped.
+          if (pendingId) {
+            lastId = pendingId;
+            pendingId = undefined;
           }
-          // Adopt subagent sessions BEFORE the filter runs — the announcing event
-          // is itself tagged with the CHILD's id, so filtering first would hide
-          // the only notice we get that this session's usage is ours to pay for.
-          if (!scope.has(evSid) && (parsed.type === 'session.created' || parsed.type === 'session.updated')) {
-            const info = props['info'];
-            const parentId =
-              info && typeof info === 'object' && typeof (info as Record<string, unknown>)['parentID'] === 'string'
-                ? ((info as Record<string, unknown>)['parentID'] as string)
-                : undefined;
-            if (parentId) {
-              parentOf.set(evSid, parentId);
-              if (scope.has(parentId)) adopt(evSid);
-            }
-          }
-          if (scope.has(evSid)) {
-            onEvent({ id: parsed.id, type: parsed.type, properties: props });
-            continue;
-          }
-          // Not (yet) known to be ours — buffer it rather than dropping it, in
-          // case a session.created/updated for evSid (or an ancestor) arrives
-          // later in the stream and adopts it. Capped so an unrelated sibling
-          // driver's session on the same server can't grow this unboundedly.
-          let arr = pendingBySession.get(evSid);
-          if (!arr) {
-            if (pendingBySession.size >= MAX_PENDING_SESSIONS) continue;
-            arr = [];
-            pendingBySession.set(evSid, arr);
-          }
-          if (arr.length < MAX_PENDING_PER_SESSION) {
-            arr.push({ id: parsed.id, type: parsed.type, properties: props });
+          if (parsed?.type !== 'server.connected') healthy = true;
+          ingest(parsed);
+          // FAIL CLOSED on a reconnect: unless the harness says it resumed from
+          // our id, something may be missing — a gap it reported, or a harness
+          // with replay off, which greets a reconnect exactly like a first
+          // connection and replays nothing.
+          if (
+            parsed?.type === 'server.connected' &&
+            connections > 1 &&
+            parsed.properties?.['resumed'] !== true
+          ) {
+            await reconcile();
           }
         }
       }
-    } catch (err) {
-      // Abort is expected (the driver aborts the stream when the turn ends).
-      if (signal.aborted) return;
-      throw err;
+    };
+
+    try {
+      for (let attempt = 0; ; ) {
+        let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+        let failure: unknown;
+        healthy = false;
+        try {
+          reader = await connect();
+          connections++;
+          await readOnce(reader);
+        } catch (err) {
+          // Abort is expected (the driver aborts the stream when the turn ends).
+          if (signal.aborted) return;
+          failure = err;
+        } finally {
+          try {
+            reader?.releaseLock();
+          } catch {
+            /* ignore */
+          }
+        }
+        if (signal.aborted) return;
+        // No reconnect policy ⇒ the single pass this method always was: EOF
+        // resolves, an error throws.
+        if (backoff.length === 0) {
+          if (failure) throw failure;
+          return;
+        }
+        // The budget is for CONSECUTIVE failures. A connection that carried
+        // real frames was a working one, however it ended.
+        if (healthy) attempt = 0;
+        if (attempt >= backoff.length) throw failure ?? new Error('opencode /event stream ended');
+        log?.warn?.({ sessionId, attempt: attempt + 1, lastId: lastId ?? null }, 'astra_sse_reconnecting');
+        await sleepAbortable(backoff[attempt++]!, signal);
+        if (signal.aborted) return;
+      }
     } finally {
       // Anything still buffered was NEVER adopted: no session.created/updated
       // ever arrived to prove it descended from the session we are driving, so
@@ -717,11 +1034,6 @@ export class OpencodeClient {
           parentId: parentOf.get(sid) ?? null,
         }));
         log?.warn?.({ drivenSession: sessionId, dropped }, 'astra_sse_unadopted_sessions_dropped');
-      }
-      try {
-        reader.releaseLock();
-      } catch {
-        /* ignore */
       }
     }
   }

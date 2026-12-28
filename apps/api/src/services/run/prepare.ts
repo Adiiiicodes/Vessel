@@ -335,7 +335,7 @@ export async function runPreparePhase(
       // Clean /app so the clone has an empty target (hydrate restores nothing for
       // a new partial-gen project; defend against any baseline content). Keep the
       // /app dir itself so its ownership/perms persist for the engines. This must
-      // clear the astra-owned /app/.opencode the warm-boot server created — a
+      // clear the astra-owned /app/.astra-engine the warm-boot server created — a
       // plain root rm can't (CapDrop:ALL, no CAP_DAC_OVERRIDE) — or the clone
       // aborts on a non-empty /app; resetAppDir sweeps as both root and astra.
       await deps.container.resetAppDir(containerId);

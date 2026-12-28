@@ -5,7 +5,11 @@
 // from where it left off, and none of it is reachable without membership.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import Fastify, {
+  type FastifyInstance,
+  type FastifyRequest,
+  type LightMyRequestResponse,
+} from 'fastify';
 import type { Redis } from 'ioredis';
 import { createUserId } from '@vessel/shared';
 
@@ -30,7 +34,7 @@ const threadsApi = {
   insertMessage: vi.fn(),
   getAgentSessionFor: vi.fn(),
 };
-const runsApi = { findById: vi.fn(), latestForThread: vi.fn() };
+const runsApi = { findById: vi.fn(), latestForThread: vi.fn(), latestForWorkspace: vi.fn() };
 
 vi.mock('../thread.repository.js', () => ({
   ThreadsRepository: vi.fn().mockImplementation(() => threadsApi),
@@ -48,6 +52,8 @@ vi.mock('../run.repository.js', () => ({
 // downstream surface these routes have.
 const agentApi = {
   abort: vi.fn(async () => {}),
+  ping: vi.fn(async (): Promise<boolean> => true),
+  sessionExists: vi.fn(async (_session: string): Promise<boolean> => true),
   listPermissions: vi.fn(async (): Promise<Record<string, unknown>[]> => []),
   listQuestions: vi.fn(async (): Promise<Record<string, unknown>[]> => []),
   // Parameters spelled out: a `vi.fn` declared with none types `mock.calls` as a
@@ -80,15 +86,22 @@ vi.mock('../../controller/opencode-client.js', () => ({
 // The wallet the turn route checks before it starts anything. Funded by
 // default; the one test that needs an empty one says so.
 const getWalletMock = vi.fn(async () => ({ total_credits: 100 }));
+// Not pay-as-you-go by default, so the wallet is what bounds a turn's spend.
+const getSubscriptionMock = vi.fn(
+  async (): Promise<{ payg_enabled: boolean } | null> => ({ payg_enabled: false }),
+);
 vi.mock('../../billing/billing.service.js', () => ({
   BillingService: vi.fn().mockImplementation(() => ({
     getWallet: (...a: unknown[]) => getWalletMock(...(a as [])),
+    getActiveSubscription: (...a: unknown[]) => getSubscriptionMock(...(a as [])),
     deductCreditsForAction: vi.fn(async () => ({ success: false, error_code: 'NOT_ENOUGH_CREDITS' })),
   })),
 }));
 
 // ── The driver. Never actually run — the point of 202 is that it has not. ────
 const runThreadTurnMock = vi.fn(async () => ({}));
+/** What the route's exec port asked the pipeline's `makeExec` to run, and as whom. */
+const execCalls: Array<{ containerId: string; user: string | undefined; cmd: string }> = [];
 vi.mock('../../run/thread-turn.js', () => ({
   runThreadTurn: (...args: unknown[]) => runThreadTurnMock(...(args as [])),
   // Not decoration: the four T098/T099 routes import this to scope their agent
@@ -132,9 +145,19 @@ function streamRedis(): Redis {
     async get(key: string) {
       return kv.get(key) ?? null;
     },
-    async set(key: string, value: string) {
+    async set(key: string, value: string, ...flags: unknown[]) {
+      // NX is the workspace turn lease's whole mechanism.
+      if (flags.includes('NX') && kv.has(key)) return null;
       kv.set(key, value);
       return 'OK';
+    },
+    // The lease's compare-and-delete (one value argument). Its renewal passes a
+    // TTL as well and never runs inside a test's lifetime.
+    async eval(_script: string, _numKeys: number, key: string, value: string, ttl?: number) {
+      if (ttl !== undefined) return kv.get(key) === value ? 1 : 0;
+      if (kv.get(key) !== value) return 0;
+      kv.delete(key);
+      return 1;
     },
     async setex(key: string, _ttl: number, value: string) {
       kv.set(key, value);
@@ -215,6 +238,10 @@ async function buildApp(redis: Redis, userId = USER_ID): Promise<FastifyInstance
     llmUsage: undefined,
     waitForEngineServices: async () => {},
     cancelRegistry: { abortLocal: () => true, register: () => {}, release: () => {} },
+    makeExec: (containerId: string, user?: string) => async (cmd: string) => {
+      execCalls.push({ containerId, user, cmd });
+      return 'out';
+    },
   } as never);
   // T107. EVERY turn asks the thread for its pending uploads — an absent
   // `attachments` field means "adopt whatever the composer has attached" — so
@@ -243,6 +270,7 @@ beforeEach(() => {
   threadsApi.getAgentSessionFor.mockResolvedValue(null);
   runsApi.findById.mockResolvedValue(runRow());
   runsApi.latestForThread.mockResolvedValue(null);
+  runsApi.latestForWorkspace.mockResolvedValue(null);
   agentApi.listPermissions.mockResolvedValue([]);
   agentApi.listQuestions.mockResolvedValue([]);
   agentApi.replyPermission.mockResolvedValue(true);
@@ -250,6 +278,8 @@ beforeEach(() => {
   agentApi.revert.mockResolvedValue({ ok: true, status: 200 });
   agentApi.unrevert.mockResolvedValue({ ok: true, status: 200 });
   agentApi.sessionDiff.mockResolvedValue([]);
+  agentApi.ping.mockResolvedValue(true);
+  agentApi.sessionExists.mockResolvedValue(true);
 });
 
 describe('POST /threads/:id/turns', () => {
@@ -304,6 +334,240 @@ describe('POST /threads/:id/turns', () => {
         intent: { kind: 'chat', source: 'thread_turn' },
       }),
     );
+    await app.close();
+  });
+
+  describe('one turn per workspace', () => {
+    const post = (app: FastifyInstance, threadId = THREAD_ID): Promise<LightMyRequestResponse> =>
+      app.inject({ method: 'POST', url: `/threads/${threadId}/turns`, payload: { prompt: 'add a footer' } });
+    /** The turn input the route handed the driver on its nth call. */
+    const turnInput = (n = 0): { lease: { release(): Promise<void> } } =>
+      (runThreadTurnMock.mock.calls[n] as unknown as [unknown, { lease: { release(): Promise<void> } }])[1];
+    /** What the real driver does on every way out: give the workspace back. */
+    const finishingTurn = (async (_deps: unknown, input: { lease: { release(): Promise<void> } }) => {
+      await input.lease.release();
+      return {};
+    }) as never;
+
+    it('refuses a second turn with 409 and the run that holds the workspace, writing nothing', async () => {
+      // A turn that is still running: it never gives its lease back.
+      runThreadTurnMock.mockImplementationOnce(() => new Promise(() => {}));
+      const app = await buildApp(streamRedis());
+      const first = await post(app);
+      expect(first.statusCode).toBe(202);
+
+      // ANOTHER thread of the same workspace — the case two tabs produce.
+      const OTHER_THREAD = '5b0f7c1e-2d4a-4b8e-9f10-3a6c7d8e9f01';
+      threadsApi.findById.mockResolvedValueOnce({ id: OTHER_THREAD, workspace_id: WORKSPACE_ID });
+      const second = await post(app, OTHER_THREAD);
+      expect(second.statusCode).toBe(409);
+      expect(second.json()).toMatchObject({
+        error: 'turn_in_progress',
+        activeRun: { runId: first.json<{ runId: string }>().runId, threadId: THREAD_ID },
+      });
+      // …and the SAME thread, which is a retry racing the original.
+      expect((await post(app)).statusCode).toBe(409);
+
+      // A refused turn leaves no message, no run and no driver behind.
+      expect(threadsApi.insertMessage).toHaveBeenCalledTimes(1);
+      expect(runThreadTurnMock).toHaveBeenCalledTimes(1);
+      await app.close();
+    });
+
+    it('lets the next turn in once the first has finished', async () => {
+      runThreadTurnMock.mockImplementationOnce(finishingTurn);
+      const app = await buildApp(streamRedis());
+      expect((await post(app)).statusCode).toBe(202);
+      await new Promise((r) => setImmediate(r));
+      expect((await post(app)).statusCode).toBe(202);
+      await app.close();
+    });
+
+    it('does not take the workspace back from a turn that returned still holding it', async () => {
+      // Post-turn work that outlived its budget: the run is over, the dev-server
+      // boot it started is not, and the turn keeps the slot until it is.
+      const app = await buildApp(streamRedis());
+      expect((await post(app)).statusCode).toBe(202);
+      await new Promise((r) => setImmediate(r));
+      expect((await post(app)).statusCode).toBe(409);
+      await turnInput().lease.release();
+      expect((await post(app)).statusCode).toBe(202);
+      await app.close();
+    });
+
+    it('gives the workspace back when the driver itself rejects', async () => {
+      runThreadTurnMock.mockRejectedValueOnce(new Error('a bug'));
+      const app = await buildApp(streamRedis());
+      expect((await post(app)).statusCode).toBe(202);
+      await new Promise((r) => setImmediate(r));
+      expect((await post(app)).statusCode).toBe(202);
+      await app.close();
+    });
+
+    it('refuses while the workspace is still being GENERATED, which holds no lease', async () => {
+      // A workspace created from a brief: the pipeline's first run is driving
+      // the container when the IDE opens and the user types into a thread.
+      const GENERATION = '6c1e8d2f-3a5b-4c9d-8e21-4b7d8e9f0a12';
+      runsApi.latestForWorkspace.mockResolvedValue(
+        runRow({ id: GENERATION, status: 'running', intent: {}, started_at: new Date() }),
+      );
+      const app = await buildApp(streamRedis());
+      const res = await post(app);
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toMatchObject({
+        error: 'turn_in_progress',
+        activeRun: { runId: GENERATION, threadId: THREAD_ID },
+      });
+      expect(threadsApi.insertMessage).not.toHaveBeenCalled();
+      expect(runThreadTurnMock).not.toHaveBeenCalled();
+      await app.close();
+    });
+
+    it('is not locked out by a finished generation, a dead thread turn s row, or a generation row nobody closed', async () => {
+      const app = await buildApp(streamRedis());
+      for (const newest of [
+        runRow({ status: 'succeeded', intent: {}, started_at: new Date() }),
+        // Thread turns are serialised by the lease; a `running` row without one is a dead process's.
+        runRow({ status: 'running', intent: { kind: 'build', source: 'thread_turn' }, started_at: new Date() }),
+        // Nothing sweeps `running` rows, so an old one is not believed for ever.
+        runRow({ status: 'running', intent: {}, started_at: new Date(Date.now() - 2 * 3_600_000) }),
+      ]) {
+        runsApi.latestForWorkspace.mockResolvedValue(newest);
+        runThreadTurnMock.mockImplementationOnce(finishingTurn);
+        expect((await post(app)).statusCode).toBe(202);
+        await new Promise((r) => setImmediate(r));
+      }
+      await app.close();
+    });
+
+    it('hands the driver the charge to make as soon as the run row is closed', async () => {
+      const app = await buildApp(streamRedis());
+      await post(app);
+      const input = turnInput() as unknown as { onRunClosed?: () => Promise<unknown> };
+      expect(typeof input.onRunClosed).toBe('function');
+      await app.close();
+    });
+
+    it('hands the lease to the turn, which is what releases it while running', async () => {
+      runThreadTurnMock.mockImplementationOnce(() => new Promise(() => {}));
+      const app = await buildApp(streamRedis());
+      await post(app);
+      expect((await post(app)).statusCode).toBe(409);
+      await turnInput().lease.release();
+      expect((await post(app)).statusCode).toBe(202);
+      await app.close();
+    });
+
+    it('gives the workspace back when the turn could not be opened', async () => {
+      const app = await buildApp(streamRedis());
+      threadsApi.insertMessage.mockRejectedValueOnce(new Error('db down'));
+      expect((await post(app)).statusCode).toBe(500);
+      // Not locked for a TTL by a turn that never existed.
+      expect((await post(app)).statusCode).toBe(202);
+      await app.close();
+    });
+  });
+
+  describe('the turn s spend is bounded by the wallet', () => {
+    const ceilingFor = async (): Promise<number | undefined> => {
+      const app = await buildApp(streamRedis());
+      const res = await app.inject({
+        method: 'POST',
+        url: `/threads/${THREAD_ID}/turns`,
+        payload: { prompt: 'add a footer' },
+      });
+      expect(res.statusCode).toBe(202);
+      await app.close();
+      const call = runThreadTurnMock.mock.calls[0] as unknown as [unknown, { walletCeilingUsd?: number }];
+      return call[1].walletCeilingUsd;
+    };
+
+    it('passes the driver what the balance can pay for', async () => {
+      // One credit is 4 cents of marked-up cost: 4 / 1.3 of provider spend, less headroom.
+      getWalletMock.mockResolvedValueOnce({ total_credits: 1 });
+      expect(await ceilingFor()).toBeCloseTo(0.0292, 4);
+    });
+
+    it('sets no ceiling for a pay-as-you-go caller, whose balance is not the limit', async () => {
+      getWalletMock.mockResolvedValueOnce({ total_credits: 1 });
+      getSubscriptionMock.mockResolvedValueOnce({ payg_enabled: true });
+      expect(await ceilingFor()).toBeUndefined();
+    });
+
+    it('starts the turn on the configured cap when billing cannot be read', async () => {
+      getWalletMock.mockResolvedValueOnce({ total_credits: 1 });
+      getSubscriptionMock.mockRejectedValueOnce(new Error('db down'));
+      expect(await ceilingFor()).toBeUndefined();
+    });
+  });
+
+  it('answers a poll with the platform s words for a failed run, not the engine s', async () => {
+    runsApi.findById.mockResolvedValue(
+      runRow({
+        status: 'failed',
+        error: { message: 'AI_APICallError: 401 key sk-or-v1-abc is invalid' },
+        summary: {
+          failure: { code: 'provider_auth', title: 'The AI provider rejected the request', incidentId: 'ab12cd34' },
+        },
+      }),
+    );
+    const app = await buildApp(streamRedis());
+    const res = await app.inject({ method: 'GET', url: `/runs/${RUN_ID}` });
+    expect(res.body).not.toContain('sk-or-v1');
+    const body = res.json<{ run?: Record<string, unknown> } & Record<string, unknown>>();
+    const run = (body.run ?? body) as { error: unknown; failure: unknown };
+    expect(run.error).toEqual({
+      code: 'provider_auth',
+      message: 'The AI provider rejected the request',
+      incidentId: 'ab12cd34',
+    });
+    expect(run.failure).toMatchObject({ code: 'provider_auth' });
+    await app.close();
+  });
+
+  it('hands the driver an exec port that runs through the scrubbed seam as the workspace user', async () => {
+    // The cold-session primer lists a tenant's files with it. `makeExec` is the
+    // seam that unsets the provider key; root is not needed to read /app.
+    execCalls.length = 0;
+    const app = await buildApp(streamRedis());
+    await app.inject({
+      method: 'POST',
+      url: `/threads/${THREAD_ID}/turns`,
+      payload: { prompt: 'add a footer' },
+    });
+    const call = runThreadTurnMock.mock.calls[0] as unknown as [
+      { exec?: (containerId: string, cmd: string) => Promise<string> },
+    ];
+    expect(await call[0].exec?.('ctr-9', 'ls')).toBe('out');
+    expect(execCalls).toEqual([{ containerId: 'ctr-9', user: 'vessel', cmd: 'ls' }]);
+    await app.close();
+  });
+
+  it('hands the driver a post-turn port whose page baseline runs as the workspace user', async () => {
+    // Without the port a file-changing turn ends with nobody having looked at
+    // the preview. The baseline is a `find` over a tenant's tree: scrubbed, not root.
+    execCalls.length = 0;
+    const app = await buildApp(streamRedis());
+    await app.inject({
+      method: 'POST',
+      url: `/threads/${THREAD_ID}/turns`,
+      payload: { prompt: 'add a footer' },
+    });
+    const call = runThreadTurnMock.mock.calls[0] as unknown as [
+      {
+        postTurn?: {
+          capturePages(spec: { workspaceId: string; containerId: string }): Promise<string[] | null>;
+          ensurePreview: unknown;
+          runChecks: unknown;
+        };
+      },
+    ];
+    const port = call[0].postTurn;
+    expect(typeof port?.ensurePreview).toBe('function');
+    expect(typeof port?.runChecks).toBe('function');
+    expect(await port?.capturePages({ workspaceId: WORKSPACE_ID, containerId: 'ctr-9' })).toEqual([]);
+    expect(execCalls).toHaveLength(1);
+    expect(execCalls[0]).toMatchObject({ containerId: 'ctr-9', user: 'vessel' });
     await app.close();
   });
 
@@ -462,6 +726,17 @@ describe('GET /runs/:id', () => {
     await app.close();
   });
 
+  it('shows what was found after the turn, on a run that succeeded', async () => {
+    const postTurn = { preview: { ok: true }, checks: { findingsTotal: 1 } };
+    runsApi.findById.mockResolvedValue(
+      runRow({ status: 'succeeded', termination_reason: 'completed', summary: { postTurn } }),
+    );
+    const app = await buildApp(streamRedis());
+    const res = await app.inject({ method: 'GET', url: `/runs/${RUN_ID}` });
+    expect(res.json<{ run: Record<string, unknown> }>().run).toMatchObject({ status: 'succeeded', postTurn });
+    await app.close();
+  });
+
   it('404s a run that does not exist', async () => {
     runsApi.findById.mockResolvedValue(null);
     const app = await buildApp(streamRedis());
@@ -579,6 +854,24 @@ describe('POST /runs/:id/cancel', () => {
     const res = await app.inject({ method: 'POST', url: `/runs/${RUN_ID}/cancel` });
     expect(res.statusCode).toBe(202);
     expect(res.json()).toMatchObject({ runId: RUN_ID, status: 'cancelling' });
+    await app.close();
+  });
+
+  it('still stops a run whose row has closed but which holds the workspace for its post-turn phase', async () => {
+    // The row closes BEFORE the preview restart and the checks; Stop must not
+    // answer "already over" for the three minutes they can take.
+    runThreadTurnMock.mockImplementationOnce(() => new Promise(() => {}));
+    const app = await buildApp(streamRedis());
+    const started = await app.inject({
+      method: 'POST',
+      url: `/threads/${THREAD_ID}/turns`,
+      payload: { prompt: 'add a footer' },
+    });
+    const runId = started.json<{ runId: string }>().runId;
+    runsApi.findById.mockResolvedValue(runRow({ id: runId, status: 'succeeded' }));
+    const res = await app.inject({ method: 'POST', url: `/runs/${runId}/cancel` });
+    expect(res.statusCode).toBe(202);
+    expect(res.json()).toMatchObject({ status: 'cancelling', cancelled: true });
     await app.close();
   });
 
@@ -823,6 +1116,96 @@ describe('POST /runs/:id/undo · /redo', () => {
     const res = await app.inject({ method: 'POST', url: `/runs/${RUN_ID}/undo` });
     expect(res.statusCode).toBe(409);
     expect(res.json<{ error: string }>().error).toBe('run_not_revertable');
+    await app.close();
+  });
+
+  it('409s a run whose session the agent no longer holds', async () => {
+    // Every run from before the harness swap, and every run of a workspace whose
+    // container was recreated without its volume: the run recorded a session,
+    // and the agent now answering has never heard of it. Its 404 used to leave
+    // here as a 502 `agent_refused`, which blames a healthy agent.
+    agentApi.revert.mockResolvedValue({ ok: false, status: 404 });
+    agentApi.unrevert.mockResolvedValue({ ok: false, status: 404 });
+    const app = await buildApp(streamRedis());
+    for (const direction of ['undo', 'redo']) {
+      const res = await app.inject({ method: 'POST', url: `/runs/${RUN_ID}/${direction}` });
+      expect(res.statusCode).toBe(409);
+      expect(res.json<{ error: string }>().error).toBe('run_session_gone');
+    }
+    expect(agentApi.revert).toHaveBeenCalledWith('ses_live', 'msg_turn_1');
+    await app.close();
+  });
+
+  it('does not call a session gone on anything but the agent s own 404', async () => {
+    // "Your history is gone" is something a user acts on. A store that is
+    // briefly locked answers 500 with the session and its snapshots intact, and
+    // a probe that says "not there" for any failure must not be what decides:
+    // the old pre-check read exactly that as gone.
+    agentApi.sessionExists.mockResolvedValue(false);
+    agentApi.revert.mockResolvedValue({ ok: false, status: 500 });
+    const app = await buildApp(streamRedis());
+    const res = await app.inject({ method: 'POST', url: `/runs/${RUN_ID}/undo` });
+    expect(res.statusCode).toBe(502);
+    expect(res.json<{ error: string }>().error).toBe('agent_refused');
+    await app.close();
+  });
+
+  it('does not call a session gone when the agent simply could not be reached', async () => {
+    // Status 0 is the client's "never reached it". An asleep workspace is
+    // retryable and must not be reported as lost history.
+    agentApi.revert.mockResolvedValue({ ok: false, status: 0 });
+    const app = await buildApp(streamRedis());
+    const res = await app.inject({ method: 'POST', url: `/runs/${RUN_ID}/undo` });
+    expect(res.statusCode).toBe(409);
+    expect(res.json<{ error: string }>().error).toBe('agent_unavailable');
+    await app.close();
+  });
+
+  it('409s while ANOTHER run holds the workspace, and names it, before asking the agent', async () => {
+    // Thread Y's turn is editing the tree (or has answered and is in its
+    // post-turn phase, session idle): undoing a finished run of thread X would
+    // rewrite files underneath it, and the agent's own busy check cannot see it.
+    runThreadTurnMock.mockImplementationOnce(() => new Promise(() => {}));
+    const app = await buildApp(streamRedis());
+    const OTHER_THREAD = '5b0f7c1e-2d4a-4b8e-9f10-3a6c7d8e9f01';
+    threadsApi.findById.mockResolvedValueOnce({ id: OTHER_THREAD, workspace_id: WORKSPACE_ID });
+    const turn = await app.inject({
+      method: 'POST',
+      url: `/threads/${OTHER_THREAD}/turns`,
+      payload: { prompt: 'add a footer' },
+    });
+    expect(turn.statusCode).toBe(202);
+
+    for (const direction of ['undo', 'redo']) {
+      const res = await app.inject({ method: 'POST', url: `/runs/${RUN_ID}/${direction}` });
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toMatchObject({
+        error: 'turn_in_progress',
+        activeRun: { runId: turn.json<{ runId: string }>().runId, threadId: OTHER_THREAD },
+      });
+    }
+    expect(agentApi.revert).not.toHaveBeenCalled();
+    expect(agentApi.unrevert).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it('holds the workspace for the revert and gives it back, whatever the agent answered', async () => {
+    const app = await buildApp(streamRedis());
+    let heldDuringRevert: number | undefined;
+    agentApi.revert.mockImplementationOnce(async () => {
+      // A turn that arrives mid-revert is refused like any second turn.
+      heldDuringRevert = (
+        await app.inject({ method: 'POST', url: `/threads/${THREAD_ID}/turns`, payload: { prompt: 'x' } })
+      ).statusCode;
+      return { ok: true, status: 200 };
+    });
+    expect((await app.inject({ method: 'POST', url: `/runs/${RUN_ID}/undo` })).statusCode).toBe(200);
+    expect(heldDuringRevert).toBe(409);
+
+    agentApi.revert.mockResolvedValueOnce({ ok: false, status: 500 });
+    expect((await app.inject({ method: 'POST', url: `/runs/${RUN_ID}/undo` })).statusCode).toBe(502);
+    // Not left locked by either.
+    expect((await app.inject({ method: 'POST', url: `/runs/${RUN_ID}/undo` })).statusCode).toBe(200);
     await app.close();
   });
 

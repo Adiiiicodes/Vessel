@@ -410,10 +410,16 @@ export function extraChangeSetRoots(marker: WorkspaceLayoutMarker | null): strin
  * 27 of its opaque blobs then tripped the pre-push secret scan and blocked the
  * push outright. Every other exclusion list for these trees already named it
  * (volume.service.ts SNAPSHOT_EXCLUDE_SUBPATHS / DEHYDRATE_EXCLUDE_SUBPATHS).
+ *
+ * `.astra-engine` and `.astra` are the agent's session store, logs and undo
+ * snapshots since the 2026-12-28 harness swap: the whole conversation, prompts
+ * included. Without them here a pushed PR would carry the user's chat history.
+ * `.opencode` stays because volumes created before the swap still have it.
  */
 const EXTRA_ROOT_PRUNE = [
   'node_modules', '.git', '.next', '.next-verify', '.expo', '.metro-cache', 'web-build', 'dist',
-  'build', '.turbo', '.cache', '.opencode', '.figma', '.source', '__astra_dehydrate_snap__',
+  'build', '.turbo', '.cache', '.opencode', '.astra-engine', '.astra', '.figma', '.source',
+  '__astra_dehydrate_snap__',
 ];
 
 /** `find` over the app dirs git cannot see, emitting `/app`-relative file paths. */

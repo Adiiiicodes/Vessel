@@ -12,8 +12,14 @@
  * `/internal/` is the service-to-service surface, and T116 is why it is here.
  * Every route under it authenticates with `x-internal-token` compared by
  * `timingSafeEqual` (`services/workspace/routes/workspace-internal.routes.ts`),
- * which is also why `route-guard.ts` lists it as not-user-authenticated. The
- * per-IP counter did not know that: the hub is ONE container with ONE ip, so
+ * which is also why `route-guard.ts` lists it as not-user-authenticated.
+ * ONE EXCEPTION: `/internal/agent-llm/` (services/llm-gateway) is called by
+ * sandboxes, which must never hold the shared secret. It authenticates with a
+ * per-container token derived from that secret and bounds itself (see its
+ * header) — so this bypass also unmeters a route tenant code can reach, and
+ * that route, not this limiter, is what has to refuse abuse.
+ *
+ * The per-IP counter did not know that: the hub is ONE container with ONE ip, so
  * every call it makes shares a single 100-per-minute budget.
  *
  * The hub sends `POST /internal/workspaces/:id/heartbeat` once per socket JOIN

@@ -1,6 +1,6 @@
 // session.ts — the Astra engine driver. Replaces the Anton/Dax branches of
 // runEngineOverHttp (engine-http.client.ts). Drives ONE generation turn against
-// `opencode serve` over localhost HTTP and returns a structured result.
+// the agent harness (packages/astra) over HTTP and returns a structured result.
 //
 // Flow:
 //   1. ping /config → distinguish "unreachable" (connectFailed) from engine error.
@@ -52,9 +52,13 @@ import {
   flattenForLog,
   extractErrorMessage,
   isAbortMessage,
-  WRITE_TOOLS,
 } from './event-map.js';
-import { mapAgentEventToStream, STREAM_COST_UPDATE, STREAM_ENGINE } from './stream-map.js';
+import { mapAgentEventToStream, STREAM_COST_UPDATE, STREAM_ENGINE, STREAM_STATUS } from './stream-map.js';
+import { emptyVerification, foldVerificationEvent, isVerificationEvent, verificationStatus } from './verification.js';
+import { contextTokensFromCalls } from './context-size.js';
+import { renderRequestAnchor } from './request-anchor.js';
+import { classifyProviderFailure, providerFailure, type ProviderFailureKind } from './provider-failure.js';
+import { TurnLiveness, isVerifyLivenessEvent } from './turn-liveness.js';
 import { SpendWatchdog, priceTokens, rateFor, DEFAULT_PERMISSION_ASK_MS } from './spend-watchdog.js';
 import {
   parsePermissionAsk,
@@ -179,28 +183,23 @@ const DEFAULT_USER_PERMISSION_ASK_TIMEOUT_MS = Number(
   process.env['VESSEL_AGENT_USER_PERMISSION_ASK_TIMEOUT_MS'] ?? '600000',
 );
 
-/** opencode tool-part statuses that mean "the harness is executing this now". */
-const TOOL_IN_FLIGHT = new Set(['pending', 'running']);
-
-// WRITE_TOOLS — the set that decides whether the no-write arm counts this turn
-// as having produced anything — now lives in `event-map.ts` and is imported
-// above. It used to be spelled out here as well, under a comment saying the two
-// copies must stay identical, which is how a constant announces it is about to
-// drift. The arm, the browser's `file_write` and the contract's `file_write` are
-// one definition now, so they cannot disagree about what a write is.
+// What counts as the turn being alive — tool transitions, new text, the verify
+// gate, and which tools count as a WRITE — lives in `turn-liveness.ts`.
 
 /**
- * Stable identity for one tool call across its `pending → running → completed`
- * re-emissions. opencode carries `callID` (and a part `id`); we fall back to the
- * tool name so an older/leaner payload still tracks — worst case two concurrent
- * calls to the same tool share a slot, which only ever UNDER-counts in-flight
- * work (the ceiling still reaps).
+ * Consecutive provider failures (engine retries of a failing model call) that
+ * end a turn, and how long the streak must have lasted.
+ *
+ * THREE OVER TWO MINUTES, v2's production values. The count alone is
+ * wrong in both directions: the engine's backoff starts at about two seconds,
+ * so three failures can be a five-second network blip it is about to ride out —
+ * and without any bound a provider outage holds the turn (and the person
+ * watching it) until the half-hour wall clock. Two minutes is past any blip and
+ * well inside a user's patience. Constants rather than env because nothing has
+ * needed to tune them; `AstraRunSpec` carries a per-turn override.
  */
-function toolCallKey(part: Record<string, unknown>, sessionId: unknown): string {
-  const id = part['callID'] ?? part['id'] ?? part['tool'] ?? 'tool';
-  const sid = typeof sessionId === 'string' ? sessionId : '';
-  return `${sid}:${String(id)}`;
-}
+const DEFAULT_MAX_CONSECUTIVE_PROVIDER_FAILURES = 3;
+const DEFAULT_PROVIDER_FAILURE_WINDOW_MS = 120_000;
 
 /** Grace after the terminal idle, to flush the trailing step-finish. */
 const TRAILING_FLUSH_MS = 750;
@@ -254,6 +253,12 @@ const MAX_TRUNCATION_CONTINUATIONS = Number(
  * edit, so left to itself it assumes the edit landed and moves on); tell it to
  * split large writes so the continuation does not truncate the same way; and
  * forbid the two expensive recoveries — starting over, and re-reading the tree.
+ *
+ * A FOURTH job is prepended at send time, not stated here: `renderRequestAnchor`
+ * restates what the user asked above this text. A truncation is exactly when
+ * the harness auto-compacts, and "carry on" handed to a model holding only a
+ * lossy summary is how a build drifts off its own request — see
+ * `request-anchor.ts`.
  */
 const TRUNCATION_CONTINUE_PROMPT =
   'Your previous response hit the output limit and was cut off part-way through. ' +
@@ -268,6 +273,15 @@ const TRUNCATION_CONTINUE_PROMPT =
 
 /** Cap on the retained assistant text — a plan is prose, not a transcript. */
 const MAX_ASSISTANT_TEXT_CHARS = 60_000;
+
+/**
+ * How many message roles one turn remembers. A turn is a handful of messages;
+ * a long build with subagents is a few hundred. The cap only exists so a
+ * runaway turn cannot grow the map without bound, and evicting the OLDEST is
+ * safe because the gate it feeds fails closed — a forgotten message's text is
+ * withheld, never mis-attributed.
+ */
+const MAX_TRACKED_MESSAGE_ROLES = 2_000;
 
 /**
  * The assistant's final prose, lifted out of the blocking prompt's response body.
@@ -437,6 +451,8 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
     permissionUnanswered: false,
     promptMessageId: null,
     errorMessage: null,
+    verification: emptyVerification(),
+    contextTokens: 0,
   };
 
   // ── The permission net ────────────────────────────────────────────────────
@@ -515,6 +531,30 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
   // re-emission cannot double a paragraph.
   const textParts = new Map<string, string>();
   let textMessageId: string | null = null;
+  /**
+   * Who wrote each message, learned from `message.updated`.
+   *
+   * A `text` part names only its `messageID`, and the turn's FIRST text part
+   * is the user message — the whole rendered prompt: preamble, recap, context
+   * blocks. Without the role that part was relayed to the panel as a `log`
+   * frame in the agent's voice, and when the agent then said nothing (a turn
+   * that died on its first model call) it was what `result.text` held, so the
+   * thread stored the instruction block as the assistant's reply.
+   *
+   * FAIL CLOSED: text is the agent's only when its message is KNOWN to be an
+   * assistant message. Unknown is treated as "the prompt, until proven
+   * otherwise" — a missed sentence is recoverable from the receipt at step 6b,
+   * a leaked system prompt is not.
+   */
+  const messageRoles = new Map<string, string>();
+  /**
+   * The driven session and its descendants, for the one thing that must not
+   * take the subscription's scoping on trust: the verification tally. An
+   * event with no `sessionID` is delivered to every driver on the server, and
+   * another turn's failed build folded into this one's result is a false
+   * verdict on the user's work.
+   */
+  const turnSessions = new Set<string>();
   const captureTurnText = (): void => {
     if (textParts.size === 0) return;
     const said = [...textParts.values()].join('\n').trim();
@@ -584,6 +624,7 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
     return result;
   }
   result.sessionId = sessionId;
+  turnSessions.add(sessionId);
   spec.onSessionId?.(sessionId);
 
   // ── The turn terminal ─────────────────────────────────────────────────────
@@ -641,10 +682,30 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
   // has to know a wait exists.
   runAbort.signal.addEventListener('abort', () => settleTurn(), { once: true });
 
+  /**
+   * ASKING THE ENGINE TO STOP IS NOT THE ENGINE HAVING STOPPED.
+   *
+   * `runAbort` only releases THIS driver's wait. The session is stopped by a
+   * separate HTTP call that can be refused, time out, or land on an engine too
+   * wedged to honour it — and a turn reported `cancelled` while its session is
+   * still running is one that keeps writing files under whatever the caller
+   * does next (an undo, a second turn in the same worktree). So the abort is
+   * sent ONCE, its answer is kept, and "stopped" means the engine accepted it
+   * AND the session then read idle. Awaited at teardown; see
+   * `abortUnconfirmed`.
+   */
+  let sessionAbort: Promise<boolean> | undefined;
+  const requestSessionAbort = (): void => {
+    sessionAbort ??= client
+      .abort(sessionId)
+      .then(async (accepted) => accepted !== false && (await client.isIdle(sessionId)))
+      .catch(() => false);
+  };
+
   const onClientAbort = (): void => {
     clientCancelled = true;
     runAbort.abort();
-    void client.abort(sessionId);
+    requestSessionAbort();
   };
   if (spec.abortSignal) {
     if (spec.abortSignal.aborted) onClientAbort();
@@ -666,6 +727,9 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
     // for it. A plan or audit turn writes nothing by design, and a default-on
     // write-progress cap would reap those instantly.
     noWriteProgressMs: spec.noWriteProgressMs ?? 0,
+    maxConsecutiveProviderFailures:
+      spec.maxConsecutiveProviderFailures ?? DEFAULT_MAX_CONSECUTIVE_PROVIDER_FAILURES,
+    providerFailureWindowMs: spec.providerFailureWindowMs ?? DEFAULT_PROVIDER_FAILURE_WINDOW_MS,
     winddownRatio: spec.spendWinddownRatio ?? DEFAULT_SPEND_WINDDOWN_RATIO,
     onWinddown: (detail) => {
       // Advisory only — the turn in flight is NOT interrupted. Landing the
@@ -711,11 +775,59 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
         for (const [id] of pendingAsks) emitPermissionResolved(id, 'timeout');
         for (const [id] of pendingQuestions) emitQuestionResolved(id, 'timeout');
       }
+      if (reason === 'provider_failures') {
+        // On `timedOut` with every other liveness breach, which is the bucket
+        // that is NOT billed: a turn that died because the provider stopped
+        // answering must not charge for the retries. The code says which.
+        result.providerFailure = providerFailure('unavailable');
+        spec.onChunk?.('[engine] the AI provider kept failing — ending the turn\n');
+      }
       // Cooperative abort first; the pipeline SIGKILLs on a grace timer.
-      void client.abort(sessionId);
+      requestSessionAbort();
       runAbort.abort();
     },
   });
+  const liveness = new TurnLiveness(watchdog);
+
+  // ── Provider failures ─────────────────────────────────────────────────────
+  //
+  // See provider-failure.ts for what is recognised and why the provider's own
+  // text never leaves the server.
+  /** Highest retry attempt counted, so a re-published status is not a second failure. */
+  let lastProviderRetryAttempt = 0;
+  /** The provider's last word this turn was a failure (cleared by a metered call). */
+  let unrecoveredProviderError: ProviderFailureKind | null = null;
+  /**
+   * `countable` is false for a second report of the same failure (the assistant
+   * message's `error` beside the `session.error` that announced it), so one
+   * failed call is one step toward the streak, not two.
+   */
+  const onProviderError = (payload: unknown, countable: boolean): void => {
+    const kind = classifyProviderFailure(payload);
+    if (!kind) return;
+    unrecoveredProviderError = kind;
+    if (kind === 'unavailable') {
+      // Transient: the engine retries these itself, and a turn that then
+      // answers has succeeded. Only a STREAK ends it (the watchdog's arm).
+      if (countable) watchdog.providerFailed();
+      return;
+    }
+    if (result.providerFailure) return;
+    // A REJECTED KEY OR AN EMPTY BALANCE: END THE TURN NOW. No retry, by the
+    // engine or by the user, can change the answer, and every second spent
+    // waiting for the session to wind itself down is a second the person is
+    // shown a spinner for a turn that is already over.
+    result.providerFailure = providerFailure(kind);
+    // ERROR, with the code as the event name an alert rule can match: both
+    // kinds are OUR account's problem and only an operator can fix them.
+    log?.error?.(
+      { sessionId, kind, event: result.providerFailure.code },
+      'astra_provider_failure_terminal',
+    );
+    spec.onChunk?.(`[engine] ${result.providerFailure.message}\n`);
+    requestSessionAbort();
+    runAbort.abort();
+  };
   if (watchdog.isModelPricingUnknown) {
     log?.warn?.({ model: turnModel }, 'agent: unknown model pricing — spend metered fail-closed (overestimated)');
   }
@@ -929,7 +1041,9 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
   };
 
   const handleEvent = (ev: AstraEvent): void => {
-    watchdog.progress();
+    // NOT `watchdog.progress()` here. An event arriving is not the turn being
+    // alive — a retry loop, a replay and another session's chatter all deliver
+    // events. What counts is decided in `turn-liveness.ts`, below.
     // ACTIVITY, ABOVE EVERYTHING ELSE that can return early.
     //
     // Any event this subscription delivers is already scoped to the session we
@@ -992,8 +1106,95 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
       );
       return;
     }
-    const evSid = ev.properties['sessionID'];
+    // A part names its session too, and that is the only place a part event
+    // built without the envelope field (an older payload) carries it.
+    const evPart = ev.properties['part'];
+    const evSid =
+      ev.properties['sessionID'] ??
+      (evPart && typeof evPart === 'object'
+        ? (evPart as Record<string, unknown>)['sessionID']
+        : undefined);
     const isOwnSession = typeof evSid !== 'string' || evSid === sessionId;
+    const evInfo = (ev.properties['info'] ?? {}) as Record<string, unknown>;
+    if (ev.type === 'session.created' || ev.type === 'session.updated') {
+      const childId = typeof evInfo['id'] === 'string' ? evInfo['id'] : evSid;
+      const parentId = evInfo['parentID'];
+      if (typeof childId === 'string' && typeof parentId === 'string' && turnSessions.has(parentId)) {
+        turnSessions.add(childId);
+      }
+    }
+    if (ev.type === 'message.updated') {
+      const id = evInfo['id'];
+      const role = evInfo['role'];
+      if (typeof id === 'string' && typeof role === 'string') {
+        // Re-insert so a message still being streamed is the last to be evicted.
+        messageRoles.delete(id);
+        messageRoles.set(id, role);
+        if (messageRoles.size > MAX_TRACKED_MESSAGE_ROLES) {
+          messageRoles.delete(messageRoles.keys().next().value as string);
+        }
+      }
+    }
+    // Text the role gate below will withhold — the prompt, or a part whose
+    // message has not been announced yet. It must not reach the liveness
+    // bookkeeping: the same snapshot arriving again once its message IS known
+    // to be the assistant's would then read as a re-delivery and be dropped,
+    // and the agent's first sentence with it.
+    const partObj = (evPart && typeof evPart === 'object' ? evPart : {}) as Record<string, unknown>;
+    const withheldText =
+      ev.type === 'message.part.updated' &&
+      partObj['type'] === 'text' &&
+      (typeof partObj['messageID'] === 'string' ? messageRoles.get(partObj['messageID']) : undefined) !==
+        'assistant';
+    // Liveness, and "have I already handled this exact thing?" in one pass.
+    // An event with no session id counts as the turn's own, as it does for the
+    // terminal: the harness stamps every part, and a lean payload that does not
+    // must still keep a healthy turn alive.
+    const redelivered =
+      !withheldText &&
+      liveness.observe(
+        ev,
+        typeof evSid === 'string' ? evSid : undefined,
+        typeof evSid !== 'string' || turnSessions.has(evSid),
+      );
+    // A re-delivery is metered and relayed NOWHERE; the gate's liveness events
+    // are consumed above and are not a frame any map translates.
+    if (redelivered || isVerifyLivenessEvent(ev)) return;
+    // The verify gate's verdict on a round, consumed either way: it is not a
+    // frame any map translates. Folded for the DRIVEN session only — not its
+    // subagents, though their gates count as liveness above. A subagent that
+    // writes files runs its own gate, and one that gave up on a build the
+    // parent then fixed left the tally saying `giveUps: 1` and the panel
+    // "typecheck is still failing" for a turn that ended on a passing build.
+    // The tally's contract is about the build the TURN ended on, and only the
+    // driven session's gate speaks for that.
+    if (isVerificationEvent(ev)) {
+      if (evSid === sessionId) {
+        foldVerificationEvent(result.verification, ev);
+        // `status` is the contract's coarse phase label, which is what this
+        // is: the agent stopped writing and is being held to its own build.
+        // Without it the panel shows a finished-looking turn sitting silent
+        // for the length of a `next build`.
+        try {
+          spec.onStream?.(STREAM_STATUS, verificationStatus(ev));
+        } catch (err) {
+          log?.warn?.({ err }, 'agent: event relay error (non-fatal)');
+        }
+      }
+      return;
+    }
+    // Set by the text gate below; a withheld part is relayed in NO vocabulary.
+    let relay = true;
+    // A provider's error is relayed in NO vocabulary, from any session of the
+    // tree: the historical map forwards a `session.error` whole — message,
+    // response body and all — and that text has carried key fragments. The
+    // turn's result says what happened, in copy that is ours.
+    if (
+      (ev.type === 'session.error' && classifyProviderFailure(ev.properties)) ||
+      (ev.type === 'message.updated' && evInfo['error'] && classifyProviderFailure({ error: evInfo['error'] }))
+    ) {
+      relay = false;
+    }
     // Terminal detection — see the note on `sawActivitySincePrompt` above for
     // why an idle is not taken at face value.
     if (isOwnSession) {
@@ -1012,39 +1213,47 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
       } else if (ev.type === 'session.status') {
         const status = (ev.properties['status'] ?? {}) as Record<string, unknown>;
         if (status['type'] === 'idle') markIdle();
+        if (status['type'] === 'retry') {
+          // The engine only retries what it judged transient, so this is one
+          // more failed model call. `attempt` climbs by one per failure; a
+          // status re-published for the same attempt is not a new one.
+          const attempt = Number(status['attempt']);
+          if (Number.isFinite(attempt) && attempt > lastProviderRetryAttempt) {
+            lastProviderRetryAttempt = attempt;
+            unrecoveredProviderError = 'unavailable';
+            watchdog.providerFailed();
+          }
+        }
       }
       if (ev.type === 'session.error') {
         const message = extractErrorMessage(ev.properties);
         // An abort is not an error — it is this driver's own cancel coming back
         // to it. Recording it would make every user Stop look like an engine
         // failure in `runs.error`.
-        if (message && !isAbortMessage(message)) lastErrorMessage = message;
+        if (message && !isAbortMessage(message)) {
+          lastErrorMessage = message;
+          onProviderError(ev.properties, true);
+        }
+      }
+      // The same failure as stored on the assistant message. Read as well as
+      // `session.error` because it is the copy that survives: a reconnect that
+      // lost the event still re-reads the message (see subscribeEvents).
+      if (ev.type === 'message.updated' && evInfo['role'] === 'assistant' && evInfo['error']) {
+        const message = extractErrorMessage({ error: evInfo['error'] });
+        if (!message || !isAbortMessage(message)) onProviderError({ error: evInfo['error'] }, false);
       }
     }
     // Token metering off step-finish — parent AND child sessions, so spentUsd is
     // the real number the spend cap has to enforce against.
     if (ev.type === 'message.part.updated') {
       const part = (ev.properties['part'] ?? {}) as Record<string, unknown>;
-      // In-flight tool tracking (liveness). A single long bash — Metro bundling
-      // a big monorepo, a cold build — emits ONE running tool part and then goes
-      // silent for minutes, which used to read as a stall and got a healthy
-      // engine killed with reason `no_progress`. Parent AND child sessions: a
-      // subagent's tool is real work too.
-      if (part['type'] === 'tool') {
-        const state = (part['state'] ?? {}) as Record<string, unknown>;
-        const status = typeof state['status'] === 'string' ? state['status'] : 'running';
-        const key = toolCallKey(part, evSid);
-        if (TOOL_IN_FLIGHT.has(status)) watchdog.toolStarted(key);
-        else watchdog.toolFinished(key); // completed | error | anything terminal
-        // WRITE progress — the one signal that separates a repair loop from a
-        // runaway reading loop. Same tool names and same `completed` gate the
-        // browser-facing `file_write` event uses (event-map.ts), so the arm and
-        // the timeline agree on what counts as having changed something.
-        if (status === 'completed' && WRITE_TOOLS.has(String(part['tool'] ?? ''))) {
-          watchdog.wrote();
-        }
-      }
-      if (part['type'] === 'text' && isOwnSession) {
+      const textMessageRole =
+        typeof part['messageID'] === 'string' ? messageRoles.get(part['messageID']) : undefined;
+      if (part['type'] === 'text' && textMessageRole !== 'assistant') {
+        // The prompt (role `user`), or a part whose message has not been
+        // announced. Neither is the agent speaking — see `messageRoles`.
+        relay = false;
+      } else if (part['type'] === 'text' && isOwnSession) {
         const messageId = typeof part['messageID'] === 'string' ? part['messageID'] : '';
         if (messageId && messageId !== textMessageId) {
           // A new assistant message. Whatever was accumulated belongs to the
@@ -1057,6 +1266,11 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
         if (typeof said === 'string') textParts.set(partId, said);
       }
       if (part['type'] === 'step-finish') {
+        // A model call came back: whatever the provider was failing at, it has
+        // stopped failing.
+        watchdog.providerSucceeded();
+        lastProviderRetryAttempt = 0;
+        if (!result.providerFailure) unrecoveredProviderError = null;
         const tokens = tokensFromStepPart(part);
         if (tokens) {
           watchdog.addStep(tokens);
@@ -1097,6 +1311,7 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
     // that the generation routes and their frontend are written against;
     // `onStream` is the stream contract the agent panel reads. A caller asks
     // for whichever it speaks and pays nothing for the other.
+    if (!relay) return;
     try {
       for (const m of mapAstraEvent(ev)) spec.onEvent?.(m.eventName, m.data);
       const line = flattenForLog(ev);
@@ -1115,7 +1330,14 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
   // 5. Start the concurrent SSE subscription.
   watchdog.start();
   const ssePromise = client
-    .subscribeEvents(handleEvent, sseAbort.signal, sessionId, log)
+    // RECONNECTING: the API↔container connection dropping mid-turn is a blip,
+    // not the end of the turn. The anchor is how a reconnect that could not be
+    // replayed knows which messages are THIS turn's — a thread's session holds
+    // every earlier turn too, and re-reading those would bill them twice.
+    .subscribeEvents(handleEvent, sseAbort.signal, sessionId, log, {
+      reconnect: true,
+      turnAnchor: () => result.promptMessageId,
+    })
     .catch((err: unknown) => {
       if (!sseAbort.signal.aborted) log?.warn?.({ err }, 'agent: SSE subscription error');
     })
@@ -1229,7 +1451,10 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
       'astra_turn_truncated_continuing',
     );
     spec.onChunk?.('[engine] response hit the output limit — continuing where it stopped\n');
-    prompt = TRUNCATION_CONTINUE_PROMPT;
+    // Unconditional. The anchor is ~1.5k characters on a prompt sent at most
+    // MAX_TRUNCATION_CONTINUATIONS times a turn, against a continuation that
+    // otherwise depends on a compaction summary having kept the request.
+    prompt = renderRequestAnchor(spec.userRequest ?? spec.prompt) + TRUNCATION_CONTINUE_PROMPT;
   }
 
   // 6b. THE TURN'S RECEIPT.
@@ -1267,15 +1492,25 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
   const assistantInfos: Record<string, unknown>[] = [];
   if (promptAccepted && !clientCancelled) {
     const receipts = await client.listMessages(sessionId, RECEIPT_MESSAGE_LIMIT);
-    // Newest first off the wire; put them back in the order they were said so
-    // a continued turn's prose reads as one answer.
+    // CHRONOLOGICAL off the wire — the harness answers `all.slice(-limit)` —
+    // so this turn's answers are at the END. Reading the front (as this did,
+    // believing the list newest-first) took the OLDEST of the last eight: an
+    // intermediate "I'll start by reading…" on a long turn, and on a short turn
+    // in a long thread a PREVIOUS turn's answer, stored as this one's reply and
+    // priced as this one's call by the fallback below.
+    //
+    // And nothing from before this turn's own prompt, when that is in view: a
+    // turn that said nothing must not inherit the last turn's words.
+    const promptAt = result.promptMessageId
+      ? receipts.findIndex((m) => ((m.info ?? {}) as Record<string, unknown>)['id'] === result.promptMessageId)
+      : -1;
     const assistants = receipts
+      .slice(promptAt + 1)
       .filter((m) => {
         const info = (m.info ?? {}) as Record<string, unknown>;
         return info['role'] === 'assistant';
       })
-      .slice(0, result.continuations + 1)
-      .reverse();
+      .slice(-(result.continuations + 1));
     for (const m of assistants) {
       const info = (m.info ?? {}) as Record<string, unknown>;
       assistantInfos.push(info);
@@ -1306,6 +1541,10 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
   // already .catch()-ed), so this can only wait on a real HTTP round trip.
   await Promise.all(replyCalls);
   if (spec.abortSignal) spec.abortSignal.removeEventListener('abort', onClientAbort);
+  // Every stop this driver asked for is confirmed before the result says the
+  // turn is over — see `requestSessionAbort`.
+  result.abortUnconfirmed = sessionAbort ? !(await sessionAbort) : false;
+  if (result.abortUnconfirmed) log?.warn?.({ sessionId }, 'astra_abort_stop_unconfirmed');
 
   // 8. Finalize the accounting + outcome.
   //
@@ -1396,14 +1635,32 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
   result.tokens = recovered.usd > 0 ? recovered.tokens : watchdog.tokens;
   result.spentUsd = watchdog.spentUsd + recovered.usd;
   result.calls = calls;
-  result.errorMessage = lastErrorMessage;
+  // After the message fallback above, so a turn metered only from its receipt
+  // still reports a size instead of "unknown".
+  result.contextTokens = contextTokensFromCalls(calls);
+  // The turn ended with the provider still failing and nothing after it: say
+  // so, whatever else the outcome is. (An authentication/quota failure and a
+  // failure streak have already set this.)
+  if (!result.providerFailure && unrecoveredProviderError && !clientCancelled) {
+    result.providerFailure = providerFailure(unrecoveredProviderError);
+  }
+  result.providerFailure ??= null;
+  // PUBLIC copy when the provider is the cause. `errorMessage` is what the run
+  // row and the panel show; the provider's own sentence stays in the log line
+  // at the bottom of this function.
+  result.errorMessage = result.providerFailure?.message ?? lastErrorMessage;
 
   let outcome: AstraOutcome;
   if (clientCancelled) {
     outcome = 'cancelled';
     result.cancelled = true;
   } else if (watchdog.breachReason) {
-    outcome = 'failed'; // spend/no-progress/wallclock/tool/no-write breach
+    outcome = 'failed'; // spend/no-progress/wallclock/tool/no-write/provider breach
+  } else if (result.providerFailure && !result.providerFailure.retryable) {
+    // Ended by this driver on a rejected key or an empty balance. Whatever the
+    // session did on its way down — including going idle, which is all a
+    // terminal proves — the turn did not do what it was asked.
+    outcome = 'failed';
   } else if (promptAccepted && result.sawTerminal && turnFailedWithNothingToShow(result)) {
     // IDLE IS NOT SUCCESS WHEN THE TURN'S ONLY OUTPUT WAS ITS ERROR. The
     // engine reported a failure, the turn said nothing and metered nothing, and
@@ -1467,6 +1724,10 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
       permissionDenials: result.permissionDenials.length,
       permissionAsksUnanswered: pendingAsks.size,
       questionsUnanswered: pendingQuestions.size,
+      providerFailure: result.providerFailure?.code ?? null,
+      abortUnconfirmed: result.abortUnconfirmed,
+      verify: result.verification.verify,
+      acceptance: result.verification.acceptance,
     },
     'agent: run finished',
   );

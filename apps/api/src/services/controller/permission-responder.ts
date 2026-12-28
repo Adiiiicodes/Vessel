@@ -1,9 +1,9 @@
-// permission-responder.ts — who answers opencode's permission asks, and how.
+// permission-responder.ts — who answers the agent's permission asks, and how.
 //
-// WHY THIS FILE EXISTS. opencode's permission model assumes a human at a TUI:
-// `Permission.ask` evaluates the ruleset, and on `ask` it parks the tool call on
-// a Deferred that ONLY `POST /permission/:id/reply` can settle
-// (Astra/packages/opencode/src/permission/index.ts). An unanswered ask is not a
+// WHY THIS FILE EXISTS. The harness's permission model (inherited from opencode,
+// which assumed a human at a TUI) evaluates the ruleset, and on `ask` it parks
+// the tool call on a promise that ONLY `POST /permission/:id/reply` can settle
+// (packages/astra/src/permission/ask.ts). An unanswered ask is not a
 // prompt — it is an unbounded wait with no log line, no event, and no timeout of
 // its own.
 //

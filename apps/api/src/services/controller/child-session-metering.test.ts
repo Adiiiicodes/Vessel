@@ -107,6 +107,28 @@ describe('OpencodeClient.subscribeEvents session scoping', () => {
     expect(thinking?.properties['sessionID']).toBe('ses_child');
   });
 
+  it('delivers the announcement BEFORE the buffered events it explains, for a grandchild too', async () => {
+    // The driver learns the turn's sessions from these same events. Handed a
+    // child's buffered step first, it metered it as a stranger's — and did not
+    // remember having done so, so a later gap reconcile billed it again.
+    const created = (sid: string, parentID: string): string => j({ type: 'session.created', properties: { sessionID: sid, info: { id: sid, parentID } } });
+    const got = await eventsFrom(
+      [
+        step('ses_grand', 30),
+        created('ses_grand', 'ses_child'), // its parent is not ours yet: buffered behind its own step
+        step('ses_child', 20),
+        created('ses_child', 'ses_parent'),
+      ],
+      'ses_parent',
+    );
+    expect(got.map((e) => `${e.type}:${String(e.properties['sessionID'])}`)).toEqual([
+      'session.created:ses_child',
+      'message.part.updated:ses_child',
+      'session.created:ses_grand',
+      'message.part.updated:ses_grand',
+    ]);
+  });
+
   it('still excludes an unrelated session on the same server (dual-run isolation)', async () => {
     const got = await eventsFrom(
       [

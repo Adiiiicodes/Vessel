@@ -259,6 +259,13 @@ describe('extraChangeSetRoots', () => {
     it('prunes .metro-cache — it is created by the launcher, not by the user', () => {
         expect(buildExtraRootsScanScript(['mobile-app'], 2000)).toContain('-name .metro-cache');
     });
+
+    // Same bypass, worse content: the agent's session store holds the whole
+    // conversation. `.opencode` alone stopped covering it at the harness swap.
+    it('prunes the agent store under both its old and its current names', () => {
+        const s = buildExtraRootsScanScript(['mobile-app'], 2000);
+        for (const d of ['.opencode', '.astra-engine', '.astra']) expect(s).toContain(`-name ${d} `);
+    });
 });
 
 // IDENTITY MOVES (prod 07:48 IST, project 1fae63dd). The clone root IS /app, so a

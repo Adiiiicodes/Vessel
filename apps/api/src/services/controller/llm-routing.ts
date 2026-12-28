@@ -32,21 +32,25 @@
 // user is watching. So the mapping is an explicit table, an unmapped slug is a
 // BOOT error (see `validateLlmRouting`), and both directions are tested.
 //
-// ─── THE TWO BASE URLs ARE DIFFERENT AND BOTH ARE CORRECT ────────────────────
+// ─── ONE BASE URL, AND IT ENDS IN `/openai` ──────────────────────────────────
 //
-// This is the single easiest thing to get wrong here:
+// There used to be two, and the difference was the single easiest thing to get
+// wrong here:
 //
 //   * host-side side calls append `/chat/completions` themselves, so they need
 //     `https://api.deepinfra.com/v1/openai`.
-//   * the in-container engine goes through `@ai-sdk/deepinfra`, whose
-//     `createDeepInfra` builds every request URL as `${baseURL}/openai${path}`
-//     (verified in the installed package, Astra/node_modules/.bun/
-//     @ai-sdk+deepinfra@2.0.41/…/dist/index.js). Handing it the `/openai` suffix
-//     would produce `/v1/openai/openai/chat/completions` and 404 every turn, so
-//     the engine's pinned base URL is `https://api.deepinfra.com/v1`.
+//   * the in-container engine USED to go through `@ai-sdk/deepinfra`, whose
+//     `createDeepInfra` builds every request URL as `${baseURL}/openai${path}`,
+//     so its pinned base was `https://api.deepinfra.com/v1` — the suffix would
+//     have doubled.
 //
-// Both constants live here, named for their consumer, so neither can be reached
-// for by accident.
+// The harness swap (packages/astra) ended that. It has no `@ai-sdk/deepinfra`;
+// DeepInfra is declared through `@ai-sdk/openai-compatible`, which calls
+// `${baseURL}/chat/completions` and appends NOTHING else. Left at `/v1`, every
+// engine turn on the DeepInfra route went to `/v1/chat/completions`, off the
+// OpenAI-compatible surface — and so did the LLM gateway, which re-roots
+// `/chat/completions` onto this same constant. Both consumers now append the
+// same path, so both need the same root.
 
 /** The gateway all chat-completions traffic goes through. */
 export type LlmRoute = 'openrouter' | 'deepinfra';
@@ -64,17 +68,21 @@ export const DEEPINFRA_API_KEY_ENV = 'DEEPINFRA_API_KEY';
 export const DEEPINFRA_SIDE_CALL_BASE_URL = 'https://api.deepinfra.com/v1/openai';
 
 /**
- * Base URL pinned into the sealed opencode config. Deliberately WITHOUT
- * `/openai` — `@ai-sdk/deepinfra` appends that itself. See the header.
+ * Base URL pinned into the sealed agent config and forwarded to by the LLM
+ * gateway. The SAME root as the side calls, `/openai` included: the harness
+ * drives DeepInfra through `@ai-sdk/openai-compatible`, which appends only
+ * `/chat/completions`. See the header — without the suffix every engine turn
+ * on this route misses DeepInfra's OpenAI-compatible surface.
  */
-export const DEEPINFRA_ENGINE_BASE_URL = 'https://api.deepinfra.com/v1';
+export const DEEPINFRA_ENGINE_BASE_URL = DEEPINFRA_SIDE_CALL_BASE_URL;
 
 /**
- * SDK package opencode loads for this provider. Present in the sandbox image:
- * `@ai-sdk/deepinfra@2.0.41` is a dependency of Astra/packages/core and is in
- * opencode's provider loader map (Astra/packages/opencode/src/provider/provider.ts).
- * A package that is NOT in that map is a boot-time failure inside the container,
- * which is exactly the failure this toggle must not introduce.
+ * SDK package the PREVIOUS (opencode) harness loaded for this provider. The
+ * current harness (packages/astra/src/llm/providers.ts) builds a provider for
+ * three packages only — openai-compatible, anthropic, openai — and throws
+ * "Unsupported provider package" for anything else, so opencode-config.ts no
+ * longer puts this in the sealed config: DeepInfra is declared through
+ * `@ai-sdk/openai-compatible`. Kept because llm-routing.test.ts pins it.
  */
 export const DEEPINFRA_SDK_PACKAGE = '@ai-sdk/deepinfra';
 

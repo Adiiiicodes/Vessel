@@ -88,6 +88,13 @@ const PUBLIC_ROUTES: ReadonlySet<string> = new Set([
 const SELF_AUTH_PREFIXES: readonly string[] = [
   // Internal service-to-service callbacks — guarded by `validateIncomingInternal`
   // (X-Internal-Secret / mTLS) inside an onRequest hook on every `/internal/*` route.
+  //
+  // ONE EXCEPTION, covered by this same prefix on purpose rather than by an entry
+  // of its own: `/internal/agent-llm/:provider/*` (services/llm-gateway) is called
+  // by workspace containers, which hold neither the shared secret nor a user
+  // token. It authenticates a per-container HMAC token AND requires the TCP peer
+  // to be that container. A separate prefix would have had to be added to the
+  // rate-limit bypass as well, and the agent makes hundreds of calls a turn.
   '/internal/',
   // GitHub App webhook — verifies the x-hub-signature-256 HMAC.
   '/github/webhook',

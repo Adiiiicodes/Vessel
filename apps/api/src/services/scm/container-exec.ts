@@ -25,6 +25,8 @@
 import type Dockerode from 'dockerode';
 import { resolveSandboxContainer } from '../sandbox/container-launcher.js';
 import { WORKSPACE_USER } from '../sandbox/workspace-user.js';
+import { boundedExec } from '../sandbox/bounded-exec.js';
+import { scrubbedArgv } from '../sandbox/exec-env.js';
 
 export interface ExecResult {
   stdout: string;
@@ -52,6 +54,8 @@ export interface ExecOptions {
    * repository with a checked-in dataset produces a diff nobody wants in memory.
    */
   maxOutputBytes?: number;
+  /** Give up after this long. Default {@link DEFAULT_SCM_EXEC_TIMEOUT_MS}. */
+  timeoutMs?: number;
 }
 
 /**
@@ -72,6 +76,10 @@ export type WorkspaceExec = (containerId: string, options: ExecOptions) => Promi
  *  bound, and hitting it is REPORTED rather than silently absorbed. */
 export const DEFAULT_MAX_OUTPUT = 12 * 1024 * 1024;
 
+/** 10 minutes. The slowest legitimate command here is a first push of a large
+ *  repository; a git that has said nothing for longer than that is hung. */
+export const DEFAULT_SCM_EXEC_TIMEOUT_MS = 600_000;
+
 /**
  * Run one command inside a workspace container as the sandbox user.
  *
@@ -85,71 +93,27 @@ export async function execInWorkspace(
   containerId: string,
   options: ExecOptions,
 ): Promise<ExecResult> {
-  const container = await resolveSandboxContainer(docker, containerId);
-  const max = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT;
-
-  const exec = await container.exec({
-    Cmd: options.argv,
-    User: WORKSPACE_USER,
-    ...(options.cwd ? { WorkingDir: options.cwd } : {}),
-    ...(options.env && options.env.length > 0 ? { Env: options.env } : {}),
-    AttachStdout: true,
-    AttachStderr: true,
-    AttachStdin: options.stdin !== undefined,
-  });
-
-  const stream = await exec.start({ hijack: true, stdin: options.stdin !== undefined });
-
-  const outChunks: Buffer[] = [];
-  const errChunks: Buffer[] = [];
-  let outBytes = 0;
-  let truncated = false;
-
-  const sink = (chunks: Buffer[], capped: boolean): NodeJS.WritableStream =>
-    ({
-      write: (c: Buffer) => {
-        if (capped) {
-          if (outBytes < max) {
-            const room = max - outBytes;
-            chunks.push(c.length <= room ? c : c.subarray(0, room));
-          } else {
-            truncated = true;
-          }
-          outBytes += c.length;
-          if (outBytes > max) truncated = true;
-        } else {
-          chunks.push(c);
-        }
-        return true;
-      },
-    }) as unknown as NodeJS.WritableStream;
-
-  // dockerode types `Container.modem` as `any`; the runtime API is a Modem with
-  // `demuxStream(raw, stdoutSink, stderrSink)`.
-  const modem = container.modem as {
-    demuxStream: (
-      s: NodeJS.ReadableStream,
-      out: NodeJS.WritableStream,
-      err: NodeJS.WritableStream,
-    ) => void;
-  };
-  modem.demuxStream(stream, sink(outChunks, true), sink(errChunks, false));
-
-  if (options.stdin !== undefined) {
-    // WRITTEN AND THEN ENDED. The in-container `cat` blocks until stdin closes,
-    // so a stream left open here is an exec that never finishes and a request
-    // that hangs until its timeout.
-    (stream as unknown as NodeJS.WritableStream).write(options.stdin);
-    (stream as unknown as { end: () => void }).end();
-  }
-
-  await new Promise<void>((resolve) => stream.on('end', () => resolve()));
-  const info = await exec.inspect();
-
-  return {
-    stdout: Buffer.concat(outChunks).toString('utf8'),
-    stderr: Buffer.concat(errChunks).toString('utf8'),
-    exitCode: info.ExitCode ?? -1,
-    truncated,
-  };
+  // SCRUBBED (exec-env.ts): git in /app runs whatever a tenant-written
+  // `.git/config` names — an alias, a hook, `core.fsmonitor` — and an exec
+  // inherits the container's create-time env, provider key and agent password
+  // included. The askpass `Env` below is added by Docker and survives the scrub.
+  //
+  // BOUNDED (bounded-exec.ts): a `git push` to a remote that accepts the
+  // connection and then says nothing used to hold this request until the
+  // process restarted.
+  const r = await boundedExec(
+    () => resolveSandboxContainer(docker, containerId),
+    {
+      cmd: scrubbedArgv(options.argv),
+      user: WORKSPACE_USER,
+      cwd: options.cwd,
+      env: options.env,
+      stdin: options.stdin,
+      maxOutputBytes: options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT,
+      // Drained and dropped past the cap, and REPORTED: see `maxOutputBytes`.
+      onOverflow: 'truncate',
+    },
+    { timeoutMs: options.timeoutMs ?? DEFAULT_SCM_EXEC_TIMEOUT_MS },
+  );
+  return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode ?? -1, truncated: r.truncated };
 }

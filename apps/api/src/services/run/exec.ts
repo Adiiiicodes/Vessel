@@ -15,6 +15,7 @@
 import { detectStack, type StackDetection } from '../sandbox/stack-detector.js';
 import { resolveSandboxContainer } from '../sandbox/container-launcher.js';
 import { WORKSPACE_USER } from '../sandbox/workspace-user.js';
+import { shellCmd } from '../sandbox/exec-env.js';
 import type { SandboxPipelineService } from '../sandbox/pipeline.service.js';
 
 /**
@@ -35,7 +36,10 @@ export function makeExec(deps: ExecDeps, containerId: string, user?: string): (c
   return async (cmd: string): Promise<string> => {
     const dockerContainer = await resolveSandboxContainer(deps.container.getDockerRef(), containerId);
     const e = await dockerContainer.exec({
-      Cmd: ['sh', '-c', cmd],
+      // Scrubbed: this seam launches dev servers, installs and gates — the user's
+      // code and whatever packages it pulled — and an exec inherits the container's
+      // create-time env, provider key and agent password included (exec-env.ts).
+      Cmd: shellCmd(cmd),
       AttachStdout: true,
       AttachStderr: true,
       ...(user ? { User: user } : {}),

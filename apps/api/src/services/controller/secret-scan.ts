@@ -113,8 +113,13 @@ const HIGH_ENTROPY_LEN = 32;
 // > [!note] Known gap, pre-dating this list: a private-registry URL carrying
 // > basic-auth (`https://user:token@registry…`) in a lockfile's `resolved` field
 // > matches no keyword pattern, so it is not caught in either class.
+//
+//   `.astra-engine` / `.astra` are the agent's session store and undo snapshots
+//   (`.opencode` was the previous harness's and is still on older volumes). They
+//   are never delivered, and an undo snapshot of a file holding a placeholder
+//   key would otherwise block a push over a path the push does not contain.
 const FULL_SKIP_DIR_RE =
-  /(^|\/)(node_modules|\.git|\.next|\.next-verify|dist|build|web-build|\.expo|\.metro-cache|\.turbo|\.cache|\.opencode|\.figma|\.source|__astra_dehydrate_snap__)\//;
+  /(^|\/)(node_modules|\.git|\.next|\.next-verify|dist|build|web-build|\.expo|\.metro-cache|\.turbo|\.cache|\.opencode|\.astra-engine|\.astra|\.figma|\.source|__astra_dehydrate_snap__)\//;
 
 const LOCKFILE_RE =
   /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/;

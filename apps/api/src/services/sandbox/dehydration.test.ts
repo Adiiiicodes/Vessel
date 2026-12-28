@@ -31,6 +31,8 @@ function makeService(
         rows: [{ project_id: 'p1', container_id: 'c1', status: 'running', preview_port: 8100, backend_port: 9100 }],
       });
     }
+    // No live run: the stop guard asks the runs table before every automatic stop.
+    if (/FROM runs/.test(sql)) return Promise.resolve({ rowCount: 0, rows: [] });
     return Promise.resolve({ rowCount: 1, rows: [{ project_id: 'p1' }] });
   });
   // FIX 5 (night3/admin-db-precedence) — stopContainerForInactivity now opens a

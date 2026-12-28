@@ -26,6 +26,32 @@ import { clearPreviewReadiness } from './preview-readiness.js';
 import { BACKEND_INTERNAL_PORT } from './backend-health.js';
 import { portsFromContainerState } from '../preview/preview.types.js';
 import { WORKSPACE_USER } from './pipeline.service.js';
+import { boundedExec, type BoundedExecResult } from './bounded-exec.js';
+import { ContainerRemovalPendingError, confirmContainerRemoval } from './confirm-container-removal.js';
+import { shellCmd } from './exec-env.js';
+
+/**
+ * What `ps` shows for the in-container agent, as sandbox/base/agent-server.sh
+ * execs it (`node <harness>/dist/main.js serve …`). `restartOpencode` finds the
+ * process to kill by this. It went stale once: the harness swap changed the argv
+ * from `bun … index.ts serve`, the old pattern matched nothing, and every resumed
+ * workspace kept an agent holding its pre-hydrate (empty) session DB while the
+ * restart reported healthy.
+ */
+export const AGENT_SERVE_ARGV_MARKER = 'dist/main.js serve';
+
+/**
+ * The oldest a `runs` row can be and still be a turn in flight (see
+ * `hasLiveRun`). The turn watchdog kills a turn at its wall-clock cap —
+ * 30 min by default, 45 min for a motion run (config/env/agent.ts) — and the
+ * post-turn phase adds the 8 min preview-ensure budget plus its checks. Three
+ * hours is three times that worst case, so a slow legitimate turn or a raised
+ * cap is never read as dead, while a row orphaned by a crashed API stops
+ * pinning its container the same afternoon. A constant, not derived from
+ * config: partially-constructed services (tests, scripts) have no `agent`
+ * config, and a guard that throws there would fail closed for everything.
+ */
+export const LIVE_RUN_MAX_AGE_MS = 3 * 60 * 60 * 1000;
 
 // ── ContainerService ─────────────────────────────────────────────────────────
 
@@ -1003,6 +1029,7 @@ export class ContainerService {
     );
     const row = result.rows[0];
     if (!row || row.status !== 'running') return;
+    if (await this.refusesStopForLiveRun(projectId, 'inactivity_stop')) return;
 
     const container = await resolveSandboxContainer(this.docker, row.container_id);
     try {
@@ -1078,6 +1105,50 @@ export class ContainerService {
   // path it was meant to replace.
 
   // ── Helpers for resume / snapshot ────────────────────────────────────────
+
+  /**
+   * Does this workspace have a run that is queued or running?
+   *
+   * WHY EVERY AUTOMATIC STOP ASKS. "Idle" is `last_active_at`, which is bumped by
+   * preview traffic and the client heartbeat — NOT by the agent working. A long
+   * turn with the tab in the background looks idle to the reaper, and stopping
+   * its container kills the turn mid-edit and the user's dev server with it.
+   * (v2 asks the same question of its Redis generation lock; here the
+   * `runs` table is the record of live work.)
+   *
+   * FAILS CLOSED. A check that cannot be answered counts as a live run: a
+   * container left up one more tick costs a few minutes of compute, a wrong
+   * "no" costs a user's turn.
+   *
+   * BOUNDED BY AGE, IN THE QUERY. Nothing closes a `runs` row whose process
+   * died: an API restart, deploy or OOM kill mid-turn leaves it 'running' for
+   * good (`RunsRepository.findInflight` has no scheduled caller). Unbounded,
+   * that one row made the idle reaper, the stale-provisioning reaper AND every
+   * explicit stop refuse for that workspace forever — one leaked container per
+   * deploy that landed mid-turn, which not even the user could stop. So a row
+   * older than any turn can legitimately be (`LIVE_RUN_MAX_AGE_MS`) is not live.
+   */
+  private async hasLiveRun(projectId: string): Promise<boolean> {
+    try {
+      if (!this.db) throw new Error('ContainerService: db not initialized');
+      const { rows } = await this.db.query(
+        `SELECT 1 FROM runs WHERE workspace_id = $1 AND status IN ('queued','running')
+            AND started_at > NOW() - ($2::bigint * INTERVAL '1 millisecond') LIMIT 1`,
+        [projectId, LIVE_RUN_MAX_AGE_MS] as unknown[],
+      );
+      return rows.length > 0;
+    } catch (err) {
+      this.log?.warn({ err, projectId }, 'live_run_check_failed_assuming_live');
+      return true;
+    }
+  }
+
+  /** True — and logged — when a stop/remove must be skipped because the workspace has live work. */
+  private async refusesStopForLiveRun(projectId: string, op: string): Promise<boolean> {
+    if (!(await this.hasLiveRun(projectId))) return false;
+    this.log?.info({ projectId, op }, 'container_stop_refused_live_run');
+    return true;
+  }
 
   /** Fetch the project_containers row by projectId. Used by resume/snapshot. */
   private async fetchContainerRow(projectId: string): Promise<ProjectContainerRow | null> {
@@ -1199,18 +1270,33 @@ export class ContainerService {
    * Throws on non-zero exit code.
    */
   private async execInContainer(containerId: string, shellCommand: string): Promise<void> {
-    const container = await resolveSandboxContainer(this.docker, containerId);
-    const exec = await container.exec({
-      Cmd: ['sh', '-c', shellCommand],
-      AttachStdout: true,
-      AttachStderr: true,
-    });
-    const stream = await exec.start({ hijack: true, stdin: false });
-    await new Promise<void>((resolve) => stream.on('end', resolve));
-    const info = await exec.inspect();
-    if (info.ExitCode != null && info.ExitCode !== 0) {
-      throw new Error(`docker exec failed in ${containerId} (exit ${info.ExitCode}): ${shellCommand}`);
+    const { exitCode } = await this.runExec(containerId, shellCommand);
+    if (exitCode != null && exitCode !== 0) {
+      throw new Error(`docker exec failed in ${containerId} (exit ${exitCode}): ${shellCommand}`);
     }
+  }
+
+  /**
+   * The one place this service execs a shell command and waits for it.
+   *
+   * BOUNDED (bounded-exec.ts): each helper below used to await the stream's
+   * `end` with nothing racing it, so a daemon that stopped answering or a
+   * command that never exited held a resume or a clone forever.
+   *
+   * SCRUBBED by default (exec-env.ts): these helpers run the user's dev script,
+   * clone and analyse an imported repo, and an exec inherits the container's
+   * create-time env — provider key and agent password included. `scrub: false`
+   * is for the platform's own command against the agent, and nothing else.
+   */
+  private runExec(
+    containerId: string,
+    shellCommand: string,
+    opts: { user?: string | undefined; scrub?: boolean } = {},
+  ): Promise<BoundedExecResult> {
+    return boundedExec(() => resolveSandboxContainer(this.docker, containerId), {
+      cmd: opts.scrub === false ? ['sh', '-c', shellCommand] : shellCmd(shellCommand),
+      user: opts.user,
+    });
   }
 
   /**
@@ -1219,16 +1305,7 @@ export class ContainerService {
    */
   private async execInContainerCheck(containerId: string, shellCommand: string): Promise<boolean> {
     try {
-      const container = await resolveSandboxContainer(this.docker, containerId);
-      const exec = await container.exec({
-        Cmd: ['sh', '-c', shellCommand],
-        AttachStdout: true,
-        AttachStderr: true,
-      });
-      const stream = await exec.start({ hijack: true, stdin: false });
-      await new Promise<void>((resolve) => stream.on('end', resolve));
-      const info = await exec.inspect();
-      return info.ExitCode === 0;
+      return (await this.runExec(containerId, shellCommand)).exitCode === 0;
     } catch {
       return false;
     }
@@ -1279,7 +1356,8 @@ export class ContainerService {
     try {
       const container = await resolveSandboxContainer(this.docker, containerId);
       const exec = await container.exec({
-        Cmd: ['sh', '-c', shellCommand],
+        // Scrubbed: this boots a cloned repo's dev server — the user's code.
+        Cmd: shellCmd(shellCommand),
         AttachStdout: false,
         AttachStderr: false,
       });
@@ -1290,13 +1368,13 @@ export class ContainerService {
   }
 
   /**
-   * Restart the in-container `opencode serve` so it re-opens the on-disk session
-   * DB. REQUIRED after a resume-hydrate: the warm container booted opencode
+   * Restart the in-container agent harness so it re-opens the on-disk session
+   * DB. REQUIRED after a resume-hydrate: the warm container booted the harness
    * against an EMPTY /app, so it holds a fresh (empty) session DB open; the
-   * hydrate then drops the project's real `/app/.opencode/opencode.db` in
+   * hydrate then drops the project's real `/app/.astra-engine/astra.db` in
    * underneath the running process, which never re-reads it (`GET /session`
    * keeps returning `[]` → `resumeSessionId` 404s and the turn does no work).
-   * Killing opencode makes the astra-entrypoint supervisor relaunch it, and the
+   * Killing the harness makes the entrypoint supervisor relaunch it, and the
    * fresh process opens the hydrated (now astra-owned) DB so the resumed session
    * resolves. Only meaningful on the resume path — a fresh generation creates a
    * new session and needs no restart.
@@ -1308,22 +1386,33 @@ export class ContainerService {
    * back healthy so the caller can decide whether to proceed with the resume.
    */
   public async restartOpencode(containerId: string): Promise<boolean> {
-    // Kill every `opencode serve` process AS astra so the supervisor relaunches it.
+    // Kill every harness `serve` process AS the workspace user so the supervisor
+    // relaunches it. The pattern is AGENT_SERVE_ARGV_MARKER, pinned by a test to
+    // agent-server.sh's exec line: a pattern that matches nothing is silent — no
+    // kill, and the poll below passes at once against the process that never died.
+    //
+    // NOT SCRUBBED, on purpose (exec-env.ts). This is the one exec whose job is
+    // the agent itself, and the agent needs its provider key and its server
+    // password. Today the exec only kills and the supervisor relaunches with
+    // its own env — but the day this line starts the harness directly, an
+    // `unset` in front of it boots an agent that 401s every model call and
+    // refuses the API's own password. It runs no tenant code: a fixed `ps | kill`.
     await this.execAsUser(
       containerId,
       WORKSPACE_USER,
-      "for p in $(ps -eo pid,args 2>/dev/null | grep 'index.ts serve' | grep -v grep | awk '{print $1}'); do kill \"$p\" 2>/dev/null; done; true",
+      `for p in $(ps -eo pid,args 2>/dev/null | grep '${AGENT_SERVE_ARGV_MARKER}' | grep -v grep | awk '{print $1}'); do kill "$p" 2>/dev/null; done; true`,
+      { scrub: false },
     ).catch((err: unknown) => {
       this.log?.warn({ err, containerId }, 'restart_opencode_kill_failed');
     });
-    // The supervisor sleeps 2s after the exit before relaunching, and opencode's
+    // The supervisor sleeps 2s after the exit before relaunching, and the harness's
     // boot (+ WAL checkpoint of the restored DB) takes a few seconds — give it a
     // beat before the first probe, then poll /config until it answers.
     await new Promise((r) => setTimeout(r, 1500));
     // 90s, not 30s.
     //
     // The 30s fuse is why this method ended up called from nowhere: under load a
-    // cold `bun` boot plus the WAL checkpoint of a freshly-restored DB routinely
+    // cold harness boot plus the WAL checkpoint of a freshly-restored DB routinely
     // takes longer than that, the poll reported failure, and the whole mechanism
     // was removed as "unreliable" — when it had actually worked and just been
     // asked too early. The supervisor relaunches unconditionally, so waiting
@@ -1341,7 +1430,7 @@ export class ContainerService {
     return false;
   }
 
-  /** Unauthenticated GET /config probe for the in-container opencode server. */
+  /** GET /config probe for the in-container agent, sent without credentials: a 401 is still the agent answering. */
   private async probeAstraConfig(host: string, port: number): Promise<boolean> {
     try {
       const res = await fetch(`http://${host}:${port}/config`, {
@@ -1353,17 +1442,14 @@ export class ContainerService {
     }
   }
 
-  /** Like `execInContainer` but runs the command as a specific container user. */
-  private async execAsUser(containerId: string, user: string, shellCommand: string): Promise<void> {
-    const container = await resolveSandboxContainer(this.docker, containerId);
-    const exec = await container.exec({
-      Cmd: ['sh', '-c', shellCommand],
-      User: user,
-      AttachStdout: true,
-      AttachStderr: true,
-    });
-    const stream = await exec.start({ hijack: true, stdin: false });
-    await new Promise<void>((resolve) => stream.on('end', resolve));
+  /** Like `execInContainer` but runs the command as a specific container user, and does not throw on a non-zero exit. */
+  private async execAsUser(
+    containerId: string,
+    user: string,
+    shellCommand: string,
+    opts: { scrub?: boolean } = {},
+  ): Promise<void> {
+    await this.runExec(containerId, shellCommand, { user, ...opts });
   }
 
   /**
@@ -1397,43 +1483,8 @@ export class ContainerService {
     shellCommand: string,
     user?: string,
   ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-    const container = await resolveSandboxContainer(this.docker, containerId);
-    const exec = await container.exec({
-      Cmd: ['sh', '-c', shellCommand],
-      AttachStdout: true,
-      AttachStderr: true,
-      ...(user ? { User: user } : {}),
-    });
-    const stream = await exec.start({ hijack: false, stdin: false });
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
-    // Use dockerode's modem demuxer to split the multiplexed stream into
-    // stdout and stderr. modem.demuxStream takes writable-like sinks.
-    const stdoutSink = {
-      write: (c: Buffer) => {
-        stdoutChunks.push(c);
-        return true;
-      },
-    } as unknown as NodeJS.WritableStream;
-    const stderrSink = {
-      write: (c: Buffer) => {
-        stderrChunks.push(c);
-        return true;
-      },
-    } as unknown as NodeJS.WritableStream;
-    // dockerode's Container.modem is typed as `any`; the runtime API is a
-    // Modem instance with demuxStream(rawStream, stdoutSink, stderrSink).
-    const modem = container.modem as {
-      demuxStream: (s: NodeJS.ReadableStream, out: NodeJS.WritableStream, err: NodeJS.WritableStream) => void;
-    };
-    modem.demuxStream(stream, stdoutSink, stderrSink);
-    await new Promise<void>((resolve) => stream.on('end', () => resolve()));
-    const info = await exec.inspect();
-    return {
-      stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-      stderr: Buffer.concat(stderrChunks).toString('utf8'),
-      exitCode: info.ExitCode ?? -1,
-    };
+    const r = await this.runExec(containerId, shellCommand, { user });
+    return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode ?? -1 };
   }
 
   /**
@@ -1544,7 +1595,8 @@ export class ContainerService {
         // `sync` after zip flushes the file to disk so getArchive (below) doesn't
         // race a not-yet-durable artifact; ZRC preserves zip's real exit code.
         // Also drop Astra internals so the user's downloaded app is clean source
-        // only: the session DB (.opencode), the dehydrate scratch snapshot, the
+        // only: the session DB (.astra-engine; .opencode in workspaces from the
+        // previous harness), the dehydrate scratch snapshot, the
         // harness steering prompt (AGENTS.md) + template marker, the dev-server
         // supervisor files, and the TS build cache.
         //
@@ -1690,6 +1742,10 @@ export class ContainerService {
     if (!this.db) throw new Error('ContainerService: db not initialized');
     const row = await this.fetchContainerRow(projectId);
     if (!row || row.status !== 'running') return; // idempotent
+    // A stop is not a cancel. Whoever wants the turn dead cancels the run
+    // (`deleteProjectContainer` is that path's teardown and is not guarded);
+    // callers read the status back, so a refusal reports `running`, truthfully.
+    if (await this.refusesStopForLiveRun(projectId, 'stop')) return;
 
     try {
       await (await resolveSandboxContainer(this.docker, row.container_id)).stop({ t: 10 });
@@ -1959,6 +2015,9 @@ export class ContainerService {
       [STALE_PROVISIONING_MINUTES],
     );
     for (const row of result.rows) {
+      // The 90-minute age test assumes one generation per row. A workspace that
+      // has been open that long with a thread turn in flight is not stranded.
+      if (await this.refusesStopForLiveRun(row.project_id, 'stale_provisioning_reap')) continue;
       try {
         // The orphaned container may still be running — force stop+remove it.
         try {
@@ -2450,18 +2509,34 @@ export class WarmContainerPool {
    * Replace a warm container with an identical one that has the workspace's
    * volume bound at `/app`.
    *
-   * Returns the container id to use. On any failure it returns the ORIGINAL id
-   * rather than throwing: a workspace running without its volume is degraded
-   * (work lives in the writable layer until a dehydrate, as it did before
-   * ADR-0002), but a claim that throws is a generation that never starts. The
-   * failure is logged at error level so the degradation is visible rather than
-   * silent.
+   * Returns the container id to use. When the volume cannot be prepared, or
+   * Docker refuses the removal outright, the warm container is STILL RUNNING and
+   * its id is returned: a workspace without its volume is degraded (work lives
+   * in the writable layer until a dehydrate, as before ADR-0002), but a claim
+   * that throws is a generation that never starts. Logged at error level so the
+   * degradation is visible.
+   *
+   * THROWS once the warm container can no longer be trusted to exist: its
+   * removal is still in progress or stalled, the remove killed it before
+   * failing, or it was removed and the replacement did not launch. Returning the
+   * old id there handed the workspace a dying container — every exec then failed
+   * with "no such container", or ran for a moment without the volume and lost
+   * the writes. `claimContainer` takes the throw as "claim another".
    */
   private async rebindToWorkspace(warmContainerId: string, projectId: string): Promise<string> {
+    let removalAttempted = false;
     try {
       const volume = await this.containerService.volumes.ensureProjectVolume(projectId);
       const warm = await resolveSandboxContainer(this.docker, warmContainerId);
-      await warm.remove({ force: true }).catch(() => undefined);
+      // CONFIRMED, not best-effort. The replacement is launched under the SAME
+      // `vessel.container_id` label, and `resolveSandboxContainer` takes the
+      // first match for it: a swallowed failure or a removal still in progress
+      // left two containers with one label, and later execs could land in the
+      // one without the workspace volume (audit 2026-12-28). A removal that
+      // cannot be confirmed throws into the catch below, which never launches
+      // a twin.
+      removalAttempted = true;
+      await confirmContainerRemoval(warm, warmContainerId);
       const launched = await this.containerService.containerLauncher.launch({
         projectId,
         containerId: warmContainerId,
@@ -2476,6 +2551,15 @@ export class WarmContainerPool {
       );
       return launched.containerId;
     } catch (err) {
+      // A pending removal is a container that is about to vanish even while it
+      // still inspects as running.
+      const usable =
+        !(err instanceof ContainerRemovalPendingError) &&
+        (!removalAttempted || (await this.isContainerAlive(warmContainerId)));
+      if (!usable) {
+        this.log.error({ err, projectId, containerId: warmContainerId }, 'warm_container_rebind_failed_container_lost');
+        throw err;
+      }
       this.log.error(
         { err, projectId, containerId: warmContainerId },
         'warm_container_rebind_failed_running_without_volume',
@@ -2520,7 +2604,15 @@ export class WarmContainerPool {
       }
       // Schedule async refill — fire-and-forget; safety net catches misses.
       void this.reconcilePool().catch(() => undefined);
-      const bound = await this.rebindToWorkspace(row.container_id, projectId);
+      let bound: string;
+      try {
+        bound = await this.rebindToWorkspace(row.container_id, projectId);
+      } catch {
+        // The warm container was lost to the rebind (logged there). Drop its
+        // row and take the next one; an empty pool falls through to cold start.
+        await this.pruneOrphan(row.container_id);
+        continue;
+      }
       return {
         containerId: bound,
         // Fixed container-internal ports (ADR-0001) — warm_containers no longer

@@ -13,6 +13,7 @@ import redisPlugin from './plugins/redis.js';
 import authPlugin from './plugins/auth.js';
 import planFeaturePlugin from './plugins/plan-feature.js';
 import routeGuardPlugin from './plugins/route-guard.js';
+import { agentLlmGatewayRoutes } from './services/llm-gateway/llm-gateway.routes.js';
 import errorHandlerPlugin from './plugins/error-handler.js';
 import healthPlugin from './plugins/health.js';
 import corsPlugin from './plugins/cors.js';
@@ -271,6 +272,9 @@ export async function buildApp(): Promise<FastifyInstance> {
   // T075 — /internal/assist/*, the hub's metered assistant surface. Internal
   // only: the editor reaches it through the hub, never directly.
   await app.register(registerAssistRoutes);
+  // /internal/agent-llm/* — the model gateway workspace containers call with a
+  // per-container token, so the provider key never enters one.
+  await app.register(agentLlmGatewayRoutes);
   await app.register(registerTeamRoutes);
   await app.register(registerSandboxRoutes);
   await app.register(registerPreviewRoutes);

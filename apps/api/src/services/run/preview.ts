@@ -25,6 +25,18 @@ import {
 } from '../sandbox/verify-build.js';
 import { buildPreviewUrl } from '../../utils/preview-url.util.js';
 import { WORKSPACE_USER } from '../sandbox/workspace-user.js';
+import { CONTAINER_PREVIEW_PORT } from '../sandbox/container-launcher.js';
+import { fetchPreviewPage, probeWebReady, type PreviewFetch, type PreviewProbe } from '../sandbox/preview-ready.js';
+import { FOREIGN_LISTENER_MARK, SUPERVISED_RESTART_MARK, buildSupervisedRestartScript } from '../sandbox/dev-server-restart.js';
+import { servedHtmlFingerprint, waitForServedRevision } from '../sandbox/preview-settle.js';
+import {
+  DEFAULT_PREVIEW_ENSURE_BUDGET_MS,
+  ensurePreviewReady,
+  type EnsureRung,
+  type LaneVerdict,
+} from '../sandbox/preview-ensure.js';
+import { WorkspaceNotBootableError, isWorkspaceNotBootableError } from '../sandbox/workspace-bootable.js';
+import type { ContainerService } from '../sandbox/container.service.js';
 import type { SandboxPipelineService } from '../sandbox/pipeline.service.js';
 
 /**
@@ -573,4 +585,275 @@ export async function restorePreviewAfterModelBuild(
   ).catch((err: unknown) =>
     deps.log.warn({ err, projectId: spec.projectId }, 'preview_restart_after_build_failed'),
   );
+}
+
+// ── After a thread turn: is the preview still working? ──────────────────────
+
+/**
+ * How long a dev server that is ALIVE may take to answer its first page.
+ * `next dev` compiles a route on its first request; v2 measured 17-90 s for
+ * a cold home page on a loaded host, longer than one probe's 15 s.
+ */
+const COLD_COMPILE_BUDGET_MS = 90_000;
+const COMPILE_POLL_MS = 2_000;
+/**
+ * `[n]ext` so the grep never matches its own command line. The supervisor
+ * counts as alive: after a narrow restart it is the only process left for the
+ * second or two before it relaunches the server.
+ */
+const DEV_SERVER_PS =
+  "ps -eo args 2>/dev/null | grep -E '[d]ev-server\\.sh |[n]ext-server|[n]ext dev|[e]xpo start|[m]etro|[v]ite|[n]pm run dev|[n]pm start|[h]ttp.server' | head -1";
+
+/**
+ * Does the PLATFORM run a web dev server in this workspace? `.dev-server.cmd`
+ * is what the supervised launch writes next to the app it boots (workDir, or a
+ * subfolder such as `frontend/`), so its presence means boot found a strategy
+ * here before. The registered state cannot answer this: a dev workspace gets a
+ * `port` registered before anything is known to listen on it.
+ */
+const platformPreviewProbe = (workDir: string): string =>
+  `ls ${workDir}/.dev-server.cmd ${workDir}/*/.dev-server.cmd 2>/dev/null | head -1`;
+
+/** Publish mode's address (config.docker.publishHostPorts): the API host's own loopback, never the sandbox's. */
+const isLoopback = (host: string): boolean => /^(127\.|localhost$|::1$|\[::1\]$)/.test(host);
+
+export interface PreviewAfterTurnDeps {
+  /** `fastify.containerService`. */
+  container: Pick<ContainerService, 'getContainerEndpoints' | 'getState' | 'setState'>;
+  /** `fastify.sandboxPipeline`. */
+  pipeline: Pick<SandboxPipelineService, 'bootPreviewBestEffort' | 'makeExec'>;
+  log: Pick<PreviewDeps['log'], 'info' | 'warn'>;
+  /** Seams for the tests; production leaves all three unset. */
+  fetchImpl?: PreviewFetch;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+export interface PreviewAfterTurnSpec {
+  workspaceId: string;
+  containerId: string;
+  /** Default `/app`. */
+  workDir?: string;
+  /** The in-container port the web dev server binds. Default 3000. */
+  previewPort?: number;
+  /** The page to judge. Default `/`. */
+  route?: string;
+  /** Ceiling for the whole ladder, checked between rungs. */
+  budgetMs?: number;
+  /** The turn's own abort signal: a cancelled run stops climbing at the next rung. */
+  signal?: AbortSignal;
+}
+
+export interface PreviewAfterTurnResult {
+  ok: boolean;
+  lane: 'web';
+  /** 0 verified as-is, 1 re-registered, 2 restarted, 3 rebuilt clean — or the last rung tried when `ok` is false. */
+  rungReached: EnsureRung;
+  /** Null when `ok`; otherwise the concrete finding, fit to hand a model. */
+  reason: string | null;
+  /** The workspace has no dev server to boot: not a failure of the turn, and nothing a repair turn should be spent on. */
+  notBootable: boolean;
+}
+
+/**
+ * After a thread turn finishes: make sure the web preview the user is looking at
+ * still works, and bring it back if the turn broke it.
+ *
+ * A turn can leave the preview dead in ways no port probe sees — a `next build`
+ * that clobbered `.next`, a config edit the running server never re-reads. This
+ * judges the page the way a browser would (preview-ready.ts), waits out the
+ * recompile first (preview-settle.ts), and climbs the bounded ladder
+ * (preview-ensure.ts): re-register, restart, clean rebuild. It STOPS there —
+ * `ok: false` hands the caller a `reason`, and whether that is worth a model
+ * turn is the caller's decision.
+ *
+ * WHAT IT WILL NOT RESTART. v2 ran this after a generation whose dev
+ * server the platform had booted. Here it runs after every turn in an arbitrary
+ * repo, so a restart has to be earned twice over:
+ *  - the page must be one a restart can fix. A document that ANSWERS broken
+ *    (a 5xx, a compile-error overlay — the normal state mid-task) is a `defect`:
+ *    reported at rung 0, because restarting and then rebuilding the server the
+ *    user is watching ends at the same error ninety seconds later.
+ *  - the platform must run a dev server here (`platformPreviewProbe`). In a
+ *    Python or CLI repo, or over the user's own server, there is nothing of
+ *    ours to bounce; nothing answering there is `notBootable`, found without
+ *    running boot's chown / install / kill to learn it.
+ *
+ * Never throws. Dials the container's bridge IP on its in-container port, never
+ * a host port (ADR-0001).
+ */
+export async function ensurePreviewAfterTurn(
+  deps: PreviewAfterTurnDeps,
+  spec: PreviewAfterTurnSpec,
+): Promise<PreviewAfterTurnResult> {
+  const { workspaceId, containerId } = spec;
+  const workDir = spec.workDir ?? '/app';
+  /** Where the dev server binds INSIDE the sandbox: what the restart script looks for. */
+  const internalPort = spec.previewPort ?? CONTAINER_PREVIEW_PORT;
+  const route = spec.route ?? '/';
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = deps.now ?? Date.now;
+  const aborted = (): boolean => spec.signal?.aborted === true;
+  const fail = (reason: string, notBootable = false): PreviewAfterTurnResult => ({
+    ok: false,
+    lane: 'web',
+    rungReached: 0,
+    reason,
+    notBootable,
+  });
+
+  try {
+    // No address means no container to recover: restarting a dev server inside
+    // something that is stopped or gone would only burn the budget.
+    const endpoints = await deps.container.getContainerEndpoints(containerId).catch(() => null);
+    if (!endpoints) return fail('the workspace container is not reachable');
+    let host = endpoints.host;
+    /** The port THIS PROCESS dials, and the one the proxy registration holds. */
+    let port = internalPort;
+    if (isLoopback(host)) {
+      // Publish mode (local Docker Desktop). `127.0.0.1:<in-container port>` is
+      // the API host's own loopback: whatever else listens on :3000 there (the
+      // web app, in development) would pass the probe and then be REGISTERED as
+      // this tenant's preview upstream. The only honest address is the published
+      // one boot registered; with none, nothing is probed and nothing is written.
+      const state = await deps.container.getState(workspaceId).catch(() => null);
+      if (state?.containerId !== containerId || !state.containerIp || !state.port) {
+        return fail('no preview is registered for this workspace (published-port mode)', true);
+      }
+      host = state.containerIp;
+      port = state.port;
+    }
+    // As the workspace owner: root cannot signal or unlink the dev server's
+    // files under CapDrop:ALL (see restorePreviewAfterModelBuild).
+    const exec = deps.pipeline.makeExec(containerId, WORKSPACE_USER);
+    const get = deps.fetchImpl ?? ((url, init) => fetch(url, init));
+    const probe = (): Promise<PreviewProbe> => probeWebReady(host, port, { route, fetchImpl: get });
+
+    // Let the watcher-triggered recompile finish before judging: a page caught
+    // mid-compile reads as broken and would send a healthy server up the ladder.
+    // Skipped when nothing answers — a dead server has no revision to wait for.
+    // The same bounded, redirect-refusing read as the probe: this runs every
+    // 500 ms against tenant code.
+    const fingerprint = async (): Promise<string | null> => {
+      const page = await fetchPreviewPage(get, `http://${host}:${port}${route}`, 8_000);
+      return page.html === null ? null : servedHtmlFingerprint(page.html);
+    };
+    if ((await fingerprint().catch(() => null)) !== null) {
+      await waitForServedRevision({ fingerprint, sleep, now, aborted });
+    }
+
+    let platformRuns: boolean | undefined;
+    const platformRunsPreview = async (): Promise<boolean> =>
+      (platformRuns ??= (await exec(platformPreviewProbe(workDir)).catch(() => '')).trim() !== '');
+
+    let notBootable = false;
+    /** The restart found the port held by a server no supervisor owns. */
+    let foreignListener = false;
+    const verify = async (): Promise<LaneVerdict> => {
+      let result = await probe();
+      if (!result.ok && result.kind === 'down' && !(await platformRunsPreview())) {
+        // Before any waiting: `vitest --watch` or the user's own `npm start`
+        // would otherwise hold the cold-compile budget below for a port nothing
+        // of ours will ever bind.
+        notBootable = true;
+        return {
+          status: 'failed',
+          kind: 'defect',
+          reason: `nothing answers on port ${internalPort} and the platform runs no web preview in this workspace`,
+        };
+      }
+      // No answer from a LIVE process is "still compiling", not "down": v2
+      // paid two needless restarts and 200 s for reading it the other way. The
+      // same holds for an ASSET that did not answer while the document did — the
+      // first request for an Expo bundle compiles the whole bundle (v2
+      // allowed it 120 s), and restarting Metro only makes it cold again. A dead
+      // process or an asset that answered 404 escalates at once.
+      const deadline = now() + COLD_COMPILE_BUDGET_MS;
+      while (!result.ok && (result.kind === 'down' || result.unanswered) && now() < deadline && !aborted()) {
+        if ((await exec(DEV_SERVER_PS).catch(() => '')).trim() === '') break;
+        await sleep(COMPILE_POLL_MS);
+        result = await probe();
+      }
+      if (!result.ok) {
+        // `bad_page`: the server answered and its own document is broken. And a
+        // server the platform does not run is reported, never bounced.
+        const restartable = result.kind !== 'bad_page' && !foreignListener && (await platformRunsPreview());
+        return { status: 'failed', reason: result.reason, kind: restartable ? 'serving' : 'defect' };
+      }
+      // What the proxy reads. `containerIp` is checked too: absent or stale, the
+      // proxy dials the wrong address over a dev server that is healthy.
+      const state = await deps.container.getState(workspaceId).catch(() => null);
+      const registered =
+        state?.containerId === containerId &&
+        state.status === 'running' &&
+        state.port === port &&
+        state.containerIp === host;
+      return registered
+        ? { status: 'ok' }
+        : {
+            status: 'failed',
+            reason: `the preview serves but the proxy registration is missing (status ${state?.status ?? 'none'})`,
+            kind: 'state',
+          };
+    };
+
+    /**
+     * Rungs 2 and 3. The narrow restart first (dev-server-restart.ts): it kills
+     * the supervised server and nothing else, and the supervisor relaunches it —
+     * `verify` then waits out the recompile, since the supervisor is alive.
+     *
+     * A port held by a server NO supervisor owns (the user's own, or one the
+     * agent started) is left alone and reported: it is not ours to kill.
+     *
+     * The platform boot is the fallback only when NOTHING is bound: it is the
+     * one thing that can launch a server. Forced, because `GET / < 500`, the
+     * double-start guard's test, is what a stale server passes. Its web-lane
+     * kill spares the agent harness (WEB_LANE_KILL_CMD) but still sweeps every other node process, so this branch
+     * is kept to the case where the preview is wholly dead. ponytail: the supervised rung 3 drops the dist but skips the
+     * dependency reconcile a full boot does; a dep-broken server answers with
+     * its error and is a `defect` for the caller anyway.
+     */
+    const boot = async (clean: boolean): Promise<void> => {
+      if (clean) await exec(buildLiveDistResetCommand(workDir)).catch(() => undefined);
+      const restarted = await exec(buildSupervisedRestartScript(internalPort)).catch(() => '');
+      if (restarted.includes(SUPERVISED_RESTART_MARK)) return;
+      if (restarted.includes(FOREIGN_LISTENER_MARK)) {
+        foreignListener = true;
+        return;
+      }
+      // `resume = !clean`: the clean boot reconciles dependencies and runs every boot heal.
+      const url = await deps.pipeline.bootPreviewBestEffort(
+        containerId, port, workspaceId, workDir, !clean, undefined, false, 'web', true,
+      );
+      if (url === null) throw new WorkspaceNotBootableError(workspaceId, workDir);
+    };
+
+    const result = await ensurePreviewReady({
+      lanes: ['web'],
+      budgetMs: spec.budgetMs ?? DEFAULT_PREVIEW_ENSURE_BUDGET_MS,
+      deps: {
+        verify,
+        // Only ever reached on a `state` verdict, i.e. after the probe passed, so it cannot register a dead port.
+        register: () =>
+          deps.container.setState(workspaceId, { status: 'running', containerId, containerIp: host, port }),
+        restart: () => boot(false),
+        rebuild: () => boot(true),
+        isNotBootable: (err) => {
+          const unbootable = isWorkspaceNotBootableError(err);
+          if (unbootable) notBootable = true;
+          return unbootable;
+        },
+        onRung: (event) =>
+          deps.log[event.ok ? 'info' : 'warn']({ workspaceId, containerId, ...event }, 'preview_ensure_rung'),
+        aborted,
+        now,
+      },
+    });
+    const lane = result.lanes[0];
+    if (!lane) return fail('the ladder returned no lane');
+    return { ok: lane.ok, lane: 'web', rungReached: lane.rung, reason: lane.reason, notBootable };
+  } catch (err) {
+    deps.log.warn({ err, workspaceId, containerId }, 'preview_ensure_after_turn_failed');
+    return fail(err instanceof Error ? err.message : String(err));
+  }
 }

@@ -185,13 +185,15 @@ describe('validateLlmRouting — the boot gate', () => {
     expect(summary.apiKeyPresent).toBe(true);
   });
 
-  it('reports the two DIFFERENT DeepInfra base URLs, which is the easiest thing here to get wrong', () => {
+  it('reports ONE DeepInfra root, /openai included, for the engine and the side calls alike', () => {
     const summary = validateLlmRouting(CONFIGURED, { ...ON, DEEPINFRA_API_KEY: 'di-x' });
-    // The engine's SDK appends `/openai` itself; the side-call client appends
-    // `/chat/completions`. Swapping these 404s every call on one side or the other.
-    expect(summary.engineBaseUrl).toBe('https://api.deepinfra.com/v1');
+    // Both consumers append only `/chat/completions`: the side-call client by
+    // hand, the engine through `@ai-sdk/openai-compatible` (which, unlike the
+    // `@ai-sdk/deepinfra` it replaced, adds no `/openai` of its own). Dropping
+    // the suffix sends every engine turn to `/v1/chat/completions`.
+    expect(summary.engineBaseUrl).toBe('https://api.deepinfra.com/v1/openai');
     expect(summary.sideCallBaseUrl).toBe('https://api.deepinfra.com/v1/openai');
-    expect(DEEPINFRA_SIDE_CALL_BASE_URL).toBe(`${DEEPINFRA_ENGINE_BASE_URL}/openai`);
+    expect(DEEPINFRA_ENGINE_BASE_URL).toBe(DEEPINFRA_SIDE_CALL_BASE_URL);
   });
 
   it('THROWS at boot, listing EVERY unmapped model, not just the first', () => {

@@ -1,7 +1,9 @@
 // spend-watchdog.ts (D9) — the cost stop-button the harness doesn't provide.
 //
-// opencode ships NO spend cap, and in the sealed container (OPENCODE_DISABLE_MODELS_FETCH=1)
-// its `cost` field is 0 (Phase 0). So we METER TOKENS OURSELVES: sum the token
+// The harness ships NO spend cap. Under the previous (opencode) harness its
+// `cost` field was also 0 in the sealed container (Phase 0); the current one
+// prices a step from the rates in the sealed config, which is not a cap and is
+// not what is billed. So we METER TOKENS OURSELVES: sum the token
 // counts off every `step-finish`, price them with our own rate table, and enforce
 //   1. a per-run hard USD cap,
 //   2. a no-progress watchdog (stall ⇒ breach; the ONESHOT / StuckLoop killer),
@@ -49,7 +51,18 @@ export type BreachReason =
    * `runs` table, which is the table anyone asking "how often does this break"
    * counts.
    */
-  | 'permission_unanswered';
+  | 'permission_unanswered'
+  /**
+   * The provider kept refusing or failing the model call and the engine kept
+   * retrying it.
+   *
+   * Its own arm because none of the others can see it. Each retry publishes a
+   * status event, so the turn is not silent; no tool is in flight, so the tool
+   * ceiling does not apply; a retry costs nothing, so the spend cap never moves.
+   * A turn can therefore sit in a retry loop until the wall clock — half an
+   * hour — while the person watching it is shown a spinner.
+   */
+  | 'provider_failures';
 
 /** Default ceiling on ONE tool execution (see `toolExecutionMs`). */
 export const DEFAULT_TOOL_EXECUTION_MS = 900_000;
@@ -132,6 +145,17 @@ export interface SpendWatchdogOptions {
    * is passed only for turns whose job is to change files.
    */
   noWriteProgressMs?: number | undefined;
+  /**
+   * How many CONSECUTIVE provider failures end the turn. 0/absent disables the
+   * arm. "Consecutive" is reset by any metered model call (`providerSucceeded`).
+   */
+  maxConsecutiveProviderFailures?: number | undefined;
+  /**
+   * The streak must ALSO have lasted this long. Three failures in two seconds is
+   * a network blip the engine's own backoff rides out; three spread over two
+   * minutes is an outage. 0/absent ⇒ the count alone decides.
+   */
+  providerFailureWindowMs?: number | undefined;
   onBreach: (reason: BreachReason, detail: { spentUsd: number }) => void;
   /**
    * Fraction of `maxSpendUsd` at which the run enters WIND-DOWN — the point
@@ -178,6 +202,11 @@ export class SpendWatchdog {
   /** When this turn last WROTE a file. Seeded to the turn start. */
   private lastWriteAt = 0;
   private breached: BreachReason | null = null;
+  private consecutiveProviderFailures = 0;
+  /** When the current failure streak began, or null when there is none. */
+  private providerFailureStreakAt: number | null = null;
+  private readonly maxConsecutiveProviderFailures: number;
+  private readonly providerFailureWindowMs: number;
   private interval: ReturnType<typeof setInterval> | null = null;
   /** Tool call key → the ms timestamp it went in flight. */
   private readonly inflightTools = new Map<string, number>();
@@ -235,6 +264,10 @@ export class SpendWatchdog {
     const noWrite = opts.noWriteProgressMs;
     this.noWriteProgressMs =
       typeof noWrite === 'number' && Number.isFinite(noWrite) && noWrite > 0 ? noWrite : 0;
+    const positive = (v: number | undefined): number =>
+      typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
+    this.maxConsecutiveProviderFailures = positive(opts.maxConsecutiveProviderFailures);
+    this.providerFailureWindowMs = positive(opts.providerFailureWindowMs);
     const ratio = opts.winddownRatio;
     this.winddownUsd =
       typeof ratio === 'number' && Number.isFinite(ratio) && ratio > 0 && ratio <= 1
@@ -315,6 +348,23 @@ export class SpendWatchdog {
   }
 
   /** Number of tool calls currently executing (exposed for tests/diagnostics). */
+  /** One failed model call the engine is about to retry (or has given up on). */
+  providerFailed(): void {
+    this.providerFailureStreakAt ??= this.now();
+    this.consecutiveProviderFailures += 1;
+    this.tick();
+  }
+
+  /** A model call completed: whatever was failing has stopped failing. */
+  providerSucceeded(): void {
+    this.consecutiveProviderFailures = 0;
+    this.providerFailureStreakAt = null;
+  }
+
+  get providerFailureCount(): number {
+    return this.consecutiveProviderFailures;
+  }
+
   get inflightToolCount(): number {
     return this.inflightTools.size;
   }
@@ -395,6 +445,17 @@ export class SpendWatchdog {
     // asks a question activity cannot answer: has anything actually changed?
     if (this.noWriteProgressMs > 0 && t - this.lastWriteAt >= this.noWriteProgressMs) {
       this.fire('no_write_progress');
+      return;
+    }
+    // Before the blocked/tool relaxations below, for the same reason the write
+    // arm is: a retry loop can sit behind a tool part the failed step left
+    // `pending`, and that would buy it the fifteen-minute tool ceiling.
+    if (
+      this.maxConsecutiveProviderFailures > 0 &&
+      this.consecutiveProviderFailures >= this.maxConsecutiveProviderFailures &&
+      t - (this.providerFailureStreakAt ?? t) >= this.providerFailureWindowMs
+    ) {
+      this.fire('provider_failures');
       return;
     }
     // BLOCKED BEATS BUSY. Checked before the tool-liveness relaxation below,

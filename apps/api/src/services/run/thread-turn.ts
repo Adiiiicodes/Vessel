@@ -34,387 +34,54 @@
 //     ARMED — see `thread-policy.ts` — and it meters the result into
 //     `llm_call_events` and closes the `runs` row either way.
 
-import { OpencodeClient } from '../controller/opencode-client.js';
 import { runAstraOverHttp } from '../controller/index.js';
-import type { AstraPlatform, AstraRunResult } from '../controller/types.js';
-import type { AppConfig } from '../../config/index.js';
-import type { FastifyBaseLogger } from 'fastify';
-import type { LlmCallRow } from '../usage/llm-usage.repository.js';
-import { contextTokensFromCalls } from '../sandbox/audit-session.js';
-import { decideRefineSessionReuse } from '../sandbox/session-reuse.js';
+import type { AstraRunResult } from '../controller/types.js';
+import { WRITE_PROGRESS_TOOLS } from '../controller/turn-liveness.js';
 import { buildRunCost, sumTokens } from '../sandbox/run-cost.js';
-import type { ThreadsRepository } from '../workspace/thread.repository.js';
-import type {
-  RunsRepository,
-  RunStatus,
-  RunTerminationReason,
-} from '../workspace/run.repository.js';
+import type { RunStatus, RunTerminationReason } from '../workspace/run.repository.js';
 import { MEDIA_PRICES_NONE } from './turn.js';
-import { budgetsForIntent, renderThreadPrompt, TURN_ARMS, type TurnIntent } from './thread-policy.js';
-import type { AttachmentRecord } from '../generation/attachment.repository.js';
 import {
-  prepareThreadAttachments,
-  type AttachmentPort,
-  type VisionPrepassStatus,
-} from './thread-attachments.js';
+  budgetsForIntent,
+  postTurnStatusText,
+  renderPostTurnRepairPrompt,
+  renderThreadPrompt,
+  renderThreadRecap,
+  THREAD_POST_TURN_REPAIR,
+  THREAD_RECAP_MAX_MESSAGES,
+  TURN_ARMS,
+  type PostTurnReport,
+} from './thread-policy.js';
+import { prepareThreadAttachments, type VisionPrepassStatus } from './thread-attachments.js';
+import { buildWorkspacePrimer } from './thread-primer.js';
+import { boundTurnSpend } from './turn-budget.js';
+import { turnFailure } from './turn-failure.js';
+import {
+  absorbRepair,
+  PAGE_BASELINE_TIMEOUT_MS,
+  POST_TURN_ABANDONED_HOLD_MS,
+  runPostTurnPhase,
+  settleWithin,
+} from './thread-post-turn.js';
+import {
+  agentDeclared,
+  resolveTarget,
+  resolveThreadSession,
+  THREAD_WORK_DIR,
+} from './thread-session.js';
+import { classifyTurn, recordLedger } from './thread-turn-result.js';
+import type { ThreadTurnDeps, ThreadTurnInput, ThreadTurnOutcome } from './thread-turn.types.js';
 
-/** The in-container workspace root every thread turn is scoped to. */
-export const THREAD_WORK_DIR = '/app';
-
-/** What the writer needs to be. Structural, so a test passes an array push. */
-export interface TurnFrameWriter {
-  write(event: string, data: unknown): void;
-}
-
-/**
- * Everything a thread turn reaches for.
- *
- * Written out rather than `Pick<SandboxPipelineService, …>` — the convention
- * the generation phases use — because a thread turn is not a phase of the
- * pipeline and most of what it needs (the threads and runs repositories, the
- * frame writer) the pipeline has never heard of. The parts that ARE the
- * pipeline's are declared as the narrowest structural shape that works, so a
- * test can supply four functions instead of a container service.
- */
-export interface ThreadTurnDeps {
-  // `openrouter` + `github` are the vision pre-pass's (T107): the key and model
-  // it calls with, and the `HTTP-Referer` OpenRouter attributes the call to. A
-  // turn with no attachments never reads either.
-  config: Pick<AppConfig, 'agent' | 'openrouter' | 'github'>;
-  log: FastifyBaseLogger;
-  threads: Pick<
-    ThreadsRepository,
-    'getAgentSessionFor' | 'setAgentSession' | 'getAgentSessionMeta' | 'setAgentSessionMeta' | 'insertMessage'
-  >;
-  runs: Pick<RunsRepository, 'markRunning' | 'finish'>;
-  /** Absent ⇒ per-call usage simply is not recorded, as elsewhere. */
-  llmUsage?: { insertCallEvents(rows: LlmCallRow[]): Promise<number> } | undefined;
-  container: {
-    getProjectContainerRow(
-      workspaceId: string,
-    ): Promise<{ container_id: string; status: string } | null>;
-    getContainerEndpoints(
-      containerId: string,
-    ): Promise<{ host: string; ports: { agent: number } } | null>;
-  };
-  /** Idempotent: a no-op returning `alreadyRunning` when the container is up. */
-  resume: { resume(workspaceId: string): Promise<unknown> };
-  waitForEngineServices(host: string, ports: { agent: number }): Promise<void>;
-  cancelRegistry: {
-    register(runId: string, workspaceId: string, controller: AbortController): void;
-    release(runId: string): void;
-  };
-  /**
-   * Staging + description for a turn's images (T107).
-   *
-   * Absent ⇒ a turn that names attachments logs that it could not stage them
-   * and runs WITHOUT telling the agent they exist. Optional rather than
-   * required because every pre-T107 construction of these deps — six test
-   * harnesses and the `POST /workspaces/:id/prompt` path — has no attachment
-   * service to give, and a turn with no images must not need one.
-   */
-  attachments?: AttachmentPort | undefined;
-  /**
-   * A design brief left by `POST /workspaces/:id/import/figma`, claimed by the
-   * NEXT turn of the workspace (T107).
-   *
-   * `take` rather than `get`: the brief is consumed exactly once. Re-injecting
-   * an import's brief into every later turn would spend its tokens forever and,
-   * worse, would keep telling a model that has already built the design to
-   * build it. Absent ⇒ imports simply do not reach the prompt.
-   */
-  designBrief?: { take(workspaceId: string): Promise<string | null> } | undefined;
-  /** The driver. A seam so the tests can script an agent instead of running one. */
-  drive?: typeof runAstraOverHttp;
-  /**
-   * Is this session still live in the running opencode process?
-   *
-   * A seam for the same reason `deps.probePreviewPortHealthy` is one in the
-   * boot phase: the default reaches a container over HTTP, and a unit test that
-   * has to stand one up to answer "would this turn reuse its session" is a test
-   * nobody writes. The DEFAULT is the real probe, so production behaviour is
-   * unchanged by the seam existing.
-   */
-  probeSession?: (baseUrl: string, sessionId: string) => Promise<boolean>;
-}
-
-export interface ThreadTurnInput {
-  workspaceId: string;
-  threadId: string;
-  runId: string;
-  userId: string;
-  prompt: string;
-  intent: TurnIntent;
-  platform: AstraPlatform;
-  writer: TurnFrameWriter;
-  /**
-   * Run this turn with NOBODY WATCHING: the automatic responder answers the
-   * agent's permission asks and declines its questions, exactly as every run did
-   * before T098.
-   *
-   * Absent/false is the IDE case and the reason the flag is phrased this way
-   * round. A thread turn exists because a person typed into a panel, so asking
-   * them is the default and opting out is the thing that has to be stated — by a
-   * scheduled job, a batch replay, or anything else driving a thread with no
-   * screen attached. Stating it wrongly costs a stalled turn that a fuse ends;
-   * defaulting it wrongly would cost every automated caller a ten-minute wait.
-   */
-  headless?: boolean | undefined;
-  /**
-   * The images this turn was given, already resolved and ownership-checked by
-   * the route (T107). RECORDS rather than ids, because resolving an id is an
-   * access decision and the driver is not where access decisions are made.
-   */
-  attachments?: AttachmentRecord[] | undefined;
-}
-
-export interface ThreadTurnOutcome {
-  status: RunStatus;
-  terminationReason: RunTerminationReason;
-  costUsd: number;
-  sessionId: string | null;
-  /** Did this turn CONTINUE the thread's session rather than open a new one? */
-  resumedSession: boolean;
-  /**
-   * How the image pre-pass went, or `'none'` when nothing was attached (T107).
-   *
-   * Reported rather than inferred. "The agent did not mention the image" and
-   * "there was no key to describe the image with" look identical from the
-   * outside, and only one of them is a deployment problem.
-   */
-  visionPrepass: VisionPrepassStatus;
-}
-
-/** Why a run stopped, in the stream contract's `RunCancelReason` vocabulary. */
-type CancelReason = 'user' | 'disconnect' | 'spend_cap' | 'no_progress' | 'shutdown';
-
-/**
- * Which session, if any, this turn should continue.
- *
- * The decision itself is `decideRefineSessionReuse` — the same rule the
- * refinement seam uses, and deliberately so: "should this turn continue an
- * existing session" is one question with one answer, and a thread asking it
- * differently is how two seams end up disagreeing about what a warm session is.
- * What differs is only WHOSE session is being asked about.
- */
-async function resolveThreadSession(
-  deps: ThreadTurnDeps,
-  input: { threadId: string; platform: AstraPlatform; containerId: string; baseUrl: string; workspaceId: string },
-): Promise<{ resumeSessionId: string | null; reason: string }> {
-  const [sessionId, meta] = await Promise.all([
-    deps.threads.getAgentSessionFor(input.threadId, input.platform).catch(() => null),
-    deps.threads.getAgentSessionMeta(input.threadId, input.platform).catch(() => null),
-  ]);
-  const probe =
-    deps.probeSession ??
-    ((baseUrl: string, id: string): Promise<boolean> =>
-      new OpencodeClient({ baseUrl, directory: THREAD_WORK_DIR, workspaceId: input.workspaceId }).sessionExists(id));
-  return decideRefineSessionReuse({
-    sessionId,
-    meta,
-    containerId: input.containerId,
-    probeLive: (id) => probe(input.baseUrl, id),
-  });
-}
-
-/**
- * The container this turn drives, woken if it was asleep.
- *
- * `resume` is called only when the row does not already say `running`, and it
- * is idempotent anyway — but the check is worth making rather than always
- * calling: `ResumeService.resume` takes an advisory lock, and a chat thread
- * where every turn queues behind that lock is a chat thread that feels broken
- * on the second message.
- */
-async function resolveTarget(
-  deps: ThreadTurnDeps,
-  workspaceId: string,
-): Promise<{ containerId: string; host: string; port: number }> {
-  let row = await deps.container.getProjectContainerRow(workspaceId);
-  if (!row || row.status !== 'running') {
-    await deps.resume.resume(workspaceId);
-    row = await deps.container.getProjectContainerRow(workspaceId);
-  }
-  if (!row?.container_id) {
-    throw new Error('workspace has no live container');
-  }
-  const endpoints = await deps.container.getContainerEndpoints(row.container_id);
-  if (!endpoints?.host) {
-    throw new Error('could not resolve the workspace container address');
-  }
-  // The agent is booted by the container's entrypoint, so it is usually up
-  // before we look — but a workspace that has just been resumed is exactly the
-  // case where it is not, and prompting an engine that has not finished
-  // starting is a turn that fails on its first call.
-  await deps.waitForEngineServices(endpoints.host, endpoints.ports);
-  return { containerId: row.container_id, host: endpoints.host, port: endpoints.ports.agent };
-}
-
-/**
- * Read the turn's per-call ledger into `llm_call_events`.
- *
- * Best-effort — a telemetry failure must never fail a turn that has already
- * done its work — but LOUD when a completed turn has nothing to write, because
- * that silence is precisely how refine 857a7925 billed a user two credits for a
- * turn with no trace of it anywhere.
- */
-async function recordLedger(
-  deps: ThreadTurnDeps,
-  input: ThreadTurnInput,
-  res: AstraRunResult,
-): Promise<void> {
-  if (!deps.llmUsage) return;
-  const arms = TURN_ARMS[input.intent];
-  if (res.calls.length === 0) {
-    if (res.outcome === 'completed') {
-      deps.log.warn(
-        {
-          workspaceId: input.workspaceId,
-          threadId: input.threadId,
-          runId: input.runId,
-          intent: input.intent,
-          sessionId: res.sessionId,
-        },
-        'thread_turn_completed_unmetered',
-      );
-    }
-    return;
-  }
-  const rows: LlmCallRow[] = res.calls.map((c) => {
-    const promptTokens = c.tokens.input + c.tokens.cache.read;
-    const completionTokens = c.tokens.output + c.tokens.reasoning;
-    return {
-      run_id: input.runId,
-      workspace_id: input.workspaceId,
-      user_id: input.userId,
-      is_refinement: arms.isRefinement,
-      call_index: c.callIndex,
-      agent: 'astra',
-      stage: arms.stage,
-      units: null,
-      provider: c.provider,
-      model: c.model,
-      input_tokens: c.tokens.input,
-      cached_input_tokens: c.tokens.cache.read,
-      cache_creation_tokens: c.tokens.cache.write,
-      prompt_tokens: promptTokens,
-      completion_tokens: completionTokens,
-      total_tokens: promptTokens + completionTokens,
-      cost_usd: c.costUsd.toFixed(6),
-      latency_ms: null,
-      finish_reason: c.finishReason,
-      is_fallback: false,
-      call_ts: c.callTs,
-      // The engine stream carries no provider identity — see the identical note
-      // on the pipeline's rows in `turn.ts`. `cost_usd` is rate-table
-      // arithmetic, which is what `table` means.
-      provider_gen_id: null,
-      provider_name: null,
-      served_model: null,
-      cost_source: 'table' as const,
-    };
-  });
-  await deps.llmUsage.insertCallEvents(rows).catch((err: unknown) => {
-    deps.log.warn(
-      { err, workspaceId: input.workspaceId, runId: input.runId },
-      'thread_turn_ledger_write_failed',
-    );
-  });
-}
-
-/**
- * How a driven turn ended, in the three vocabularies that have to agree: the
- * `runs` row, the stream contract's terminal event, and the log.
- *
- * THE ORDER IS THE POINT. A cancel outranks a breach outranks a failure,
- * because a user's Stop is the one classification that decides whether the run
- * is charged for — and a run that was cancelled while it happened to be over
- * its spend cap is still a cancel. This is the same precedence
- * `terminationReasonForPhaseFailure` applies in the pipeline, for the same
- * reason.
- */
-export function classifyTurn(res: AstraRunResult): {
-  status: RunStatus;
-  terminationReason: RunTerminationReason;
-  event: 'run_complete' | 'run_error' | 'run_cancelled';
-  cancelReason?: CancelReason;
-  errorCode?: string;
-} {
-  if (res.cancelled) {
-    return {
-      status: 'cancelled',
-      terminationReason: 'aborted_by_user',
-      event: 'run_cancelled',
-      cancelReason: 'user',
-    };
-  }
-  if (res.spendCapped) {
-    // A watchdog stop the user did not ask for, and the contract says a UI
-    // should be able to say which — `spend_cap` is one of its named reasons
-    // precisely so "we stopped this because it was getting expensive" does not
-    // arrive as a red error chip.
-    return {
-      status: 'failed',
-      terminationReason: 'timed_out',
-      event: 'run_cancelled',
-      cancelReason: 'spend_cap',
-    };
-  }
-  if (res.permissionUnanswered) {
-    // ABOVE the generic timeout, because it IS one and the specific name has to
-    // win. A `run_error` rather than a `run_cancelled`: nothing cancelled it, it
-    // ran out of patience — but the code says which kind of timeout it was so a
-    // panel can say "you didn't answer" instead of "the agent timed out", which
-    // would blame the wrong party for the user's own choice.
-    return {
-      status: 'failed',
-      terminationReason: 'unanswered_permission',
-      event: 'run_error',
-      errorCode: 'unanswered_permission',
-    };
-  }
-  if (res.timedOut) {
-    // Every other watchdog arm — wall clock, tool ceiling, no-progress,
-    // no-write — reaches here as `timedOut`. It goes out as `run_error` with
-    // `code: 'timeout'` rather than a new cancel reason, because the contract
-    // already maps the engine's `pipeline_timeout` that way and adding a union
-    // member would need the Go mirror to move with it.
-    return {
-      status: 'failed',
-      terminationReason: 'timed_out',
-      event: 'run_error',
-      errorCode: 'timeout',
-    };
-  }
-  if (res.connectFailed) {
-    return {
-      status: 'failed',
-      terminationReason: 'failed_engine',
-      event: 'run_error',
-      errorCode: 'engine_unreachable',
-    };
-  }
-  if (res.outcome !== 'completed') {
-    return {
-      status: 'failed',
-      terminationReason: 'failed_engine',
-      event: 'run_error',
-      errorCode: 'engine_failed',
-    };
-  }
-  if (res.truncated) {
-    // The turn ended cleanly and did NOT finish: its last tool call was cut off
-    // by the output cap with its continuations spent, so the work it announced
-    // is not on disk. Reporting that as a plain success is how generation
-    // feb1c2c2 shipped a starter template.
-    return {
-      status: 'succeeded_with_warnings',
-      terminationReason: 'completed',
-      event: 'run_complete',
-    };
-  }
-  return { status: 'succeeded', terminationReason: 'completed', event: 'run_complete' };
-}
+// The pieces of a turn live next door; everything a caller imported from this
+// module before the split is still importable from it.
+export { THREAD_WORK_DIR } from './thread-session.js';
+export { classifyTurn } from './thread-turn-result.js';
+export type {
+  PostTurnPort,
+  ThreadTurnDeps,
+  ThreadTurnInput,
+  ThreadTurnOutcome,
+  TurnFrameWriter,
+} from './thread-turn.types.js';
 
 /**
  * Drive one turn of a thread.
@@ -432,6 +99,7 @@ export async function runThreadTurn(
   const arms = TURN_ARMS[input.intent];
   const asksUser = arms.asksUser && input.headless !== true;
   const budgets = budgetsForIntent(input.intent, deps.config.agent, asksUser);
+  const spend = boundTurnSpend(budgets.maxSpendUsd, input.walletCeilingUsd);
   const startedAt = Date.now();
   const { writer } = input;
 
@@ -444,6 +112,48 @@ export async function runThreadTurn(
   const abort = new AbortController();
   deps.cancelRegistry.register(input.runId, input.workspaceId, abort);
 
+  // Losing the workspace to another run stops this one the same way a cancel
+  // does — and is remembered separately, because the driver reports any abort
+  // as `cancelled` and this was not the user's Stop.
+  let leaseLost = false;
+  let turnDecided = false;
+  const onLeaseLost = (): void => {
+    if (abort.signal.aborted) return;
+    // Once the agent's turn is decided, losing the workspace only stops the
+    // post-turn phase: it cannot turn a turn that already succeeded into
+    // `interrupted`.
+    if (!turnDecided) leaseLost = true;
+    abort.abort();
+  };
+  if (input.lease?.signal.aborted) onLeaseLost();
+  else input.lease?.signal.addEventListener('abort', onLeaseLost, { once: true });
+  /**
+   * `classifyTurn`, with the two things only this turn knows.
+   *
+   * A turn stopped by a lost lease is not a user cancel.
+   *
+   * A turn stopped by a cap THE WALLET SET is closed as billable. `failed` is
+   * never charged, so a wallet-bound cap that ended as `failed` never drained
+   * the wallet it was derived from: three credits bought an unlimited number of
+   * turns, each spending up to the ceiling of platform money, each leaving its
+   * edits in /app, and the 402 for an empty wallet was never reached. The work
+   * up to the cap was done and is in the workspace; the user pays for it (the
+   * charge is `allowPartial`) and the next turn meets the empty-wallet refusal.
+   * The stream still says `run_cancelled` / `spend_cap` and the failure still
+   * says "top up" — only the row's status changes, because the status is what
+   * decides the charge. A PLATFORM cap stays `failed`: nobody chose that limit
+   * by what they could pay.
+   */
+  const verdictFor = (r: AstraRunResult): ReturnType<typeof classifyTurn> => {
+    if (leaseLost) {
+      return { status: 'failed', terminationReason: 'failed_pipeline', event: 'run_error', errorCode: 'interrupted' };
+    }
+    const verdict = classifyTurn(r);
+    return spend.walletBound && r.spendCapped && !r.cancelled
+      ? { ...verdict, status: 'succeeded_with_warnings' }
+      : verdict;
+  };
+
   writer.write('run_start', {
     runId: input.runId,
     workspaceId: input.workspaceId,
@@ -454,6 +164,138 @@ export async function runThreadTurn(
   let res: AstraRunResult | null = null;
   let visionPrepass: VisionPrepassStatus = 'none';
   let attachmentPaths: string[] = [];
+  // `as`, not an annotation: it is assigned inside a closure, and control-flow
+  // narrowing would otherwise pin it to `null` at every read below.
+  let coldRecap = null as { messages: number; chars: number } | null;
+  let primerChars = 0;
+  let postTurn: PostTurnReport | null = null;
+  /** Post-turn work that outlived its budget and is still running in the container. */
+  let abandoned = null as Promise<unknown> | null;
+  /** The chat agent is not in this container's sealed config; nothing was sent. */
+  let agentMissing = false;
+
+  // ── WHAT IS ALREADY DURABLE ───────────────────────────────────────────────
+  //
+  // A turn that goes on to a post-turn phase writes its record BEFORE the
+  // phase and again after it. These are the high-water marks that make the
+  // second write only the difference (a repair's calls and words), so neither
+  // the ledger nor the thread gets anything twice.
+  const durable = { ledgerWritten: false, calls: 0, contextTokens: 0, text: '' };
+
+  /** Session size and the per-call ledger. */
+  const recordTurn = async (r: AstraRunResult, containerId: string): Promise<void> => {
+    // How full the session is now, so the NEXT turn of this thread can decide
+    // whether continuing it beats starting cold. Without this the decision has
+    // no input and every turn after the first is forced to start blind — which
+    // is the state `session-reuse.ts` calls `unknown_context` and treats,
+    // correctly, as "no headroom".
+    //
+    // The driver's figure, which walks back past an aborted zero-token final
+    // step. Re-deriving it from the last call recorded such a session as
+    // unknown-size and forced the next turn cold.
+    if (r.sessionId && r.contextTokens > 0 && r.contextTokens !== durable.contextTokens) {
+      durable.contextTokens = r.contextTokens;
+      await deps.threads
+        .setAgentSessionMeta(input.threadId, input.platform, { contextTokens: r.contextTokens, containerId })
+        .catch((err: unknown) => {
+          deps.log.warn({ err, threadId: input.threadId }, 'thread_agent_session_meta_persist_failed');
+        });
+    }
+    // The first write always goes through `recordLedger`, calls or none: its
+    // "completed and unmetered" warning is the point of it.
+    if (!durable.ledgerWritten || r.calls.length > durable.calls) {
+      await recordLedger(deps, input, { ...r, calls: r.calls.slice(durable.calls) });
+      durable.ledgerWritten = true;
+      durable.calls = r.calls.length;
+    }
+  };
+
+  /** The assistant's own words, into the thread. A repair's are a second message. */
+  const writeAnswer = async (r: AstraRunResult): Promise<void> => {
+    const text = r.text.trim();
+    const fresh = text.startsWith(durable.text) ? text.slice(durable.text.length).trim() : text;
+    if (!fresh) return;
+    durable.text = text;
+    await deps.threads
+      .insertMessage({
+        threadId: input.threadId,
+        workspaceId: input.workspaceId,
+        role: 'assistant',
+        content: fresh,
+        runId: input.runId,
+      })
+      .catch((err: unknown) => {
+        deps.log.warn({ err, threadId: input.threadId, runId: input.runId }, 'thread_assistant_message_write_failed');
+      });
+  };
+
+  const costOf = (r: AstraRunResult): number =>
+    buildRunCost({ calls: r.calls, spentUsd: r.spentUsd, prices: MEDIA_PRICES_NONE }).llmUsd;
+
+  /**
+   * Close the run row from what is known NOW. Called twice by a turn with a
+   * post-turn phase — before it, and after it with the phase's report — and
+   * `finish` is a plain update, so the second call only adds to the first.
+   */
+  const closeRun = async (close: {
+    status: RunStatus;
+    terminationReason: RunTerminationReason;
+    costUsd: number;
+    failure: ReturnType<typeof turnFailure>;
+  }): Promise<void> => {
+    // WHAT UNDO NEEDS, and the only place it can live. `runs.summary` is the
+    // run's own jsonb and was unused; the pair written here is what
+    // `POST /runs/:id/undo` turns into `POST /session/:id/revert`. Written
+    // even on a failed turn, because a turn that edited three files and then
+    // timed out is exactly the one a user wants to undo.
+    // `summary` carries what UNDO needs (T098) and, since T107, what a client
+    // asking "was my image actually looked at" needs. Both are facts ABOUT the
+    // run that have no column of their own, and merging them here keeps the
+    // jsonb a record of the turn rather than of one feature.
+    const summary: Record<string, unknown> = {};
+    if (res?.promptMessageId && res.sessionId) {
+      summary['agentSessionId'] = res.sessionId;
+      summary['agentMessageId'] = res.promptMessageId;
+    }
+    if (visionPrepass !== 'none') summary['visionPrepass'] = visionPrepass;
+    if (attachmentPaths.length > 0) summary['attachmentPaths'] = attachmentPaths;
+    // A turn whose answer seems to have forgotten the thread is otherwise
+    // unexplainable after the fact: this says the agent HAD forgotten it,
+    // and how much of it was re-told.
+    if (coldRecap) summary['coldStartRecap'] = coldRecap;
+    if (primerChars > 0) summary['coldStartPrimerChars'] = primerChars;
+    // What the panel showed, so `GET /runs/:id` can show it again after a
+    // reload — and so support can go from a screenshot to this row.
+    if (close.failure) summary['failure'] = close.failure;
+    // Why a turn stopped at a few cents when the configured cap is dollars.
+    if (spend.walletBound) summary['walletBoundSpendUsd'] = spend.maxSpendUsd;
+    // What the harness's gate, the preview ladder and the host's checks
+    // found. A succeeded run with findings here is a turn that finished
+    // and left something broken — reported, never a failed run.
+    if (postTurn) summary['postTurn'] = postTurn;
+    // The engine was told to stop and did not confirm it: the session may
+    // still be writing, so this run's worktree is not known to be at rest.
+    if (res?.abortUnconfirmed) summary['abortUnconfirmed'] = true;
+    await deps.runs
+      .finish({
+        runId: input.runId,
+        status: close.status,
+        terminationReason: close.terminationReason,
+        costUsd: close.costUsd.toFixed(6),
+        tokens: res ? (sumTokens(res.calls) as unknown as Record<string, unknown>) : {},
+        ...(res?.errorMessage ? { error: { message: res.errorMessage } } : {}),
+        ...(Object.keys(summary).length > 0 ? { summary } : {}),
+      })
+      .catch((err: unknown) => {
+        deps.log.error({ err, runId: input.runId }, 'thread_run_finish_failed');
+      });
+  };
+
+  // Set off the stream: the driver's `file_write`/`file_patch` frames, and a
+  // completed write tool (the frame map does not name every one of them).
+  // ponytail: a file changed only by `bash` is seen through the harness's verify
+  // gate (it runs after any write the harness noticed) and otherwise not at all.
+  let changedFiles = false;
   let outcome: ThreadTurnOutcome = {
     status: 'failed',
     terminationReason: 'failed_pipeline',
@@ -461,6 +303,9 @@ export async function runThreadTurn(
     sessionId: null,
     resumedSession: false,
     visionPrepass: 'none',
+    recapMessages: 0,
+    primerChars: 0,
+    postTurn: null,
   };
 
   try {
@@ -479,12 +324,28 @@ export async function runThreadTurn(
 
     writer.write('status', { phase: 'waking', text: 'Waking the workspace' });
     const target = await resolveTarget(deps, input.workspaceId);
+    const baseUrl = `http://${target.host}:${target.port}`;
+
+    // A turn that names an agent names one only the sealed config declares
+    // (`CHAT_AGENT`), and a container older than that config does not have it.
+    // Refused here, before anything is sent — and NOT re-routed to `plan` or
+    // `build`: both can write, and a question must never be answered by an
+    // agent that can change the files it was asked about.
+    if (arms.agent) {
+      const declared = await (deps.probeAgent ?? agentDeclared)(baseUrl, input.workspaceId, arms.agent).catch(
+        () => null,
+      );
+      if (declared === false) {
+        agentMissing = true;
+        throw new Error(`agent "${arms.agent}" is not declared in this container's sealed config`);
+      }
+    }
 
     const reuse = await resolveThreadSession(deps, {
       threadId: input.threadId,
       platform: input.platform,
       containerId: target.containerId,
-      baseUrl: `http://${target.host}:${target.port}`,
+      baseUrl,
       workspaceId: input.workspaceId,
     });
     const warmSession = reuse.resumeSessionId !== null;
@@ -499,6 +360,63 @@ export async function runThreadTurn(
       },
       'thread_turn_session',
     );
+
+    // ── THE CONVERSATION, FOR AN AGENT THAT HAS FORGOTTEN IT ───────────────
+    //
+    // A cold session on a thread that has already been spoken in. Read only
+    // when cold, so a warm turn pays nothing. The route wrote THIS turn's user
+    // message before starting us, under this run's id — it is the instruction,
+    // not history, and is filtered out so it is not said twice. By thread id
+    // and nothing wider: a sibling thread's messages are another conversation.
+    //
+    // Best-effort: a failed read costs the agent its briefing and must not cost
+    // the user their turn.
+    const readRecap = async (reason: string): Promise<string | null> => {
+      const earlier = await deps.threads
+        .listRecentMessages(input.threadId, THREAD_RECAP_MAX_MESSAGES + 1)
+        .then((rows) => rows.filter((row) => row.run_id !== input.runId))
+        .catch((err: unknown) => {
+          deps.log.warn({ err, threadId: input.threadId, runId: input.runId }, 'thread_turn_recap_read_failed');
+          return [];
+        });
+      const recap = renderThreadRecap(earlier);
+      if (!recap) return null;
+      coldRecap = { messages: recap.messages, chars: recap.text.length };
+      deps.log.info(
+        {
+          workspaceId: input.workspaceId,
+          threadId: input.threadId,
+          runId: input.runId,
+          reason,
+          ...coldRecap,
+        },
+        'thread_turn_cold_recap',
+      );
+      return recap.text;
+    };
+
+    // ── THE WORKSPACE, FOR AN AGENT THAT HAS NEVER SEEN IT ─────────────────
+    //
+    // The same condition as the recap and for the same reason: a warm session
+    // has already read the tree. One exec, no model call, and best-effort — an
+    // agent without an index explores, which is slower and is not a failure.
+    const readPrimer = async (): Promise<string | null> => {
+      const exec = deps.exec;
+      if (!exec) return null;
+      const primer = await buildWorkspacePrimer(
+        (cmd) => exec(target.containerId, cmd),
+        THREAD_WORK_DIR,
+      ).catch((err: unknown) => {
+        deps.log.warn({ err, workspaceId: input.workspaceId, runId: input.runId }, 'thread_turn_primer_failed');
+        return null;
+      });
+      primerChars = primer?.length ?? 0;
+      return primer;
+    };
+    // Together: neither needs the other, and a cold start is already the slow one.
+    const readCold = (reason: string): Promise<[string | null, string | null]> =>
+      Promise.all([readRecap(reason), readPrimer()]);
+    const [recapText, primerText] = warmSession ? [null, null] : await readCold(reuse.reason);
 
     // ── THE IMAGES, AND THE DESIGN ────────────────────────────────────────
     //
@@ -570,23 +488,42 @@ export async function runThreadTurn(
       }
     }
 
+    // The pages the workspace declares NOW, for the no-regression check after
+    // the turn. Only for a turn that can change files, and before it does.
+    const port = arms.postTurnChecks ? deps.postTurn : undefined;
+    const pagesBefore = port
+      ? await settleWithin(
+          port.capturePages({ workspaceId: input.workspaceId, containerId: target.containerId }),
+          PAGE_BASELINE_TIMEOUT_MS,
+          null,
+        )
+      : null;
+
     writer.write('status', { phase: 'working', text: 'The agent is working' });
 
-    res = await drive({
+    const driveWith = (
+      prompt: string,
+      resumeSessionId: string | null,
+      maxSpendUsd: number,
+    ): Promise<AstraRunResult> => drive({
       host: target.host,
       port: target.port,
       platform: input.platform,
       projectId: input.workspaceId,
       generationId: input.runId,
       userId: input.userId,
-      prompt: renderThreadPrompt({
-        intent: input.intent,
-        prompt: input.prompt,
-        warmSession,
-        context: contextBlocks,
-      }),
+      prompt,
+      // The user's own words, so a truncation continuation restates THEM and
+      // not the head and tail of a prompt that opens with a preamble.
+      userRequest: input.prompt,
       directory: THREAD_WORK_DIR,
-      ...(reuse.resumeSessionId ? { resumeSessionId: reuse.resumeSessionId } : {}),
+      // `requireResume`, because the prompt was rendered FOR that session: no
+      // preamble, no recap. The driver probes the session again
+      // before using it, and left to itself it answers a miss by quietly
+      // opening a blank one — which would be handed "make that button blue"
+      // and nothing else. It hands the decision back instead, having sent
+      // nothing, and the turn is re-driven cold below.
+      ...(resumeSessionId ? { resumeSessionId, requireResume: true } : {}),
       ...(arms.agent ? { agent: arms.agent } : {}),
       onSessionId: (sid) => {
         // Persisted the moment it is known, not at the end: a turn that dies
@@ -602,7 +539,20 @@ export async function runThreadTurn(
             );
           });
       },
-      onStream: (event, data) => writer.write(event, data),
+      onStream: (event, data) => {
+        const frame = data as { status?: unknown; name?: unknown } | null;
+        if (
+          event === 'file_write' ||
+          event === 'file_patch' ||
+          (event === 'tool_result' &&
+            frame?.status === 'completed' &&
+            typeof frame.name === 'string' &&
+            WRITE_PROGRESS_TOOLS.has(frame.name))
+        ) {
+          changedFiles = true;
+        }
+        writer.write(event, data);
+      },
       abortSignal: abort.signal,
       // WHO ANSWERS. The driver defaults both of these to `auto`, so this line is
       // the only thing that ever makes a turn wait for a human — and it is one
@@ -612,7 +562,7 @@ export async function runThreadTurn(
       permissionMode: asksUser ? 'user' : 'auto',
       questionMode: asksUser ? 'user' : 'auto',
       permissionAskMs: budgets.permissionAskMs,
-      maxSpendUsd: budgets.maxSpendUsd,
+      maxSpendUsd,
       spendWinddownRatio: budgets.spendWinddownRatio,
       noProgressMs: budgets.noProgressMs,
       maxWallclockMs: budgets.maxWallclockMs,
@@ -620,37 +570,148 @@ export async function runThreadTurn(
       noWriteProgressMs: budgets.noWriteProgressMs,
       log: deps.log,
     });
+    const driveTurn = (
+      warm: boolean,
+      recap: string | null,
+      primer: string | null,
+    ): Promise<AstraRunResult> =>
+      driveWith(
+        renderThreadPrompt({
+          intent: input.intent,
+          prompt: input.prompt,
+          warmSession: warm,
+          context: contextBlocks,
+          recap,
+          primer,
+        }),
+        warm ? reuse.resumeSessionId : null,
+        spend.maxSpendUsd,
+      );
 
-    // How full the session is now, so the NEXT turn of this thread can decide
-    // whether continuing it beats starting cold. Without this the decision has
-    // no input and every turn after the first is forced to start blind — which
-    // is the state `session-reuse.ts` calls `unknown_context` and treats,
-    // correctly, as "no headroom".
-    if (res.sessionId) {
-      const contextTokens = contextTokensFromCalls(res.calls);
-      if (contextTokens > 0) {
-        await deps.threads
-          .setAgentSessionMeta(input.threadId, input.platform, {
-            contextTokens,
-            containerId: target.containerId,
-          })
-          .catch((err: unknown) => {
-            deps.log.warn(
-              { err, threadId: input.threadId },
-              'thread_agent_session_meta_persist_failed',
-            );
-          });
-      }
+    res = await driveTurn(warmSession, recapText, primerText);
+    if (res.resumeUnavailable) {
+      // "Cold" is decided twice — `resolveThreadSession` probed the session and
+      // the driver probed it again — and the two can disagree: the agent
+      // restarted in between, or the second probe timed out. Nothing was sent
+      // and nothing spent, so this is the same turn started over as the cold
+      // start it turned out to be: preamble, and the conversation re-told.
+      deps.log.info(
+        {
+          workspaceId: input.workspaceId,
+          threadId: input.threadId,
+          runId: input.runId,
+          sessionId: reuse.resumeSessionId,
+        },
+        'thread_turn_resume_unavailable',
+      );
+      res = await driveTurn(false, ...(await readCold('resume_unavailable')));
     }
 
-    await recordLedger(deps, input, res);
+    // ── AFTER A TURN THAT CHANGED FILES ────────────────────────────────────
+    //
+    // Inside the `try`, so the workspace's turn slot and the cancel are still
+    // held: the ladder may restart the dev server, and a second turn starting
+    // under that is the collision the lease exists to prevent. Only a turn that
+    // COMPLETED and wrote something gets here — a question changed nothing, and
+    // a cancelled or failed turn's worktree is not a finished state to judge.
+    //
+    // From this line the agent's turn is decided. Nothing below can change how
+    // it is classified: the phase reports, and a repair's own ending is a
+    // field of that report.
+    turnDecided = true;
+    const gate = res.verification;
+    const gateRan = gate.verify.runs + gate.acceptance.runs > 0;
+    if (gateRan) postTurn = { verification: gate, preview: null, checks: null, timedOut: false };
+    if (
+      port &&
+      (changedFiles || gate.verify.runs > 0) &&
+      !abort.signal.aborted &&
+      classifyTurn(res).event === 'run_complete'
+    ) {
+      const repairs = port.repair ?? THREAD_POST_TURN_REPAIR;
+
+      // ── DURABLE FIRST ────────────────────────────────────────────────────
+      //
+      // The phase can take three minutes, and it used to run BEFORE everything
+      // that records the turn. An API restart inside it — every deploy, for any
+      // file-changing turn caught in its tail — left the run `running` for good
+      // (nothing sweeps them: undo answered 409 for ever), the agent's answer
+      // out of the thread, the ledger empty, the turn uncharged and the session
+      // size unstored. So the record is written now, when the turn is decided,
+      // and the phase can only add to it: `summary.postTurn`, and a repair's
+      // calls and words.
+      await recordTurn(res, target.containerId);
+      await writeAnswer(res);
+      const decided = verdictFor(res);
+      await closeRun({
+        status: decided.status,
+        terminationReason: decided.terminationReason,
+        costUsd: costOf(res),
+        failure: null,
+      });
+      // ponytail: with repair ON the charge waits for the end of the turn, so
+      // the repair's calls are in it (the charge is one-shot per run). A crash
+      // in the phase then loses the charge and nothing else; give the repair
+      // its own charge if it is ever switched on in production.
+      if (!repairs && input.onRunClosed) {
+        await Promise.resolve()
+          .then(input.onRunClosed)
+          .catch((err: unknown) => {
+            deps.log.error({ err, runId: input.runId }, 'thread_turn_on_run_closed_failed');
+          });
+      }
+
+      const phase = async (): Promise<PostTurnReport> => {
+        const ran = await runPostTurnPhase(port, {
+          workspaceId: input.workspaceId,
+          containerId: target.containerId,
+          pagesBefore,
+          turnSignal: abort.signal,
+          writer,
+          log: deps.log,
+          verification: gateRan ? gate : null,
+        });
+        if (ran.abandoned) abandoned = Promise.all([abandoned, ran.abandoned]);
+        return ran.report;
+      };
+      postTurn = await phase();
+      const repairPrompt = repairs ? renderPostTurnRepairPrompt(postTurn) : null;
+      // `spendWinddown`: most of the budget is gone, and a repair is exactly
+      // the extra round that pushes a turn over its cap mid-write.
+      // `timedOut`: the report is partial, and whatever the phase abandoned may
+      // still be restarting the dev server — no agent turn is driven under that.
+      if (repairPrompt && res.sessionId && !res.spendWinddown && !postTurn.timedOut && !abort.signal.aborted) {
+        const asked = postTurn;
+        writer.write('status', { phase: 'working', text: 'Fixing what the checks found' });
+        const fix = await driveWith(repairPrompt, res.sessionId, spend.maxSpendUsd - res.spentUsd).catch(
+          (err: unknown) => {
+            deps.log.warn({ err, runId: input.runId }, 'thread_turn_post_turn_repair_failed');
+            return null;
+          },
+        );
+        if (fix && !fix.resumeUnavailable) {
+          res = absorbRepair(res, fix);
+          // ONE repair. What it left behind is measured again and only reported.
+          postTurn = abort.signal.aborted ? asked : await phase();
+          postTurn.repair = { outcome: fix.cancelled ? 'cancelled' : fix.outcome };
+        }
+      }
+      writer.write('status', { phase: 'verifying', text: postTurnStatusText(postTurn) });
+    }
+
+    // Everything, or — after a post-turn phase — only what a repair added.
+    await recordTurn(res, target.containerId);
+    const verdict = verdictFor(res);
     outcome = {
-      ...classifyTurn(res),
-      costUsd: buildRunCost({ calls: res.calls, spentUsd: res.spentUsd, prices: MEDIA_PRICES_NONE })
-        .llmUsd,
+      status: verdict.status,
+      terminationReason: verdict.terminationReason,
+      costUsd: costOf(res),
       sessionId: res.sessionId,
       resumedSession: res.resumedSession,
       visionPrepass,
+      recapMessages: coldRecap?.messages ?? 0,
+      primerChars,
+      postTurn,
     };
   } catch (err) {
     deps.log.error(
@@ -664,70 +725,80 @@ export async function runThreadTurn(
       sessionId: null,
       resumedSession: false,
       visionPrepass,
+      recapMessages: coldRecap?.messages ?? 0,
+      primerChars,
+      postTurn,
     };
-    writer.write('run_error', {
-      runId: input.runId,
-      code: 'turn_failed',
-      message: err instanceof Error ? err.message : 'the turn could not be started',
-    });
   } finally {
     deps.cancelRegistry.release(input.runId);
+    input.lease?.signal.removeEventListener('abort', onLeaseLost);
+    // Every way out of the turn passes here, including the early return above.
+    // `release` never throws.
+    if (abandoned) {
+      // The lease was taken for exactly the work that is still running. The
+      // run closes now — the user has their answer — and the workspace goes
+      // back when that work has stopped. See `POST_TURN_ABANDONED_HOLD_MS`.
+      deps.log.warn({ workspaceId: input.workspaceId, runId: input.runId }, 'thread_turn_post_turn_work_abandoned');
+      void settleWithin(abandoned, POST_TURN_ABANDONED_HOLD_MS, null).then(() => input.lease?.release());
+    } else {
+      await input.lease?.release();
+    }
   }
+
+  // WHAT THE USER IS TOLD, decided once and by one module (`turn-failure.ts`).
+  // The raw error — the engine's `errorMessage`, a thrown `err.message` — goes
+  // to the log beside this incident id and nowhere a client can read it.
+  const failure = turnFailure({
+    result: res,
+    terminationReason: outcome.terminationReason,
+    walletBound: spend.walletBound,
+    leaseLost,
+    agentMissing,
+  });
 
   // ── Terminals ─────────────────────────────────────────────────────────────
   //
   // Written whatever happened, in the order the contract fixes: the outcome
   // event, then `done`. `done` is what a replay tail stops on, so a turn that
   // ended without one leaves every reader hanging until its own timeout.
-  if (res) {
-    const verdict = classifyTurn(res);
-    if (verdict.event === 'run_complete') {
-      writer.write('run_complete', {
-        runId: input.runId,
-        ok: true,
-        // A thread turn edits a workspace whose preview is already live and
-        // whose URL is served by the workspace status endpoint; it does not
-        // mint one. Declared null rather than omitted so a client does not read
-        // an absent field as "still coming".
-        previewUrl: null,
-        artifactUrl: null,
-        durationMs: Date.now() - startedAt,
-        costUsd: outcome.costUsd,
-      });
-    } else if (verdict.event === 'run_cancelled') {
-      writer.write('run_cancelled', {
-        runId: input.runId,
-        reason: verdict.cancelReason ?? 'user',
-      });
-    } else {
-      writer.write('run_error', {
-        runId: input.runId,
-        code: verdict.errorCode ?? 'engine_failed',
-        message: res.errorMessage ?? 'the agent turn did not finish',
-      });
-    }
+  const verdict = res ? verdictFor(res) : null;
+  if (verdict?.event === 'run_complete') {
+    writer.write('run_complete', {
+      runId: input.runId,
+      ok: true,
+      // A thread turn edits a workspace whose preview is already live and
+      // whose URL is served by the workspace status endpoint; it does not
+      // mint one. Declared null rather than omitted so a client does not read
+      // an absent field as "still coming".
+      previewUrl: null,
+      artifactUrl: null,
+      durationMs: Date.now() - startedAt,
+      costUsd: outcome.costUsd,
+    });
+  } else if (verdict?.event === 'run_cancelled') {
+    writer.write('run_cancelled', {
+      runId: input.runId,
+      reason: verdict.cancelReason ?? 'user',
+      ...(failure ? { failure } : {}),
+    });
+  } else {
+    // `res` null is the turn that threw before the driver returned.
+    writer.write('run_error', {
+      runId: input.runId,
+      code: verdict ? (verdict.errorCode ?? 'engine_failed') : agentMissing ? 'workspace_outdated' : 'turn_failed',
+      // `message` is the contract's field "for humans", so it is the title —
+      // never the engine's text, which is what used to be sent here.
+      message: failure?.title ?? 'The turn did not finish',
+      ...(failure ? { failure } : {}),
+    });
   }
 
   // The assistant's own words, into the thread. Written before the run is
   // closed so a client that reacts to the terminal by re-reading the thread
-  // finds the message already there.
-  const answer = (res?.text ?? '').trim();
-  if (answer) {
-    await deps.threads
-      .insertMessage({
-        threadId: input.threadId,
-        workspaceId: input.workspaceId,
-        role: 'assistant',
-        content: answer,
-        runId: input.runId,
-      })
-      .catch((err: unknown) => {
-        deps.log.warn(
-          { err, threadId: input.threadId, runId: input.runId },
-          'thread_assistant_message_write_failed',
-        );
-      });
-  } else if (outcome.status === 'succeeded' || outcome.status === 'succeeded_with_warnings') {
+  // finds the message already there. A no-op for what the pre-phase write
+  // already stored.
+  if (res) await writeAnswer(res);
+  if (!durable.text && (outcome.status === 'succeeded' || outcome.status === 'succeeded_with_warnings')) {
     // A TURN THAT SUCCEEDED AND SAID NOTHING IS LOUD.
     //
     // This branch is the lesson from the first live run: three turns finished,
@@ -744,37 +815,12 @@ export async function runThreadTurn(
     );
   }
 
-  await deps.runs
-    .finish({
-      runId: input.runId,
-      status: outcome.status,
-      terminationReason: outcome.terminationReason,
-      costUsd: outcome.costUsd.toFixed(6),
-      tokens: res ? (sumTokens(res.calls) as unknown as Record<string, unknown>) : {},
-      ...(res?.errorMessage ? { error: { message: res.errorMessage } } : {}),
-      // WHAT UNDO NEEDS, and the only place it can live. `runs.summary` is the
-      // run's own jsonb and was unused; the pair written here is what
-      // `POST /runs/:id/undo` turns into `POST /session/:id/revert`. Written
-      // even on a failed turn, because a turn that edited three files and then
-      // timed out is exactly the one a user wants to undo.
-      // `summary` carries what UNDO needs (T098) and, since T107, what a client
-      // asking "was my image actually looked at" needs. Both are facts ABOUT the
-      // run that have no column of their own, and merging them here keeps the
-      // jsonb a record of the turn rather than of one feature.
-      ...(() => {
-        const summary: Record<string, unknown> = {};
-        if (res?.promptMessageId && res.sessionId) {
-          summary['agentSessionId'] = res.sessionId;
-          summary['agentMessageId'] = res.promptMessageId;
-        }
-        if (visionPrepass !== 'none') summary['visionPrepass'] = visionPrepass;
-        if (attachmentPaths.length > 0) summary['attachmentPaths'] = attachmentPaths;
-        return Object.keys(summary).length > 0 ? { summary } : {};
-      })(),
-    })
-    .catch((err: unknown) => {
-      deps.log.error({ err, runId: input.runId }, 'thread_run_finish_failed');
-    });
+  await closeRun({
+    status: outcome.status,
+    terminationReason: outcome.terminationReason,
+    costUsd: outcome.costUsd,
+    failure,
+  });
 
   writer.write('done', { source: 'live' });
 
@@ -790,9 +836,27 @@ export async function runThreadTurn(
       sessionId: outcome.sessionId,
       resumedSession: outcome.resumedSession,
       visionPrepass: outcome.visionPrepass,
+      recapMessages: outcome.recapMessages,
+      primerChars: outcome.primerChars,
+      ...(postTurn
+        ? {
+            postTurnPreviewOk: postTurn.preview?.ok ?? null,
+            postTurnFindings: postTurn.checks?.findingsTotal ?? null,
+            postTurnTimedOut: postTurn.timedOut,
+            postTurnRepair: postTurn.repair?.outcome ?? null,
+            verifyGiveUps: res?.verification.verify.giveUps ?? 0,
+          }
+        : {}),
+      ...(res?.abortUnconfirmed ? { abortUnconfirmed: true } : {}),
       attachments: attachmentPaths.length,
       calls: res?.calls.length ?? 0,
       durationMs: Date.now() - startedAt,
+      maxSpendUsd: spend.maxSpendUsd,
+      walletBound: spend.walletBound,
+      // The incident id on the user's screen, next to the text they were NOT shown.
+      ...(failure
+        ? { failureCode: failure.code, incidentId: failure.incidentId, engineError: res?.errorMessage ?? null }
+        : {}),
     },
     'thread_turn_finished',
   );

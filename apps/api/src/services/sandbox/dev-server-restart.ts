@@ -208,3 +208,59 @@ export class ChangedFileTracker {
     return this.overflowed;
   }
 }
+
+// ── Restarting the dev server WITHOUT touching anything else in the sandbox ──
+
+/** First word of the restart script's output when it restarted a supervised server. */
+export const SUPERVISED_RESTART_MARK = 'SUPERVISED_RESTART';
+/** Its whole output when the port is held by a server no supervisor owns. */
+export const FOREIGN_LISTENER_MARK = 'FOREIGN_LISTENER';
+
+/**
+ * Restart the dev server bound to `port` by killing ONLY that server, and let
+ * its supervisor (`dev-server.sh`) relaunch it.
+ *
+ * WHY NOT THE BOOT PATH'S KILL. `bootPreviewBestEffort` clears the web lane with
+ * `pkill -9 -f next; … pkill -9 node`, as the workspace user. That was harmless
+ * in v2, where the agent harness was bun. In Vessel the harness is
+ * `node …/dist/main.js serve` under that same uid, so the blanket kill takes
+ * the agent, every open workbench terminal (the harness owns the PTYs), the
+ * user's test watchers and their own servers with it — after every turn whose
+ * page did not verify.
+ *
+ * So the target is found by the SOCKET, not by argv (see
+ * `buildBackendPortFreeScript` for why argv lies): `/proc/net/tcp` maps the
+ * listening port to an inode, `/proc/<pid>/fd` maps the inode to the listener,
+ * and the listener's parent chain is walked up to a `dev-server.sh` ancestor.
+ * Every process BETWEEN the two is killed (`sh -c` → npm → next → next-server:
+ * killing only the leaf can leave a parent waiting on nothing, and the
+ * supervisor's `wait` then never returns). The supervisor itself is left
+ * alone; its loop relaunches the command it read from its cmd file.
+ *
+ * Prints `SUPERVISED_RESTART <pids>` when it did that. Otherwise NOTHING was
+ * killed, and it says why: `FOREIGN_LISTENER` when the port is held by a
+ * server no supervisor owns (the user's, or one the agent started — not ours
+ * to bounce), `NO_LISTENER` when nothing is bound at all.
+ *
+ * Must run as the workspace user (CapDrop:ALL: root can neither signal the
+ * processes nor read their fd tables). Pure POSIX sh + awk, like its sibling.
+ */
+export function buildSupervisedRestartScript(port: number): string {
+  const hex = port.toString(16).toUpperCase().padStart(4, '0');
+  return (
+    // $4 == 0A is LISTEN; $2 is `<hex addr>:<hex port>`; $10 is the socket inode.
+    `F=''; I=$(awk -v p=":${hex}" '$4=="0A" && $2 ~ (p "$") {print $10}' /proc/net/tcp /proc/net/tcp6 2>/dev/null); ` +
+    // ONE `ls` for every fd table, not a `readlink` per fd: a sandbox with a
+    // bundler and a language server has thousands of fds, and a fork for each
+    // took longer than the restart it was deciding.
+    `for n in $I; do for p in $(ls -l /proc/[0-9]*/fd 2>/dev/null | ` +
+    `awk -v s="socket:[$n]" '/^\\/proc\\//{split($0,a,"/"); q=a[3]} $NF==s {print q}' | sort -u); do ` +
+    `F=1; K=''; ` +
+    `while [ -n "$p" ] && [ "$p" -gt 1 ]; do ` +
+    `if tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q 'dev-server\\.sh '; then ` +
+    `kill -9 $K 2>/dev/null; echo "${SUPERVISED_RESTART_MARK} $K"; exit 0; fi; ` +
+    // Field 4 of /proc/<pid>/stat is the parent; strip through the comm field first, it can contain spaces.
+    `K="$p $K"; s=$(cat /proc/$p/stat 2>/dev/null) || break; s=\${s##*) }; set -- $s; p=$2; ` +
+    `done; done; done; [ -n "$F" ] && echo ${FOREIGN_LISTENER_MARK} || echo NO_LISTENER`
+  );
+}

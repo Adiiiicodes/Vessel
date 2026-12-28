@@ -183,6 +183,16 @@ describe('threads / runs SQL (mocked pool)', () => {
         expect(calls[0]!.params[2]).toBe('hi');
     });
 
+    it('listRecentMessages reads the NEWEST rows of one thread and hands them back oldest first', async () => {
+        // `listMessages` limits ascending, so on a long thread it returns the
+        // oldest rows — the wrong end for a recap of what was said last.
+        const { threads, calls } = makeRepo([{ id: 'newest' }, { id: 'older' }]);
+        const rows = await threads.listRecentMessages('t1', 5);
+        expect(flat(calls[0]!.sql)).toContain('WHERE thread_id = $1 ORDER BY created_at DESC LIMIT $2');
+        expect(calls[0]!.params).toEqual(['t1', 5]);
+        expect(rows.map((r) => r.id)).toEqual(['older', 'newest']);
+    });
+
     it('the shared thread CTE is spliced, not re-typed, at both call sites', async () => {
         const { projects, calls } = makeRepo([{ id: 'm1' }]);
         await projects.insertMessage({

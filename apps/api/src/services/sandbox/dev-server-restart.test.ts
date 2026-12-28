@@ -8,7 +8,19 @@
 // exactly once.
 
 import { describe, it, expect } from 'vitest';
-import { requiresDevServerRestart, ChangedFileTracker } from './dev-server-restart.js';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import {
+  requiresDevServerRestart,
+  ChangedFileTracker,
+  FOREIGN_LISTENER_MARK,
+  SUPERVISED_RESTART_MARK,
+  buildSupervisedRestartScript,
+} from './dev-server-restart.js';
 
 describe('requiresDevServerRestart — per-process targeting', () => {
   it('restarts the backend for ANY change under server/', () => {
@@ -174,5 +186,88 @@ describe('ChangedFileTracker', () => {
     t.observe('file_write', ev('/app/next.config.mjs'));
     expect(t.list()).toHaveLength(2);
     expect(t.truncated).toBe(true);
+  });
+});
+
+// The script reads /proc, so it is run for real against a real process tree: a
+// stand-in supervisor (same argv shape, same relaunch loop) over a real listener.
+describe.runIf(process.platform === 'linux')('buildSupervisedRestartScript', () => {
+  const freePort = (): Promise<number> =>
+    new Promise((resolve) => {
+      const s = createServer().listen(0, '127.0.0.1', () => {
+        const { port } = s.address() as { port: number };
+        s.close(() => resolve(port));
+      });
+    });
+  const sh = (cmd: string): Promise<string> =>
+    new Promise((resolve) => execFile('sh', ['-c', cmd], (_e, out) => resolve(out)));
+  const alive = (pid: number): boolean => {
+    try { process.kill(pid, 0); return true; } catch { return false; }
+  };
+  const until = async (ok: () => boolean): Promise<void> => {
+    for (let i = 0; i < 100 && !ok(); i++) await sleep(50);
+    expect(ok()).toBe(true);
+  };
+  const listenerJs = (port: number, pidFile: string): string =>
+    `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); require('net').createServer().listen(${port}, '127.0.0.1')`;
+
+  it('never contains the blanket kills that take the agent harness down', () => {
+    const script = buildSupervisedRestartScript(3000);
+    expect(script).not.toMatch(/pkill/);
+    expect(script).toContain(':0BB8');
+  });
+
+  it('kills only the supervised listener chain; the supervisor and a bystander node process survive, and the server comes back', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sup-restart-'));
+    const port = await freePort();
+    const pidFile = join(dir, 'pid');
+    const readPid = (): number => { try { return Number(readFileSync(pidFile, 'utf8')); } catch { return 0; } };
+    writeFileSync(join(dir, 'server.js'), listenerJs(port, pidFile));
+    // An intermediate `sh` that does NOT exec, like `sh -c "npm run dev"` → npm → next.
+    writeFileSync(join(dir, 'dev-server.sh'), `while true; do sh -c "node ${dir}/server.js; true" & wait $!; sleep 0.1; done\n`);
+    const procs: ChildProcess[] = [];
+    try {
+      const supervisor = spawn('sh', [join(dir, 'dev-server.sh'), dir], { detached: true, stdio: 'ignore' });
+      // Stands in for the agent harness: a node process the restart must not touch.
+      const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      procs.push(supervisor, bystander);
+      await until(() => readPid() > 0);
+      const first = readPid();
+      await until(() => alive(first));
+      await sleep(200); // let it bind
+
+      const out = await sh(buildSupervisedRestartScript(port));
+      expect(out).toContain(SUPERVISED_RESTART_MARK);
+      await until(() => !alive(first));
+      // Relaunched by the supervisor it left alone.
+      await until(() => readPid() !== first && alive(readPid()));
+      expect(alive(supervisor.pid as number)).toBe(true);
+      expect(alive(bystander.pid as number)).toBe(true);
+    } finally {
+      for (const p of procs) {
+        try { process.kill(-(p.pid as number), 'SIGKILL'); } catch { /* not a group leader */ }
+        p.kill('SIGKILL');
+      }
+      const last = readPid();
+      if (last) { try { process.kill(last, 'SIGKILL'); } catch { /* gone */ } }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('touches nothing when the listener is not under a supervisor: a server the platform does not run is not ours to bounce', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sup-restart-'));
+    const port = await freePort();
+    const pidFile = join(dir, 'pid');
+    const own = spawn(process.execPath, ['-e', listenerJs(port, pidFile)], { stdio: 'ignore' });
+    try {
+      await until(() => { try { return Number(readFileSync(pidFile, 'utf8')) > 0; } catch { return false; } });
+      await sleep(200);
+      expect((await sh(buildSupervisedRestartScript(port))).trim()).toBe(FOREIGN_LISTENER_MARK);
+      expect((await sh(buildSupervisedRestartScript(await freePort()))).trim()).toBe('NO_LISTENER');
+      expect(alive(own.pid as number)).toBe(true);
+    } finally {
+      own.kill('SIGKILL');
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

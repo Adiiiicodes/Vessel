@@ -9,8 +9,9 @@
 // later listens on bridgeIp:3000 inside the container; CoreService's
 // The host-side controller connects to that endpoint over the sandbox network.
 //
-// Profile / runtime flags can be opted out via empty-string env vars so
-// the unit test tier (and dev VPSes without gVisor installed) keep working.
+// Profile / runtime flags can be opted out via empty-string env vars, and a
+// layer that is configured but missing on the host is dropped by the isolation
+// probe (sandbox-isolation.ts) instead of failing every launch.
 
 import { agentPassword } from '../../utils/agent-auth.util.js';
 import { readFile } from 'node:fs/promises';
@@ -19,6 +20,15 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { AppConfig } from '../../config/index.js';
 import { AppError } from '@vessel/shared';
 import { buildOpencodeConfigContent } from '../controller/opencode-config.js';
+import { llmGatewayBase, llmGatewayToken } from '../llm-gateway/token.js';
+import { resolveContainerLimits } from './container-limits.js';
+import {
+  hostIsolationProbe,
+  probeSandboxIsolation,
+  type IsolationConfig,
+  type IsolationProbeDeps,
+  type SandboxIsolation,
+} from './sandbox-isolation.js';
 
 /**
  * In-container port of the SECOND dev server, used only by DUAL web+mobile
@@ -124,18 +134,77 @@ export function agentDataHome(opencodeDbPath: string): string {
 }
 
 export class ContainerLauncher {
+  /** The host's isolation layers, probed once per process (a layer that could not be asked stays as configured). */
+  private isolation: SandboxIsolation | null = null;
+  /** `llm_provider_key_in_container` is said once per process, not per launch. */
+  private warnedKeyInContainer = false;
+
   constructor(
     private readonly docker: Dockerode,
     private readonly config: AppConfig,
     private readonly log?: FastifyBaseLogger,
+    private readonly isolationProbe: IsolationProbeDeps = hostIsolationProbe(docker),
   ) {}
+
+  /**
+   * The isolation layers this host can apply (see sandbox-isolation.ts). Probed
+   * once and logged: `sandbox_isolation` at info with what is active, and
+   * `sandbox_isolation_layer_unavailable` at error for every configured layer the
+   * host lacks, so a host running without gVisor says so on its first launch.
+   * A layer the host could not be asked about (/info refused by the socket proxy,
+   * the AppArmor list unreadable from inside the API's container) keeps its
+   * configured value — create fails loudly if it is really missing, as before —
+   * and is named once in `sandbox_isolation_layer_unprobed`. That answer is
+   * cached too: re-asking a proxy that refuses /info on every launch only buys
+   * one refused call and one log line per launch.
+   */
+  async resolveIsolation(): Promise<SandboxIsolation> {
+    if (this.isolation) return this.isolation;
+    const d = this.config.docker;
+    const configured: IsolationConfig = {
+      gvisorRuntimeName: d.gvisorRuntimeName,
+      seccompProfilePath: d.seccompProfilePath,
+      apparmorProfileName: d.apparmorProfileName,
+    };
+    const probed = await probeSandboxIsolation(configured, this.isolationProbe);
+    if (probed.unprobed.length > 0) {
+      this.log?.warn(
+        { unprobed: probed.unprobed, configured },
+        `sandbox_isolation_layer_unprobed: ${probed.unprobed.join(', ')}`,
+      );
+    }
+    if (probed.unavailable.length > 0) {
+      this.log?.error(
+        { unavailable: probed.unavailable, configured, strict: d.isolationStrict },
+        `sandbox_isolation_layer_unavailable: ${probed.unavailable.join(', ')}`,
+      );
+    }
+    this.log?.info(
+      {
+        runtime: probed.gvisorRuntimeName || 'runc',
+        seccomp: probed.seccompProfilePath ? 'custom' : 'docker-default',
+        apparmor: probed.apparmorProfileName || 'docker-default',
+        unprobed: probed.unprobed,
+      },
+      'sandbox_isolation',
+    );
+    this.isolation = probed;
+    return probed;
+  }
 
   /**
    * Build the dockerode CreateContainerOptions. Exposed for unit-test
    * snapshotting; production callers use `launch()`.
    */
-  buildCreateOptions(spec: LaunchSpec, seccompJson?: string): Dockerode.ContainerCreateOptions {
+  buildCreateOptions(
+    spec: LaunchSpec,
+    seccompJson?: string,
+    /** What the probe says the host can apply. Omitted = the configured values, unprobed. */
+    isolation?: Pick<IsolationConfig, 'gvisorRuntimeName' | 'apparmorProfileName'>,
+  ): Dockerode.ContainerCreateOptions {
     const d = this.config.docker;
+    const runtimeName = isolation ? isolation.gvisorRuntimeName : d.gvisorRuntimeName;
+    const apparmorName = isolation ? isolation.apparmorProfileName : d.apparmorProfileName;
 
     // SecurityOpt list: no-new-privileges always, seccomp + apparmor only
     // when their profile paths are non-empty.
@@ -144,16 +213,17 @@ export class ContainerLauncher {
     if (seccompJson) {
       securityOpt.push(`seccomp=${seccompJson}`);
     }
-    if (d.apparmorProfileName) {
-      securityOpt.push(`apparmor=${d.apparmorProfileName}`);
+    if (apparmorName) {
+      securityOpt.push(`apparmor=${apparmorName}`);
     }
 
     const hostConfig: Dockerode.HostConfig = {
       // gVisor runtime — empty string lets Docker use its default. The B8
       // runbook installs runsc and patches /etc/docker/daemon.json so this
-      // value resolves; if missing on a host, container create will fail
-      // loud (which is the intended behavior in production).
-      ...(d.gvisorRuntimeName ? { Runtime: d.gvisorRuntimeName } : {}),
+      // value resolves; on a host without it launch() passes the PROBED value,
+      // which is blank, and logs `sandbox_isolation_layer_unavailable` instead
+      // of failing create (unless SANDBOX_ISOLATION_STRICT refuses the launch).
+      ...(runtimeName ? { Runtime: runtimeName } : {}),
       CapDrop: ['ALL'],
       // The PID-1 supervisor (entrypoint.sh) runs as root and setpriv's into each
       // engine's unprivileged uid (anton/dax/ic) to launch the always-on Anton,
@@ -171,6 +241,17 @@ export class ContainerLauncher {
       SecurityOpt: securityOpt,
       Memory: d.memoryLimit,
       CpuQuota: d.cpuQuota,
+      // A fork bomb or a swap storm is bounded by more than memory: PidsLimit,
+      // ulimits, MemorySwap == Memory (container-limits.ts; each tunable, 0
+      // disables). A disk fill is NOT bounded: fsize caps one file, not how many,
+      // and the workspace volume at /app has no quota (see container-limits.ts).
+      ...resolveContainerLimits(d),
+      // The agent inherits the container's stdout and runs as the same uid as
+      // tenant code, which can therefore write to it through /proc/<pid>/fd/1.
+      // dockerd stores that stream on the HOST, uncapped by default and outside
+      // the fsize ulimit (dockerd does the writing) — `yes > /proc/.../fd/1`
+      // would fill the host disk. Rotate it.
+      LogConfig: { Type: 'json-file', Config: { 'max-size': '10m', 'max-file': '3' } },
       // Attach to the sandbox network. The API is on it too, which is what makes
       // dialing a container bridge IP possible at all (ADR-0001).
       //
@@ -333,28 +414,46 @@ export class ContainerLauncher {
     // unread credential is still an exfiltratable one, and `env` inside a
     // workspace is not a privileged read.
 
-    // LLM provider key used by the in-container IC classifier (and the Anton/Dax
-    // engines on the IC-routing path). Passed through only when configured.
+    // THE PROVIDER KEY DOES NOT GO IN. The container gets a token only it can
+    // use, under the env name the sealed config tells the harness to read its
+    // key from, and the config's base URL is this API's LLM gateway, which holds
+    // the real key (services/llm-gateway). Everything in a workspace can read
+    // its environment — the user's terminal, their code, an npm postinstall —
+    // so the real key in here was the platform's provider account on offer to
+    // every tenant (audit 2026-12-28, item 4).
+    //
+    // With the gateway off, or unusable (no gateway URL set; no secret to mint from; published host
+    // ports, where the gateway cannot tell containers apart), the real key is
+    // injected as before and one warning says so.
+    //
     // `config.openrouter.apiKey/baseUrl` are already resolved to the LIVE ROUTE
-    // (app.config.ts), so these carry DeepInfra's key + endpoint when the toggle
-    // is on and os.environ overrides any baked .env.
-    if (this.config.openrouter.apiKey) {
-      env.push(`OPENROUTER_API_KEY=${this.config.openrouter.apiKey}`);
+    // (app.config.ts), so they are DeepInfra's when that toggle is on.
+    const gatewayBase = llmGatewayBase(this.config);
+    const gatewayToken = gatewayBase
+      ? llmGatewayToken(spec.containerId, this.config.internal.sharedSecret)
+      : null;
+    const realKey = this.config.openrouter.apiKey;
+    const providerKey = realKey ? (gatewayToken ?? realKey) : '';
+    if (realKey && !gatewayToken && !this.warnedKeyInContainer) {
+      this.warnedKeyInContainer = true;
+      this.log?.warn(
+        { op: 'llm_provider_key_in_container' },
+        'llm_provider_key_in_container: the LLM gateway is off or unusable, so workspace containers hold the real provider key',
+      );
+    }
+    if (providerKey) {
+      env.push(`OPENROUTER_API_KEY=${providerKey}`);
     }
     if (this.config.openrouter.baseUrl) {
       env.push(`OPENROUTER_BASE_URL=${this.config.openrouter.baseUrl}`);
     }
 
-    // The opencode harness reads its key through the AI SDK, and each SDK reads
-    // its OWN env var name — `@ai-sdk/deepinfra` calls `loadApiKey` with
-    // `environmentVariableName: 'DEEPINFRA_API_KEY'` (verified in the installed
-    // 2.0.41 package). So on the DeepInfra route the key has to arrive under
-    // THAT name; the OPENROUTER_API_KEY above is invisible to it, and the
-    // sealed config deliberately does not carry the secret inline. Pushed only
-    // on the DeepInfra route, so the container env is unchanged when the toggle
-    // is off.
-    if (this.config.llmRoute === 'deepinfra' && this.config.openrouter.apiKey) {
-      env.push(`DEEPINFRA_API_KEY=${this.config.openrouter.apiKey}`);
+    // The sealed config names DEEPINFRA_API_KEY as the env to read on the
+    // DeepInfra route, so the key (or token) has to arrive under THAT name; the
+    // OPENROUTER_API_KEY above is invisible to it. Pushed only on that route, so
+    // the container env is unchanged when the toggle is off.
+    if (this.config.llmRoute === 'deepinfra' && providerKey) {
+      env.push(`DEEPINFRA_API_KEY=${providerKey}`);
     }
 
     // ── Astra (opencode harness) container env (Astra migration, Astra_Plan §6) ──
@@ -371,6 +470,7 @@ export class ContainerLauncher {
         model: this.config.agent.model,
         smallModel: this.config.agent.smallModel,
         plannerModel: this.config.agent.plannerModel || undefined,
+        llmGatewayBase: gatewayToken && gatewayBase ? gatewayBase : undefined,
       })}`,
       `ASTRA_DB=${this.config.agent.opencodeDb}`,
       // THE UNDO HISTORY GOES ON THE VOLUME TOO.
@@ -433,6 +533,9 @@ export class ContainerLauncher {
     // Build NO_PROXY list for the egress proxy.
     if (d.egressProxyEnforced && d.egressProxy) {
       const noProxyHosts = ['localhost', '127.0.0.1', 'host.docker.internal'];
+      // The gateway checks the caller's own address; through Squid every
+      // container would arrive as Squid and be refused.
+      if (gatewayToken && gatewayBase) noProxyHosts.push(new URL(gatewayBase).hostname);
       env.push(
         `EGRESS_PROXY=${d.egressProxy}`,
         `HTTP_PROXY=${d.egressProxy}`,
@@ -451,10 +554,35 @@ export class ContainerLauncher {
    */
   async launch(spec: LaunchSpec): Promise<LaunchResult> {
     const started = Date.now();
-    const seccompJson = this.config.docker.seccompProfilePath
-      ? await readFile(this.config.docker.seccompProfilePath, 'utf-8')
-      : undefined;
-    const opts = this.buildCreateOptions(spec, seccompJson);
+    const strict = this.config.docker.isolationStrict;
+    const isolation = await this.resolveIsolation();
+    if (isolation.unavailable.length > 0 && strict) {
+      throw new AppError(
+        `Sandbox isolation layer(s) unavailable on this host: ${isolation.unavailable.join(', ')}; refusing to launch (SANDBOX_ISOLATION_STRICT)`,
+        { code: 'SANDBOX_ISOLATION_UNAVAILABLE', statusCode: 503 },
+      );
+    }
+    // The probe already blanked a path that does not exist. This catch is for
+    // what it cannot see — the file is there but unreadable, or it vanished
+    // since — so that neither turns into an ENOENT/EACCES on every launch.
+    let seccompJson: string | undefined;
+    if (isolation.seccompProfilePath) {
+      try {
+        seccompJson = await readFile(isolation.seccompProfilePath, 'utf-8');
+      } catch (err) {
+        if (strict) {
+          throw new AppError(
+            `Sandbox seccomp profile unreadable at ${isolation.seccompProfilePath}; refusing to launch (SANDBOX_ISOLATION_STRICT)`,
+            { code: 'SANDBOX_ISOLATION_UNAVAILABLE', statusCode: 503 },
+          );
+        }
+        this.log?.error(
+          { err, path: isolation.seccompProfilePath },
+          'sandbox_isolation_layer_unavailable: seccomp',
+        );
+      }
+    }
+    const opts = this.buildCreateOptions(spec, seccompJson, isolation);
     let containerId: string | null = null;
     try {
       const container = await this.docker.createContainer(opts);

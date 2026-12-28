@@ -1,5 +1,9 @@
 # Controller integration recipe (Phase-4 wiring)
 
+> Superseded 2026-12-28: this is the original recipe for wiring the opencode harness into core-services, kept as a
+> record. The agent is now `packages/astra`; its store is `ASTRA_DB=/app/.astra-engine/astra.db`, its env names are
+> `ASTRA_*`, and the pipeline it describes was split into `services/run`. See `docs/plans/2026-12-28-harness-swap.md`.
+
 Exact seam edits to make `core-services` drive Astra instead of Anton/Dax. All line
 refs are approximate — re-grep. Cross-ref `Astra plan/SEAMS.md`.
 

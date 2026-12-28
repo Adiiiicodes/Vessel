@@ -55,6 +55,22 @@ export const sandboxEnvSchema = {
   // seccomp / AppArmor profiles — B8 ships them. Empty string skips that flag.
   SECCOMP_PROFILE_PATH: Type.String({ default: '/etc/microdolphin/seccomp.json' }),
   APPARMOR_PROFILE_NAME: Type.String({ default: 'microdolphin' }),
+  // Probe-and-degrade is the default: a configured layer above that this host
+  // lacks is dropped with a `sandbox_isolation_layer_unavailable` error line and
+  // the launch goes ahead (sandbox-isolation.ts). 'true' refuses the launch
+  // instead — for hosts where running without a configured layer is not acceptable.
+  SANDBOX_ISOLATION_STRICT: Type.String({ default: 'false' }),
+  // Limits beyond memory and CPU (container-limits.ts). 0 switches one off.
+  // Max tasks (threads count) in the container — the fork-bomb bound.
+  SANDBOX_PIDS_LIMIT: Type.String({ default: '4096' }),
+  // Largest single file a process may write, in MiB.
+  SANDBOX_FSIZE_LIMIT_MB: Type.String({ default: '4096' }),
+  // Open files per process. 0 = the daemon default.
+  SANDBOX_NOFILE_LIMIT: Type.String({ default: '65536' }),
+  // Size of the container's writable layer, e.g. `10G`. Empty = none. Opt-in:
+  // Docker REJECTS container creation when the storage driver cannot enforce it
+  // (overlay2 on xfs with pquota), so set it only after `docker info` shows that.
+  SANDBOX_DISK_QUOTA: Type.String({ default: '' }),
   // Reachable URL for the sandbox -> API callback path
   CORE_SERVICES_URL: Type.String({ default: 'http://host.docker.internal:3000' }),
   // Warm container pool (V2 — Postgres-backed; B1)

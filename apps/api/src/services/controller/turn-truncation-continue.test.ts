@@ -50,10 +50,10 @@ function fakeClient(reasons: string[], sent: Sent, texts?: string[]): OpencodeCl
   let handler: ((ev: AstraEvent) => void) | undefined;
   let turn = 0;
   /**
-   * The assistant messages this session has produced, NEWEST FIRST — which is
-   * the order `GET /session/:id/message?limit=N` returns them in
-   * (`MessageV2.page` orders by `time_created DESC`). The async prompt returns
-   * 204 and no body, so this is where a turn's prose comes from now.
+   * The assistant messages this session has produced, in the order they were
+   * said — which is the order `GET /session/:id/message?limit=N` returns them
+   * in (the harness answers `all.slice(-limit)`). The async prompt returns 204
+   * and no body, so this is where a turn's prose comes from now.
    */
   const messages: Array<{ info: unknown; parts: unknown }> = [];
   return {
@@ -75,12 +75,12 @@ function fakeClient(reasons: string[], sent: Sent, texts?: string[]): OpencodeCl
       const text = texts?.[Math.min(turn, texts.length - 1)] ?? '';
       turn++;
       sent.prompts.push(prompt);
-      messages.unshift({ info: { role: 'assistant' }, parts: [{ type: 'text', text }] });
+      messages.push({ info: { role: 'assistant' }, parts: [{ type: 'text', text }] });
       for (const ev of script(reason)) handler?.(ev);
       return { status: 204 };
     },
     async listMessages(_sessionId: string, limit = 4) {
-      return messages.slice(0, limit);
+      return messages.slice(-limit);
     },
     async abort() {},
     async isIdle() {
@@ -182,6 +182,8 @@ describe('a turn cut off by the output cap is continued, not reported clean', ()
     });
     expect(res.text).toContain('<<<SUMMARY>>>');
     expect(res.text).toContain('<<<PLAN>>>');
+    // in the order they were said: the receipt list is chronological
+    expect(res.text.indexOf('<<<SUMMARY>>>')).toBeLessThan(res.text.indexOf('<<<PLAN>>>'));
   });
 
   it('meters every continuation into the same turn, so the spend cap still binds', async () => {

@@ -77,6 +77,13 @@ export interface AstraConfigInput {
   smallModel: string;
   /** Optional strong planner model (hybrid policy). Omit for pure-DeepSeek. */
   plannerModel?: string | undefined;
+  /**
+   * `<api>/internal/agent-llm` as reachable FROM the sandbox network. When set,
+   * the provider's base URL is the host's LLM gateway instead of the provider,
+   * and the env name below carries the container's gateway token rather than
+   * the real key (services/llm-gateway). Omit for a direct call with a real key.
+   */
+  llmGatewayBase?: string | undefined;
 }
 
 /**
@@ -92,7 +99,7 @@ export interface AstraConfigInput {
  * here — the OpenRouter SDK reads it from the injected OPENROUTER_API_KEY env, so
  * the secret never enters the config string.
  */
-const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
+export const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
 // The harness (packages/astra) ships three provider packages and OpenRouter's own is
 // not one of them. OpenRouter speaks the OpenAI chat-completions wire format, so it
 // is driven through the generic package; `options.provider` (upstream pinning) is
@@ -273,6 +280,45 @@ function modelKey(ref: string): string {
 }
 
 /**
+ * The read-only agent a thread's question turn runs as (`thread-policy.ts`).
+ *
+ * WHY NOT `plan`, which is what question turns ran as until now. `plan` is
+ * read-only by its NATIVE rules, and the harness assembles an agent's rules as
+ * `defaults ++ native ++ top-level config permission ++ config agent permission`
+ * (packages/astra/src/agents/table.ts), last match wins. The top-level
+ * `edit: 'allow'` below therefore lands AFTER plan's `edit: deny` and beats it:
+ * a "read-only" question turn could edit, and always could run bash. Only the
+ * per-agent block merges after the top-level one, so that is where a rule has
+ * to be for the sealed config's own `allow` not to undo it.
+ */
+export const ANSWER_AGENT = 'answer';
+
+/**
+ * What {@link ANSWER_AGENT} may not do. Prompt text is not a safety boundary,
+ * so every tool that can change the workspace is denied by rule — and a tool
+ * whose last matching rule is a blanket deny is not even shown to the model.
+ *
+ *   edit      — write, edit, patch and the multi-file tools all ask as `edit`.
+ *   bash      — ALL of it. A pattern list of "safe" commands is one `>` or one
+ *               `node -e` away from a write; read, grep, glob and list are
+ *               their own tools and stay allowed.
+ *   task      — a subagent runs under ITS OWN agent rules (`general` can edit,
+ *               `explore` has bash), so leaving this open hands back everything
+ *               the two lines above took away.
+ *   webfetch  — as everywhere; the egress wall is the real boundary.
+ *   question / plan_enter — a question turn answers, it does not interview the
+ *               user or switch itself into a mode that can build.
+ */
+export const ANSWER_AGENT_PERMISSION = {
+  edit: 'deny',
+  bash: 'deny',
+  task: 'deny',
+  webfetch: 'deny',
+  question: 'deny',
+  plan_enter: 'deny',
+} as const;
+
+/**
  * Which model ref an opencode agent runs — the ONE statement of that rule.
  *
  * `buildOpencodeConfig` writes it into the harness config, and `session.ts` reads
@@ -288,7 +334,8 @@ export function modelForAgent(
   agent: string | undefined,
   refs: { model: string; plannerModel?: string | undefined },
 ): string {
-  if (agent === 'plan' && refs.plannerModel) return refs.plannerModel;
+  // `answer` reads and reasons like `plan` does, and runs the same model.
+  if ((agent === 'plan' || agent === ANSWER_AGENT) && refs.plannerModel) return refs.plannerModel;
   return refs.model;
 }
 
@@ -311,7 +358,13 @@ export function buildOpencodeConfig(
 ): Record<string, unknown> {
   const deepinfra = isDeepinfraRoute(env);
   const providerId = deepinfra ? DEEPINFRA_PROVIDER_ID : 'openrouter';
-  const baseUrl = deepinfra ? DEEPINFRA_ENGINE_BASE_URL : OPENROUTER_BASE_URL;
+  // Through the gateway the SDK still appends `/chat/completions`; the gateway
+  // re-roots that onto the same pinned provider URL (llm-gateway.routes.ts).
+  const baseUrl = input.llmGatewayBase
+    ? `${input.llmGatewayBase}/${providerId}`
+    : deepinfra
+      ? DEEPINFRA_ENGINE_BASE_URL
+      : OPENROUTER_BASE_URL;
   const sdkPackage = deepinfra ? OPENAI_COMPATIBLE_SDK_PACKAGE : OPENROUTER_SDK_PACKAGE;
   // The harness reads a provider's key from the env names listed here; it has no
   // built-in table of them (opencode did).
@@ -370,6 +423,17 @@ export function buildOpencodeConfig(
   const agent: Record<string, unknown> = {
     build: { model },
     ...(plannerModel ? { plan: { model: plannerModel } } : {}),
+    // `mode: 'primary'` + `hidden` are load-bearing: a config agent the harness
+    // has never heard of defaults to `mode: 'all'`, which lists it in the task
+    // tool's description as a subagent the build agent may spawn. The model is
+    // pinned for the same reason `build`'s is — see above — and through
+    // `modelForAgent`, so the ledger prices the turn as what ran.
+    [ANSWER_AGENT]: {
+      model: modelForAgent(ANSWER_AGENT, { model, plannerModel }),
+      mode: 'primary',
+      hidden: true,
+      permission: ANSWER_AGENT_PERMISSION,
+    },
   };
   return {
     $schema: 'https://opencode.ai/config.json',
@@ -407,12 +471,10 @@ export function buildOpencodeConfig(
         // (OPENROUTER_API_KEY / DEEPINFRA_API_KEY), injected by the container
         // launcher, so the secret never enters this config string.
         //
-        // > [!warning] The DeepInfra base URL deliberately has NO `/openai`
-        // > suffix. `@ai-sdk/deepinfra` builds every request as
-        // > `${baseURL}/openai${path}`, so adding it here yields
-        // > `/v1/openai/openai/chat/completions` and 404s every turn. The
-        // > host-side side-call client uses the `/openai` form because it appends
-        // > `/chat/completions` itself. See llm-routing.ts.
+        // > [!warning] The DeepInfra base URL ENDS IN `/openai`. The generic
+        // > `@ai-sdk/openai-compatible` package calls `${api}/chat/completions`
+        // > and adds nothing; the `/openai` that `@ai-sdk/deepinfra` appended
+        // > left with that package. See llm-routing.ts.
         npm: sdkPackage,
         api: baseUrl,
         env: [keyEnv],

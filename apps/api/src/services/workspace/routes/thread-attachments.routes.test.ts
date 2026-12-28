@@ -43,7 +43,7 @@ const threadsApi = {
   insertMessage: vi.fn(),
   getAgentSessionFor: vi.fn(),
 };
-const runsApi = { findById: vi.fn(), latestForThread: vi.fn() };
+const runsApi = { findById: vi.fn(), latestForThread: vi.fn(), latestForWorkspace: vi.fn() };
 vi.mock('../thread.repository.js', () => ({
   ThreadsRepository: vi.fn().mockImplementation(() => threadsApi),
 }));
@@ -316,6 +316,7 @@ beforeEach(() => {
   threadsApi.findById.mockResolvedValue({ id: THREAD_ID, workspace_id: WORKSPACE_ID });
   threadsApi.insertMessage.mockResolvedValue({ id: 'msg-1' });
   runsApi.latestForThread.mockResolvedValue(null);
+  runsApi.latestForWorkspace.mockResolvedValue(null);
   runThreadTurnMock.mockResolvedValue({});
   storage.downloadAssetBuffer.mockResolvedValue(Buffer.from('PNGBYTES'));
 });
