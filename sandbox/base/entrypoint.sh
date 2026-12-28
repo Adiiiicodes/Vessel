@@ -1,13 +1,13 @@
 #!/bin/sh
 # entrypoint.sh — supervisor for the warm Vessel agent container (run under tini).
-# Starts `opencode serve` (dropped to the unprivileged `vessel` user) and keeps the
+# Starts the agent harness (agent-server.sh, dropped to the unprivileged `vessel` user) and keeps the
 # container warm. gVisor + cap-drop + Squid egress allowlist are the isolation
 # boundary (this uid drop is defense-in-depth). If the server dies, restart it so
 # the pool slot stays live.
 #
 # Supervise with `wait`, NOT a `kill -0` poll. The old poll fired a false
 # "exited" almost immediately (a race in how the setpriv→server.sh→bun exec
-# chain settled), so it spawned a SECOND serve while the first was still healthy
+# chain settled — the harness ran on Bun then), so it spawned a SECOND serve while the first was still healthy
 # and bound to the port — the duplicate then died with EADDRINUSE ("ServeError")
 # on a tight 5s loop, spamming logs and burning CPU forever. `wait "$PID"` blocks
 # until that exact child truly exits, so a healthy server is never restarted and

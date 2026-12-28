@@ -346,7 +346,8 @@ jobs:
       # `sandbox/templates` alongside its own directory, so a `sandbox/base`
       # context cannot see them and the build dies on the first COPY it cannot
       # resolve: `"/sandbox/base/pkg-shim.sh": not found`. T117 built the
-      # corrected form on this host — 12 minutes, EXIT=0.
+      # corrected form on this host — 12 minutes, EXIT=0 (timed on the previous
+      # harness's image; not re-timed since the swap to packages/astra).
       # `sandbox/base/Dockerfile.dockerignore` is why one root can serve both
       # this image and the api image, which want opposite things from it (the
       # root `.dockerignore` excludes `sandbox/`, which is most of this image).

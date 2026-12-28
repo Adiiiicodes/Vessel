@@ -1,16 +1,19 @@
 # syntax=docker/dockerfile:1.7
 # ─────────────────────────────────────────────────────────────────────────────
-# Vessel agent sandbox-base image — runs the VENDORED, EDITABLE harness source (Bun).
+# Vessel agent sandbox-base image — runs the agent harness, packages/astra, on Node 24.
 #
-# Build context is core-services-v2/ (needs both Vessel agent/ = the vendored harness and
-# sandbox/base/ = boot scripts + resources). See .dockerignore.
-#   docker build -t microdolphin/sandbox-base:latest -f sandbox/base/Dockerfile .
-#   (run from core-services-v2/)
+# Build context is the REPOSITORY ROOT (needs packages/astra = the harness, the
+# workspace manifests for its lockfile install, and sandbox/ = boot scripts +
+# resources). See sandbox/base/Dockerfile.dockerignore.
+#   docker build -t vessel/sandbox-base:dev -f sandbox/base/Dockerfile .
+#   (run from the repository root)
 #
-# The harness is `core-services-v2/Vessel agent/` — the cherry-picked opencode subset we
-# own and extend (multi-agent later). It runs from source via Bun (not a binary),
-# so edits/new features are live. Node stays the core-services runtime; they meet
-# over HTTP. gVisor + cap-drop + Squid egress allowlist remain the isolation wall.
+# The harness is v2's in-house one, extended here with the routes the
+# workbench uses (docs/plans/2026-12-28-harness-swap.md). It replaced a vendored
+# opencode tree that ran from source on Bun; this one is compiled by tsc in the
+# agent-build stage below and run by plain Node. The API (Node 20) and the hub
+# meet it over HTTP. gVisor + cap-drop + Squid egress allowlist remain the
+# isolation wall.
 # ─────────────────────────────────────────────────────────────────────────────
 
 # ── agent-build: the harness, from packages/astra ────────────────────────────
@@ -82,7 +85,9 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*; \
     command -v chromium || command -v chromium-browser
 
-# Bun — the harness runtime (the vendored Vessel agent source runs on Bun).
+# Bun — no longer the harness runtime (the harness is plain Node, see the
+# agent-build stage). Still installed because the tool check below and the
+# install shims name it: a workspace whose scripts call `bun` must find one.
 ARG BUN_VERSION=1.3.14
 # Assert the image contains the tools its OWN code calls, and fail the build if
 # not. This inverts what was here: the source asserted python3 was ABSENT while
@@ -143,7 +148,7 @@ RUN set -eux; \
 
 # ── /opt/resources/skills: world-readable skill guides (SKILL.md) ─────────────
 # A cheap layer AFTER the template bake so editing a skill rebuilds in seconds.
-# The ui-ux-design skill is injected into every session via opencode `instructions`.
+# The ui-ux-design skill is injected into every session via the sealed config's `instructions`.
 COPY sandbox/skills /opt/resources/skills
 RUN chown -R root:root /opt/resources/skills && chmod -R a+rX /opt/resources/skills
 

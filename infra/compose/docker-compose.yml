@@ -161,8 +161,13 @@ services:
   # the prune endpoints. INFO and EVENTS are denied too, and those two are the
   # ones upstream would have left on: /info enumerates the host kernel, the
   # runtimes, the registries and every container on the box, and /events is a
-  # live feed of what the machine is doing. `grep -rn "getEvents\|docker.info"
-  # apps/` finds nothing — none of the denied set appears anywhere in apps/.
+  # live feed of what the machine is doing. ONE caller of the denied set exists:
+  # the sandbox isolation probe (apps/api/src/services/sandbox/
+  # sandbox-isolation.ts) asks `docker.info()` which runtimes the daemon has.
+  # Through this proxy that is refused, and the probe treats the refusal as
+  # "cannot be asked" rather than failing — so INFO stays 0, and a configured
+  # runtime (gVisor) goes unverified in this stack instead of /info being opened
+  # to prove it. `getEvents` appears nowhere in apps/.
   #
   # ALLOW_START / ALLOW_STOP / ALLOW_RESTARTS stay 0 and are NOT the same
   # question: those are upstream's escape hatch for granting start/stop while
@@ -339,6 +344,15 @@ services:
       # even though the hop from Caddy to the proxy is plain http.
       PREVIEW_PUBLIC_SCHEME: "https"
       CORE_SERVICES_URL: http://host.docker.internal:3000
+      # Turns the agent's LLM gateway ON (services/llm-gateway): with this set, a
+      # workspace container is sealed with a per-container token and this URL
+      # instead of the provider key. It is the API as a SANDBOX reaches it — the
+      # `api` service name on vessel_sandbox, which this service joins below —
+      # and NOT host.docker.internal like the line above: the gateway only
+      # honours a token sent from that container's own bridge address, and a
+      # call that went via the host gateway arrives from Docker's address
+      # instead and is refused. Blank it to hand containers the real key again.
+      VESSEL_AGENT_LLM_GATEWAY_URL: http://api:3000
       # The BROWSER's origin, and it is https because that is what the edge
       # serves app.vessel.localhost as. The repository .env says
       # `http://app.vessel.localhost`, which no browser ever sends: every XHR

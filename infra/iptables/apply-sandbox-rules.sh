@@ -3,6 +3,9 @@ set -eu
 
 SQUID_IP="${SQUID_IP:-172.31.0.2}"
 HOST_BRIDGE_IP="${HOST_BRIDGE_IP:-172.31.0.1}"
+# The API container's address on the sandbox network. No default: compose does
+# not pin it, so it has to be passed by whoever runs this (see the rule below).
+API_SANDBOX_IP="${API_SANDBOX_IP:-}"
 
 # Install iptables if the base image doesn't have it
 if ! command -v iptables >/dev/null 2>&1; then
@@ -47,6 +50,30 @@ iptables -A MICRODOLPHIN_SANDBOX_EGRESS \
 # Allow callback to core-services running on the host
 iptables -A MICRODOLPHIN_SANDBOX_EGRESS \
     -p tcp -d "$HOST_BRIDGE_IP" --dport 3000 -j ACCEPT
+
+# Allow the agent's model calls to the API's LLM gateway (/internal/agent-llm,
+# apps/api/src/services/llm-gateway). With the gateway on, a sandbox holds no
+# provider key and http://api:3000 is the only way it can reach a model; without
+# this rule every call times out and a turn ends having made no LLM call at all
+# (v2 hit exactly that on its host-bridge equivalent, 2026-10-18).
+#
+# Unlike v2, Vessel's API is a CONTAINER on this bridge, not the host, so
+# the destination is that container's address and the packet is FORWARDed
+# (bridge netfilter) — no INPUT rule is needed. Port 3000 on that one address
+# and nothing else: not the preview proxy on 3100, not any other member of the
+# network.
+#
+# NOT RUN TODAY: the compose stack has no net-init service, so nothing applies
+# this script (docs/audit-2026-12-28.md). When it is wired in, pin the api
+# service's ipv4_address on vessel_sandbox and pass it as API_SANDBOX_IP. Left
+# unset the rule is skipped, loudly — an ACCEPT with no destination would open
+# port 3000 on every sandbox to every other.
+if [ -n "$API_SANDBOX_IP" ]; then
+    iptables -A MICRODOLPHIN_SANDBOX_EGRESS \
+        -p tcp -d "$API_SANDBOX_IP" --dport 3000 -j ACCEPT
+else
+    echo "WARNING: API_SANDBOX_IP is unset, so sandboxes cannot reach the LLM gateway (api:3000); model calls will fail if VESSEL_AGENT_LLM_GATEWAY_URL is set." >&2
+fi
 
 # Allow DNS via host resolver
 iptables -A MICRODOLPHIN_SANDBOX_EGRESS \

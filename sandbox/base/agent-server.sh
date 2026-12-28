@@ -1,23 +1,25 @@
 #!/bin/sh
-# agent-server.sh — start Vessel agent (opencode serve) as the always-on in-container
-# HTTP service the Controller drives. Replaces anton-server.sh / dax-server.sh.
+# agent-server.sh — start the Vessel agent (packages/astra, `node dist/main.js
+# serve`) as the always-on in-container HTTP service the API and the hub drive.
 #
-# The warm-pool model: this runs at container boot and stays up; core-services
-# drives each generation by POSTing to http://<bridgeIp>:<VESSEL_AGENT_PORT>
-# (V1: POST /session + /session/:id/message). Per-request scoping is via the
-# ?directory= query, so one server serves every project dir under /app.
+# The warm-pool model: this runs at container boot and stays up; the API drives
+# each turn by POSTing to http://<bridgeIp>:<VESSEL_AGENT_PORT>
+# (POST /session + /session/:id/prompt_async, then GET /event). Per-request
+# scoping is via the ?directory= query; without it the server uses its cwd,
+# which the `cd` below makes /app.
 #
 # Config + creds arrive as CONTAINER ENV injected by container-launcher.ts
-# (OPENCODE_CONFIG_CONTENT = the sealed config, OPENROUTER_API_KEY, OPENCODE_DB
-# absolute, OPENCODE_DISABLE_* flags). We only pick the port + workspace here.
+# (ASTRA_CONFIG_CONTENT = the sealed config, ASTRA_SERVER_PASSWORD, ASTRA_DB
+# absolute, ASTRA_FEATURES, OPENROUTER_API_KEY). We only pick the port +
+# workspace here.
 set -eu
 
 PORT="${VESSEL_AGENT_PORT:-8000}"
 WORKDIR="${VESSEL_AGENT_WORKDIR:-/app}"
 
 # setpriv drops us to the `vessel` uid but does NOT reset HOME (it stays /root,
-# inherited from the entrypoint), so opencode would try to mkdir its XDG data dir
-# under /root and fail EACCES. Pin HOME + the XDG dirs to writable vessel locations,
+# inherited from the entrypoint), so anything that resolves a per-user directory
+# would try to mkdir under /root and fail EACCES. Pin HOME + the XDG dirs to writable vessel locations,
 # and put the session DB at an absolute path inside /app so it rides the volume.
 export HOME=/home/vessel
 export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
