@@ -67,9 +67,9 @@ describe('rates match what OpenRouter publishes', () => {
   // Copied from GET https://openrouter.ai/api/v1/models on 2026-08-03. If these
   // fail, OpenRouter changed its prices and the table needs refreshing — that
   // is the point.
-  it('deepseek-v4-pro input and output are the published per-token rates', () => {
-    expect(RATES[PRO]!.input).toBe(0.000000435);
-    expect(RATES[PRO]!.output).toBe(0.00000087);
+  it('deepseek-v4-pro is priced at the dearer of its two pinned hosts (DeepInfra fp8)', () => {
+    expect(RATES[PRO]!.input).toBe(0.0000013);
+    expect(RATES[PRO]!.output).toBe(0.0000026);
   });
 
   it('deepseek-v4-flash matches the published rates, which BOTH old tables missed', () => {
@@ -112,8 +112,9 @@ describe('what the real generation should have cost', () => {
   it('prices the observed run far above the $0.239 the ledger recorded', () => {
     // Old table: input 0.000000435, output 0.00000087, cacheRead 0.0000000435,
     // cacheWrite 0.000000435 ⇒ $0.238758, which is what production stored.
-    expect(priced).toBeGreaterThan(1.0);
-    expect(priced).toBeLessThan(1.5);
+    // At today's pinned-host rate ($1.30/M input) it is ~$3.89.
+    expect(priced).toBeGreaterThan(3.5);
+    expect(priced).toBeLessThan(4.5);
   });
 
   it('is the honest arithmetic: every prompt token at the input rate', () => {
@@ -162,11 +163,10 @@ describe('DeepInfra rates', () => {
     expect(rateFor(DI_FLASH).known).toBe(true);
   });
 
-  it('is measurably MORE expensive on input than OpenRouter, which is the point of measuring it', () => {
+  it('carries its own measured rate, not the OpenRouter one', () => {
     // DeepInfra V4-Pro input is ~3x OpenRouter's. Carrying the OpenRouter number
     // over would under-report every run by that factor.
     expect(rateFor(DI_PRO).rate.input).toBeCloseTo(0.000001305, 12);
-    expect(rateFor(DI_PRO).rate.input).toBeGreaterThan(rateFor(PRO).rate.input * 2.5);
     expect(rateFor(DI_PRO).rate.output).toBeCloseTo(0.0000026, 12);
   });
 

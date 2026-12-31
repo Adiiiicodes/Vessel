@@ -131,7 +131,10 @@ describe('flag off — the OpenRouter path is exactly what shipped', () => {
     const body = sentBody(bodies[0]!);
     // The two OpenRouter-only fields that must survive on this path.
     expect(body.usage).toEqual({ include: true });
-    expect(body.provider).toEqual({ order: ['deepseek', 'streamlake'], allow_fallbacks: false });
+    expect(body.provider).toEqual({
+      order: ['siliconflow/fp8', 'deepinfra/fp8'],
+      allow_fallbacks: false,
+    });
   });
 
   it('records OpenRouter provider truth off the response', async () => {

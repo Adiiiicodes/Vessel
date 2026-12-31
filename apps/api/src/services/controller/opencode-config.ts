@@ -255,6 +255,9 @@ const MODEL_PRICING = PRICING_PER_MILLION;
  * listed endpoint for v4-flash, where first-party does not appear at all;
  * keeping "deepseek" first there is harmless.
  *
+ * UPDATE 2026-12-31: neither host lists v4-pro any more, so v4-pro has its own
+ * order (SiliconFlow, then DeepInfra fp8) in DEEPSEEK_MODEL_PROVIDER_ORDER.
+ *
  * > [!warning] Accepted trade-off. `allow_fallbacks:false` means that if BOTH
  * > DeepSeek (account-blocked today) and StreamLake are down, these calls FAIL
  * > rather than silently landing on an 8-27× more expensive host. That is the

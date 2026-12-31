@@ -132,7 +132,8 @@ describe('spend-watchdog pricing', () => {
       { input: 12699, output: 152, reasoning: 15, cache: { read: 0, write: 0 } },
       rate,
     );
-    expect(cost).toBeCloseTo(0.005669355, 8);
+    // 12699 × $1.30/M + (152+15) × $2.60/M, at the 2026-12-31 v4-pro rate.
+    expect(cost).toBeCloseTo(0.0169429, 8);
   });
 
   it('fails closed on an unknown model (expensive default)', () => {

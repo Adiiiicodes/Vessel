@@ -164,16 +164,17 @@ describe('DeepInfra route attribution', () => {
     expect(res.calls[0]!.model).toBe('deepseek-ai/DeepSeek-V4-Pro');
   });
 
-  it('prices the turn at DeepInfra rates, which are ~3x OpenRouter on input', async () => {
+  it('prices the turn at DeepInfra rates, not the OpenRouter rates', async () => {
     const routed = await runRouted();
     // The flag is process-wide, so it has to come back OFF before the baseline
     // run — otherwise both sides price identically and the test passes on a
     // tautology.
     delete process.env['DEEPINFRA_ENABLED'];
     const openrouter = await runTurn({ model: BUILD_MODEL }, {});
-    // 1000 input + 50 output tokens (SCRIPT), so this is dominated by the input
-    // rate: 0.000001305 vs 0.000000435.
-    expect(routed.calls[0]!.costUsd).toBeGreaterThan(openrouter.calls[0]!.costUsd * 2.5);
+    // 1000 input + 50 output tokens (SCRIPT): DeepInfra 1000×1.305e-6 + 50×2.6e-6,
+    // OpenRouter v4-pro 1000×1.3e-6 + 50×2.6e-6. Close, but each from its own key.
+    expect(routed.calls[0]!.costUsd).toBeCloseTo(0.001435, 9);
+    expect(openrouter.calls[0]!.costUsd).toBeCloseTo(0.00143, 9);
     expect(routed.spentUsd).toBe(routed.calls[0]!.costUsd);
   });
 

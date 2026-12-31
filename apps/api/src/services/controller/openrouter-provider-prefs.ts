@@ -32,6 +32,19 @@
  */
 export const DEEPSEEK_PROVIDER_ORDER = ['deepseek', 'streamlake'] as const;
 
+/**
+ * Per-model overrides of DEEPSEEK_PROVIDER_ORDER, keyed by the model segment.
+ *
+ * v4-pro: neither deepseek nor streamlake listed it on 2026-12-31, so the pin
+ * 404'd every turn. Re-pinned to the two cheapest live hosts (SiliconFlow
+ * $0.90/$1.70 per 1M, DeepInfra fp8 $1.30/$2.60). The `/fp8` variant tags keep
+ * DeepInfra's `priority` tier ($1.95/$3.90) out. model-pricing.ts prices v4-pro
+ * at the DEARER of the two, so the meter never under-counts.
+ */
+export const DEEPSEEK_MODEL_PROVIDER_ORDER: Record<string, readonly string[]> = {
+  'deepseek-v4-pro': ['siliconflow/fp8', 'deepinfra/fp8'],
+};
+
 /** True for slugs served by the DeepSeek vendor (`deepseek/deepseek-v4-pro`). */
 export function isDeepseekModel(modelSlug: string): boolean {
   return vendorOf(modelSlug) === 'deepseek';
@@ -57,7 +70,9 @@ export function openrouterProviderPrefs(modelSlug: string): Record<string, unkno
   const vendor = vendorOf(modelSlug);
   if (!vendor) return { allow_fallbacks: true };
   if (vendor === 'deepseek') {
-    return { order: [...DEEPSEEK_PROVIDER_ORDER], allow_fallbacks: false };
+    const model = modelSlug.split('/').pop() ?? '';
+    const order = DEEPSEEK_MODEL_PROVIDER_ORDER[model] ?? DEEPSEEK_PROVIDER_ORDER;
+    return { order: [...order], allow_fallbacks: false };
   }
   return { order: [vendor], allow_fallbacks: true };
 }

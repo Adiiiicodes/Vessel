@@ -63,15 +63,20 @@ describe('buildOpencodeConfig (sealed harness config)', () => {
   // $0.435/M, and 27× worse on cache reads), and a $2.02 generation reconciles
   // against GMICloud at full rate. The pin has to name a provider that can
   // actually serve, and fallbacks have to be OFF or the pin means nothing.
-  it('pins deepseek models to deepseek→streamlake with fallbacks OFF', () => {
+  it('pins deepseek models to measured hosts with fallbacks OFF', () => {
     const provider = cfg['provider'] as {
       openrouter: { models: Record<string, { options?: { provider?: Record<string, unknown> } }> };
     };
-    for (const slug of ['deepseek/deepseek-v4-pro', 'deepseek/deepseek-v4-flash']) {
-      const prefs = provider.openrouter.models[slug]!.options!.provider!;
+    const expected: Record<string, string[]> = {
+      // v4-pro: deepseek/streamlake stopped listing it (2026-12-31).
+      'deepseek/deepseek-v4-pro': ['siliconflow/fp8', 'deepinfra/fp8'],
       // Order is tried in sequence: first-party takes over automatically the
       // moment the account-level exclusion is lifted, with no code change.
-      expect(prefs['order']).toEqual(['deepseek', 'streamlake']);
+      'deepseek/deepseek-v4-flash': ['deepseek', 'streamlake'],
+    };
+    for (const [slug, order] of Object.entries(expected)) {
+      const prefs = provider.openrouter.models[slug]!.options!.provider!;
+      expect(prefs['order']).toEqual(order);
       // OFF is the whole point — with it on, an unroutable first entry is
       // silently skipped and the request lands on an 8-27× more expensive host.
       // Accepted trade-off: both upstreams down ⇒ hard failure, not a silent bill.
@@ -440,7 +445,7 @@ describe('flag off ⇒ the emitted config is byte-identical to what shipped', ()
     // local price table a true statement about OpenRouter.
     const prefs = provider.openrouter.models['deepseek/deepseek-v4-pro']!.options!.provider!;
     expect(prefs['allow_fallbacks']).toBe(false);
-    expect(prefs['order']).toEqual(['deepseek', 'streamlake']);
+    expect(prefs['order']).toEqual(['siliconflow/fp8', 'deepinfra/fp8']);
     expect(cfg['disabled_providers']).toContain('deepinfra');
   });
 });

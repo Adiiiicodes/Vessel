@@ -107,10 +107,12 @@ interface PublishedPricing {
  * conversions are what went wrong last time.
  */
 const PUBLISHED: Record<string, PublishedPricing> = {
+  // Re-priced 2026-12-31 to the dearer of its two pinned hosts (DeepInfra fp8;
+  // SiliconFlow is $0.90/$1.70) — see DEEPSEEK_MODEL_PROVIDER_ORDER.
   'openrouter/deepseek/deepseek-v4-pro': {
-    input: 0.000000435,
-    output: 0.00000087,
-    publishedCacheRead: 0.000000003625,
+    input: 0.0000013,
+    output: 0.0000026,
+    publishedCacheRead: 0.0000001,
     cacheReadVerified: false,
     publishedCacheWrite: null,
   },

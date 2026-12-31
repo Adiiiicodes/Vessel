@@ -253,12 +253,12 @@ describe('runAstraOverHttp with child-session events', () => {
   it('lets the spend cap see the child spend and trip on it', async () => {
     // The parent alone is under the cap; parent + subagent is over it. Before the
     // fix this run billed past the cap without the watchdog ever firing.
-    const parentOnly = await runAstraOverHttp(spec({ maxSpendUsd: 0.6 }), {
+    const parentOnly = await runAstraOverHttp(spec({ maxSpendUsd: 2.0 }), {
       makeClient: () => fakeClient([stepEvent('ses_parent', 1_000_000), PARENT_IDLE]),
     });
     expect(parentOnly.spendCapped).toBe(false);
 
-    const withChild = await runAstraOverHttp(spec({ maxSpendUsd: 0.6 }), {
+    const withChild = await runAstraOverHttp(spec({ maxSpendUsd: 2.0 }), {
       makeClient: () =>
         fakeClient([
           stepEvent('ses_parent', 1_000_000),
