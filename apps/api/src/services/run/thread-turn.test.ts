@@ -490,6 +490,14 @@ describe('the arms are opt-in per intent', () => {
     expect(h.drivenSpecs[0]?.['agent']).toBe('answer');
     expect(h.ledger[0]).toMatchObject({ stage: 'astra_chat', is_refinement: true });
   });
+
+  it('names the build agent on a build turn, so a chat turn before it cannot leave the session read-only', async () => {
+    // The harness keeps a session's LAST agent when a prompt names none. Found live:
+    // chat, then build on the same thread, and the build answered "this is a read-only turn".
+    const h = harness(fakeAgent(HAPPY_TURN), { intent: 'build' });
+    await runThreadTurn(h.deps, h.input);
+    expect(h.drivenSpecs[0]?.['agent']).toBe('build');
+  });
 });
 
 describe('cancel', () => {

@@ -524,7 +524,9 @@ export async function runThreadTurn(
       // and nothing else. It hands the decision back instead, having sent
       // nothing, and the turn is re-driven cold below.
       ...(resumeSessionId ? { resumeSessionId, requireResume: true } : {}),
-      ...(arms.agent ? { agent: arms.agent } : {}),
+      // Always named: the harness keeps a session's LAST agent when none is
+      // given, so a build turn after a chat turn would run read-only.
+      agent: arms.agent ?? 'build',
       onSessionId: (sid) => {
         // Persisted the moment it is known, not at the end: a turn that dies
         // mid-way has still created a session with the workspace in it, and the
