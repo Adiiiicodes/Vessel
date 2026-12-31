@@ -301,11 +301,17 @@ services:
       SANDBOX_NETWORK_NAME: vessel_sandbox
       SANDBOX_PUBLISH_HOST_PORTS: "false"
       WARM_POOL_IMAGE: vessel/sandbox-base:dev
-      # 1, not the previous default of 5: each warm container is real memory,
+      # 2, not the previous default of 5: each warm container is ~530 MiB idle,
       # and 5 would exhaust a 16 GB laptop's ~7 GB usable (see .agent/memory.md).
+      # 2 rather than 1 so a second create in one sitting still claims warm.
       # It stayed at 0 until the image existed, because a pool that cannot pull
       # retries on a loop and buries real errors under `No such image`.
-      WARM_POOL_TARGET_SIZE: "1"
+      WARM_POOL_TARGET_SIZE: "2"
+      # 1.5 cores, not the 0.5 default: at half a core a web-blank first compile
+      # took 150 s+ and, on a 4 GB Docker VM under memory pressure, missed the
+      # 300 s dev-server budget (2027-01-01), failing the create. Literal here so
+      # it beats CONTAINER_CPU_QUOTA in .env. Period is the kernel's 100000.
+      CONTAINER_CPU_QUOTA: "150000"
       # Off until the sandbox base image and squid egress proxy exist.
       EGRESS_PROXY_ENFORCED: "false"
       GVISOR_RUNTIME_NAME: ""
