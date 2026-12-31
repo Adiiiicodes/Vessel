@@ -37,9 +37,6 @@ vi.mock('@xterm/xterm', async () => {
 });
 vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }));
 vi.mock('@xterm/addon-web-links', () => ({ WebLinksAddon: class {} }));
-vi.mock('@/components/ai/AIErrorDetective', () => ({
-  AIErrorDetective: () => <div data-testid="error-detective" />,
-}));
 
 import { TerminalPanel } from './terminal-panel';
 
@@ -233,15 +230,13 @@ describe('renaming', () => {
 });
 
 describe('the error detective', () => {
-  it('stays out of the way until a terminal offers it', () => {
+  // Its legacy `ai-debug-error` event is gone from the hub; the panel offers
+  // nothing rather than a button that only ever errors.
+  it('is not offered when a command fails', () => {
     seed();
     render(<TerminalPanel />);
-    expect(screen.queryByTestId('error-detective')).toBeNull();
-
     act(() => s().setTerminalExit(FIRST, 2));
-    fireEvent.click(screen.getByTestId(`terminal-diagnose-${FIRST}`));
-
-    expect(screen.getByTestId('error-detective')).not.toBeNull();
+    expect(screen.queryByTestId(`terminal-diagnose-${FIRST}`)).toBeNull();
   });
 });
 

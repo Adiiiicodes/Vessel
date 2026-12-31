@@ -2,7 +2,7 @@
  * The Voice view: who is in the room, as the hub sees it.
  *
  * The join/mute control is NOT duplicated here. `<VoiceChat/>` lives in the
- * title bar with `autoJoin`, and a second mounted copy would open a second
+ * title bar (joined on click), and a second mounted copy would open a second
  * `voice:join` and a second set of peer connections for the same person —
  * `voice:participants` is per connection, so the roster would show the user
  * twice and each browser would negotiate with itself.

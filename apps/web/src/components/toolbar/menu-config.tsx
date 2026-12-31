@@ -13,7 +13,6 @@ import {
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
   ArrowUpToLine,
-  BookOpen,
   CaseLower,
   CaseSensitive,
   CaseUpper,
@@ -26,8 +25,6 @@ import {
   CopyPlus,
   Download,
   FlipVertical,
-  Folder,
-  FolderGit2,
   FoldVertical,
   HelpCircle,
   Info,
@@ -73,25 +70,11 @@ export const createMenuConfig = (
   modKey: string,
   notepad: boolean,
   terminal: boolean,
-  aiDoc: boolean,
 ) => {
   const menuConfig: MenuGroup[] = [
     {
       label: 'File',
       items: [
-        {
-          label: 'Open from Local',
-          icon: <Folder className="mr-2 size-4" />,
-          shortcut: `${modKey}+O`,
-          action: 'openLocal',
-        },
-        {
-          // No shortcut: `${modKey}+Shift+O` was bound to a `// TODO` behind a
-          // preventDefault(), so the chord was swallowed and did nothing.
-          label: 'Open from Project',
-          icon: <FolderGit2 className="mr-2 size-4" />,
-          action: 'openProject',
-        },
         {
           // `${modKey}+S` used to be advertised HERE and bound to a download,
           // while Monaco bound the same chord to a workspace save. One press,
@@ -339,13 +322,6 @@ export const createMenuConfig = (
           type: 'checkbox',
           checked: terminal,
           action: 'toggleTerminalPanel',
-        },
-        {
-          label: 'AI Explain',
-          icon: <BookOpen className="mr-2 size-4" />,
-          type: 'checkbox',
-          checked: aiDoc,
-          action: 'toggleAIDocPanel',
         },
       ],
     },

@@ -126,7 +126,13 @@ type Registration = [IncomingEventName, InboundHandler];
  */
 type Registrar = (event: string, handler: InboundHandler) => void;
 
-function buildHandlers(): Registration[] {
+/** The hub's code for "this workspace has no running container yet". */
+const NOT_RUNNING = 'workspace_not_running';
+const BOOT_POLL_MS = 3000;
+/** Ten minutes: a warm-pool miss can take several. */
+const BOOT_POLL_MAX = 200;
+
+function buildHandlers(onNotRunning: () => void): Registration[] {
   const store = () => useWorkspaceStore.getState();
 
   const handlers: Registration[] = [
@@ -137,10 +143,7 @@ function buildHandlers(): Registration[] {
         s.setIdentity(data.you, data.connectionId);
         s.setParticipants(data.presence);
         s.setLocks(data.locks);
-        s.setNotepad(
-          data.notepad.content || '# Project Notes\n\nAdd your notes here...',
-          data.notepad.version,
-        );
+        s.setNotepad(data.notepad.content ?? '', data.notepad.version);
         s.setContainerState(data.state);
         s.setConnection('connected');
       },
@@ -347,8 +350,15 @@ function buildHandlers(): Registration[] {
     ],
     [
       ServerEvents.FileError,
-      (data: FileErrorPayload) =>
-        toast.error(`${data.operation}: ${data.message}`),
+      (data: FileErrorPayload) => {
+        // A brand-new workspace can be joined before its container is claimed.
+        // That is a wait, not an error: fetch the tree once it is ready.
+        if (data.code === NOT_RUNNING && data.operation === 'tree') {
+          onNotRunning();
+          return;
+        }
+        toast.error(`${data.operation}: ${data.message}`);
+      },
     ],
 
     // ── terminals ──
@@ -484,6 +494,7 @@ export function useWorkspaceSocket(workspaceId: string): void {
     let retries = 0;
     let joinTimer: ReturnType<typeof setTimeout> | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let bootTimer: ReturnType<typeof setTimeout> | null = null;
     let socket: Socket | null = null;
     let handlers: Registration[] = [];
 
@@ -528,7 +539,53 @@ export function useWorkspaceSocket(workspaceId: string): void {
         socket = sock;
         store().setSocket(sock);
 
-        handlers = buildHandlers();
+        // The container may not exist yet on a fresh workspace. Ask the API
+        // until the project is ready, then redo what the hub refused. Only
+        // the tree and never-created terminals are retried; one wait at a time.
+        // ponytail: fixed-interval poll, capped; a hub-pushed status frame for
+        // API-side provisioning would replace it.
+        // The cap is shared by every wait, and the first check is a tick away,
+        // so a workspace the API calls ready but the hub does not (a reaped
+        // container the hub is resuming) cannot spin.
+        let waitingForBoot = false;
+        let bootChecks = 0;
+        const onNotRunning = () => {
+          if (waitingForBoot) return;
+          waitingForBoot = true;
+          const check = async () => {
+            if (!mounted || bootChecks++ >= BOOT_POLL_MAX) return;
+            try {
+              const { status } = await api.get<{ status: string }>(
+                `/workspaces/${workspaceId}/status`,
+              );
+              if (!mounted) return;
+              if (status === 'failed') return;
+              if (status === 'ready' || status === 'ready_with_warnings') {
+                waitingForBoot = false;
+                const s = store();
+                if (!s.treeLoaded) sock.emit(ClientEvents.FileTree, {});
+                for (const id of s.terminalOrder) {
+                  const t = s.terminals[id];
+                  if (t && t.lines.length === 0) {
+                    sock.emit(ClientEvents.TerminalCreate, {
+                      terminalId: id,
+                      cols: t.cols,
+                      rows: t.rows,
+                      name: t.name,
+                    });
+                  }
+                }
+                return;
+              }
+            } catch {
+              // A failed status read is another tick, not a reason to stop.
+            }
+            bootTimer = setTimeout(() => void check(), BOOT_POLL_MS);
+          };
+          bootTimer = setTimeout(() => void check(), BOOT_POLL_MS);
+        };
+
+        handlers = buildHandlers(onNotRunning);
         const on = sock.on as unknown as Registrar;
         for (const [event, handler] of handlers) on.call(sock, event, handler);
 
@@ -547,10 +604,21 @@ export function useWorkspaceSocket(workspaceId: string): void {
         const onConnectError = (err: { message: string }) => {
           if (!mounted) return;
           store().setConnection('error', err.message);
-          toast.error(`Socket error: ${err.message || 'failed to connect'}`);
+          // One toast, updated in place: each reconnect attempt fails again.
+          toast.error(`Socket error: ${err.message || 'failed to connect'}`, {
+            id: 'socket-error',
+          });
         };
         const onError = (err: ErrorPayload) => {
           if (joinTimer) clearTimeout(joinTimer);
+          if (err.code === NOT_RUNNING) {
+            onNotRunning();
+            return;
+          }
+          // xterm reports its size as it mounts, which can beat terminal:create
+          // to the hub on a booting workspace. A resize of a terminal that does
+          // not exist yet is moot: the create carries the size.
+          if (err.code === 'not_found' && err.event === 'terminal:resize') return;
           toast.error(err.message);
         };
 
@@ -619,6 +687,7 @@ export function useWorkspaceSocket(workspaceId: string): void {
       mounted = false;
       if (joinTimer) clearTimeout(joinTimer);
       if (retryTimer) clearTimeout(retryTimer);
+      if (bootTimer) clearTimeout(bootTimer);
 
       // Release every lock this connection holds before dropping the socket —
       // the hub does it on disconnect too, but a clean close is instant and a

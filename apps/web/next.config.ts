@@ -19,6 +19,9 @@ const devOrigins = (process.env.NEXT_DEV_ORIGIN || '')
   .flatMap((host) => [host, `http://${host}`, `https://${host}`]);
 
 const nextConfig: NextConfig = {
+  // No floating dev badge or issue counter over the workbench: it sits on top of
+  // the status bar, and errors still reach the console and the overlay on throw.
+  devIndicators: false,
   allowedDevOrigins: devOrigins,
   // The pnpm workspace root, two levels up from apps/web. Next traces files for
   // the standalone output from here; pointing it at apps/ would miss the

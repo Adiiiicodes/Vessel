@@ -10,6 +10,7 @@
  */
 
 import { useEffect } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 
 import { motion } from 'motion/react';
@@ -49,6 +50,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             <p className="truncate text-sm font-medium text-vessel-text">{user?.username}</p>
             <p className="truncate text-xs text-vessel-muted">{user?.email}</p>
           </div>
+          <Button variant="ghost" size="sm" asChild>
+            <Link href="/usage">Usage</Link>
+          </Button>
           <Button variant="ghost" size="sm" onClick={logout}>
             Sign out
           </Button>

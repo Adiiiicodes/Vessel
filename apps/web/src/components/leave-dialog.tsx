@@ -57,15 +57,14 @@ const LeaveDialog = forwardRef<LeaveDialogRef>((props, ref) => {
     setIsLeaving(true);
 
     try {
-      await api.post(`/workspaces/${projectId}/container/stop`, { pause: false });
+      await api.post(`/workspaces/${projectId}/stop`);
     } catch (error) {
-      setIsLeaving(false);
+      // Leaving still leaves: a failed stop is reported, not a trap.
       toast.error(
         isApiError(error)
           ? error.error
           : 'Failed to stop the project container',
       );
-      return;
     }
 
     disconnectSocket();

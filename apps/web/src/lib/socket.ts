@@ -44,6 +44,7 @@ import {
 } from '@vessel/contract';
 
 import type { AiClientEventName, AiServerEventName } from './ai-events';
+import { getToken } from './api-client';
 import { WS_URL } from './constants';
 
 // ── Event names this client accepts ──────────────────────────────────────────
@@ -196,7 +197,13 @@ export class VesselSocket {
   // ── Internals ──────────────────────────────────────────────────────────────
 
   private open(): void {
-    const ws = new WebSocket(this.url);
+    // Re-read the token on every (re)connect: the one baked into the URL at
+    // first connect expires, and the api-client may have refreshed it since.
+    const fresh = getToken();
+    const url = fresh
+      ? this.url.replace(/([?&]token=)[^&]*/, `$1${encodeURIComponent(fresh)}`)
+      : this.url;
+    const ws = new WebSocket(url);
     this.ws = ws;
 
     ws.onopen = () => {

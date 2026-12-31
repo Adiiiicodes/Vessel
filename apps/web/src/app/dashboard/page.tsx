@@ -40,6 +40,7 @@ import { Plus } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { api, isApiError } from '@/lib/api-client';
+import { rememberBrief } from '@/stores/agent';
 import { useAuth } from '@/contexts/AuthContext';
 import { Button } from '@/components/ui/button';
 import {
@@ -285,6 +286,8 @@ export default function DashboardPage() {
       const pending = toast.loading('Creating a workspace…');
       try {
         const created = await api.post<CreateWorkspaceResponse>('/workspaces', body);
+        // The agent panel shows it as pending until the first run starts.
+        if (body.brief?.trim()) rememberBrief(created.workspace.id, body.brief.trim());
 
         // The list is refreshed but not WAITED for. The workspace's row should
         // be on the dashboard when the user comes back to it; making the
@@ -299,8 +302,9 @@ export default function DashboardPage() {
         );
         // The agent panel opens the workspace's thread on mount — a new
         // workspace has exactly one, and for a brief it is the thread the first
-        // run will write into — so there is nothing to carry in the URL.
-        router.push(`/project/${created.workspace.id}`);
+        // run will write into. `?new=1` only tells the workbench to open the
+        // agent and the preview for a first look; it strips it on mount.
+        router.push(`/project/${created.workspace.id}?new=1`);
       } catch (err: unknown) {
         toast.error(messageOf(err, 'Could not create the workspace'), { id: pending });
         throw err;
@@ -541,6 +545,7 @@ function WorkspaceRow({
     <button
       type="button"
       onClick={onOpen}
+      aria-label={`Open ${workspace.title}`}
       className="group -mx-3 flex w-[calc(100%+1.5rem)] flex-col gap-1 rounded-lg px-3 py-4 text-left transition-colors hover:bg-vessel-text/[0.06] sm:flex-row sm:items-center sm:gap-6"
     >
       <span className="display truncate text-2xl sm:min-w-0 sm:flex-1">

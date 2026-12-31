@@ -23,7 +23,7 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 /** The five activity-bar destinations, plus the shared notes. */
 export type ActivityView = 'explorer' | 'search' | 'scm' | 'agent' | 'voice' | 'notes';
 
-export type PanelTab = 'terminal' | 'problems' | 'output';
+export type PanelTab = 'terminal' | 'output';
 
 export const SIDE_BAR_MIN_WIDTH = 170;
 export const SIDE_BAR_MAX_WIDTH = 640;

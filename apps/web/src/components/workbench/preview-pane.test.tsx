@@ -293,7 +293,7 @@ describe('the preview lane gate', () => {
     // here — so the pane would have no way to tell that from the application.
     expect(screen.queryByTestId('preview-frame')).toBeNull();
     expect(screen.getByTestId('preview-reason').textContent).toBe(
-      'The container is running; its preview lane has not registered with the proxy yet.',
+      'The app is running. Its preview address is still being set up.',
     );
     expect(screen.getByTestId('preview-lane').textContent).toBe('not registered');
     expect(screen.getByTestId('preview-state').getAttribute('data-serving')).toBe('false');

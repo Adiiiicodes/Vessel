@@ -22,6 +22,7 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    setupFiles: ['./vitest.setup.ts'],
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
     // Every suite stubs a global (fetch, WebSocket) or spies on a module.
     // Leaking one into the next suite is how a green run stops meaning

@@ -35,7 +35,6 @@ import {
   type CursorPosition,
   type GroupId,
 } from '@/stores/workspace';
-import { useWorkbenchUi } from '@/stores/workbench-ui';
 
 function EditorGroupView({ groupId }: { groupId: GroupId }) {
   useRenderCount(`editor-group-${groupId}`);
@@ -53,12 +52,6 @@ function EditorGroupView({ groupId }: { groupId: GroupId }) {
     const path = s.groups[groupId].activePath;
     return path ? (s.openFiles[path]?.lockedBy ?? null) : null;
   });
-  // The inline-completion provider registers itself on the Monaco NAMESPACE,
-  // not on an editor, so mounting `AISuggestions` twice would offer every
-  // suggestion twice. The first group carries it.
-  const suggestions = useWorkspaceStore((s) => s.groupOrder[0] === groupId);
-  const explain = useWorkbenchUi((s) => s.explain);
-
   // Monaco hands the namespace and the editor to two different callbacks in the
   // same `onMount`, the namespace first. It waits here for its partner so the
   // store is written once, with both.
@@ -124,8 +117,10 @@ function EditorGroupView({ groupId }: { groupId: GroupId }) {
           socket={socket}
           currentFile={activePath}
           readOnly={Boolean(lockedBy)}
-          withSuggestions={suggestions}
-          onExplainRequest={explain}
+          // ponytail: inline suggestions and Explain Selection rode the hub's
+          // removed ai-suggest / ai-explain events; off until they move to the
+          // turn stream.
+          withSuggestions={false}
         />
       </div>
     </div>

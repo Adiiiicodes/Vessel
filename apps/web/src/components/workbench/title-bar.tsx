@@ -11,7 +11,7 @@
 
 'use client';
 
-import { useCallback } from 'react';
+import Link from 'next/link';
 
 import { VesselMark } from '@/components/brand/wordmark';
 import { LeaveButton } from '@/components/leave-button';
@@ -19,7 +19,6 @@ import { SettingsButton } from '@/components/settings-button';
 import { Toolbar } from '@/components/toolbar';
 import { UserList } from '@/components/user-list';
 import { VoiceChat } from '@/components/voice-chat';
-import { useFileLocks } from '@/hooks/use-file-locks';
 import { usePresence } from '@/hooks/use-presence';
 import { useRenderCount } from '@/hooks/use-render-count';
 import {
@@ -36,14 +35,6 @@ export function TitleBar({ workspaceId }: { workspaceId: string }) {
   const editor = useWorkspaceStore(selectEditor);
   const socket = useWorkspaceStore(selectSocket);
   const { users } = usePresence();
-  const { closeFile } = useFileLocks();
-
-  // "Open a local file" replaces what is in the editor, so the workspace file
-  // it replaces has to be closed — and its lock released — first.
-  const handleOpenLocal = useCallback(() => {
-    const path = useWorkspaceStore.getState().activePath;
-    if (path) closeFile(path);
-  }, [closeFile]);
 
   return (
     <div className="flex h-10 w-full items-center justify-between gap-x-2 border-b border-vessel-line bg-vessel-bg-deep px-3">
@@ -52,19 +43,23 @@ export function TitleBar({ workspaceId }: { workspaceId: string }) {
         role="group"
         aria-label="Editor Toolbar"
       >
-        <div className="flex items-center gap-x-1.5 text-vessel-text">
+        <Link
+          href="/dashboard"
+          aria-label="Back to dashboard"
+          className="flex items-center gap-x-1.5 text-vessel-text"
+        >
           <VesselMark className="size-5" />
           <span className="display hidden text-xl sm:inline">Vessel</span>
-        </div>
+        </Link>
         {monaco && editor && (
-          <Toolbar monaco={monaco} editor={editor} onOpenLocal={handleOpenLocal} />
+          <Toolbar monaco={monaco} editor={editor} />
         )}
       </div>
 
       <nav aria-label="Collaboration Tools">
         <div className="flex items-center gap-x-1.5 sm:gap-x-2">
           <UserList users={users} />
-          <VoiceChat socket={socket} workspaceId={workspaceId} autoJoin />
+          <VoiceChat socket={socket} workspaceId={workspaceId} />
           <div className="h-4 w-px bg-vessel-line" />
           {monaco && editor && <SettingsButton monaco={monaco} editor={editor} />}
           <LeaveButton />

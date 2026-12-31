@@ -10,7 +10,6 @@
 
 import { type Monaco } from '@monaco-editor/react';
 import type * as monaco from 'monaco-editor';
-import { toast } from 'sonner';
 
 import { parseError } from '@/lib/utils';
 
@@ -74,59 +73,6 @@ function getFileExtension(languageId: string, monaco: Monaco): string {
     ? `.${language.extensions[0].replace(/^\./, '')}`
     : '.txt';
 }
-
-/**
- * Opens a local file and sets its content in the Monaco editor
- * @param monaco - Monaco instance for language detection
- * @param editor - Monaco editor instance
- * @throws Error if editor is null or file reading fails
- */
-export const openLocal = (
-  monaco: Monaco,
-  editor: monaco.editor.IStandaloneCodeEditor | null,
-): void => {
-  // Create input element
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.accept = '*.*';
-
-  // Handle file selection
-  input.onchange = (e: Event) => {
-    const file = (e.target as HTMLInputElement).files?.[0];
-    if (!file || !editor) return;
-
-    // Create file reader
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const content = event.target?.result as string;
-
-      // Try to detect language from file extension
-      const extension = file.name.split('.').pop() || '';
-      const languages = monaco.languages.getLanguages();
-      const language = languages.find((lang) =>
-        lang.extensions?.some((ext) => ext.replace('.', '') === extension),
-      );
-
-      // Set content and language (default to plaintext)
-      editor.setValue(content);
-      const model = editor.getModel();
-      if (model) {
-        monaco.editor.setModelLanguage(model, language?.id || 'plaintext');
-      }
-      toast.success('File opened successfully');
-    };
-
-    reader.onerror = () => {
-      toast.error('Failed to read file');
-      throw new Error('Failed to read file');
-    };
-
-    reader.readAsText(file);
-  };
-
-  // Trigger file dialog
-  input.click();
-};
 
 /**
  * Saves the current editor content to a local file

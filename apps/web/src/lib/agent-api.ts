@@ -91,6 +91,23 @@ export interface AgentRunSummary {
   /** Prompt / completion / cached, when the run route reports them. */
   tokens: TokenUsage | null;
   error: string | null;
+  /** `runs.summary.failure`: what the panel showed when the turn failed. */
+  failure?: TurnFailure | null;
+  /** `runs.summary.postTurn`: what the post-turn check found. Read leniently. */
+  postTurn?: Record<string, unknown> | null;
+  terminationReason?: string | null;
+}
+
+/**
+ * The API's `TurnFailure` (`apps/api/…/run/turn-failure.ts`): the only failure
+ * copy a client renders. `action` drives the button, never the words.
+ */
+export interface TurnFailure {
+  code: string;
+  title: string;
+  detail: string;
+  action: 'retry' | 'topup' | 'contact_support' | 'none' | string;
+  incidentId: string | null;
 }
 
 export interface ThreadDetail {
@@ -98,6 +115,8 @@ export interface ThreadDetail {
   messages: AgentMessage[];
   /** The run to reopen a stream for, when one is still live. */
   run: AgentRunSummary | null;
+  /** The thread's newest run, finished or not, so a reload can show how it ended. */
+  latest?: AgentRunSummary | null;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -293,6 +312,23 @@ export function toRun(raw: unknown): AgentRunSummary | null {
     costUsd: decimal(source, 'costUsd', 'cost_usd'),
     tokens: toTokens(source.tokens ?? source.usage),
     error: str(source, 'error', 'errorMessage', 'message') ?? str(bag(source.error), 'message'),
+    failure: toFailure(source.failure),
+    postTurn:
+      typeof source.postTurn === 'object' && source.postTurn !== null ? bag(source.postTurn) : null,
+    terminationReason: str(source, 'terminationReason', 'termination_reason'),
+  };
+}
+
+export function toFailure(raw: unknown): TurnFailure | null {
+  const source = bag(raw);
+  const title = str(source, 'title');
+  if (!title) return null;
+  return {
+    code: str(source, 'code') ?? 'unknown',
+    title,
+    detail: str(source, 'detail') ?? '',
+    action: str(source, 'action') ?? 'none',
+    incidentId: str(source, 'incidentId'),
   };
 }
 
@@ -322,6 +358,10 @@ export function toThreadDetail(raw: unknown, fallbackId: string): ThreadDetail {
     thread: { ...thread, id: thread.id || fallbackId },
     messages: list(source, 'messages', 'items', 'history').map(toMessage),
     run: liveRunOf(source),
+    latest:
+      ['run', 'activeRun', 'currentRun', 'latestRun']
+        .map((key) => toRun(source[key]))
+        .find((run) => run !== null) ?? null,
   };
 }
 

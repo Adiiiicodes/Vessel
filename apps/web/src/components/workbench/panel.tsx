@@ -1,12 +1,10 @@
 /**
- * The bottom panel: Terminal, Problems, Output.
+ * The bottom panel: Terminal and Output.
  *
  * Every tab is MOUNTED and the inactive ones are hidden with CSS rather than
  * unmounted. That is a deliberate cost: the terminal keeps its scroll position,
  * its command history and its input focus across a tab switch, and the Output
- * view keeps the buffer it is reading. Unmounting the terminal to show
- * Problems would throw away the running command's context, which is exactly
- * when someone switches to Problems.
+ * view keeps the buffer it is reading.
  */
 
 'use client';
@@ -19,12 +17,10 @@ import { useRenderCount } from '@/hooks/use-render-count';
 import { useWorkbenchUi, type PanelTab } from '@/stores/workbench-ui';
 
 import { OutputView } from './views/output-view';
-import { PlaceholderView } from './views/placeholder-view';
 import { TerminalPanel } from './terminal-panel';
 
 const TABS: Array<{ id: PanelTab; label: string }> = [
   { id: 'terminal', label: 'Terminal' },
-  { id: 'problems', label: 'Problems' },
   { id: 'output', label: 'Output' },
 ];
 
@@ -76,7 +72,9 @@ function PanelTabs() {
 export function Panel() {
   useRenderCount('panel');
 
-  const panelTab = useWorkbenchUi((s) => s.panelTab);
+  // Anything that is not Output shows the terminal, including a tab id
+  // persisted by an older build that no longer exists.
+  const panelTab = useWorkbenchUi((s) => (s.panelTab === 'output' ? 'output' : 'terminal'));
 
   return (
     <section
@@ -95,20 +93,6 @@ export function Panel() {
           className={cn('h-full', panelTab !== 'terminal' && 'hidden')}
         >
           <TerminalPanel />
-        </div>
-
-        <div
-          role="tabpanel"
-          id="panel-view-problems"
-          aria-labelledby="panel-tab-problems"
-          hidden={panelTab !== 'problems'}
-          className={cn('h-full', panelTab !== 'problems' && 'hidden')}
-        >
-          <PlaceholderView title="Problems">
-            Diagnostics come from a language server running beside the files it
-            is checking. Monaco’s own TypeScript worker only sees the open
-            buffer, so nothing here would be true of the workspace.
-          </PlaceholderView>
         </div>
 
         <div

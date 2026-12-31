@@ -105,13 +105,11 @@ test('the workbench shell is all there: activity bar, side bar, panel, status ba
   await page.keyboard.press('Control+b');
   await expect(page.getByTestId('side-bar')).toBeVisible();
 
-  // PANEL. Three tabs, and selecting one is what the tablist is for.
+  // PANEL. Two tabs, and selecting one is what the tablist is for.
   await expect(page.getByTestId('panel')).toBeVisible();
   await expect(page.getByTestId('panel-tab-terminal')).toHaveAttribute('aria-selected', 'true');
   await page.getByTestId('panel-tab-output').click();
   await expect(page.getByTestId('panel-tab-output')).toHaveAttribute('aria-selected', 'true');
-  await page.getByTestId('panel-tab-problems').click();
-  await expect(page.getByTestId('panel-tab-problems')).toHaveAttribute('aria-selected', 'true');
   await page.getByTestId('panel-tab-terminal').click();
 
   // STATUS BAR. The connection and the container are two different facts and

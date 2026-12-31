@@ -15,11 +15,8 @@
  * registered by only one instance, because "which group is active" changes and
  * a listener registered under the old answer would go on answering it.
  *
- * A DIRTY TAB CANNOT BE CLOSED BY ACCIDENT is deliberately NOT implemented here.
- * There is no "you have unsaved changes" dialog because there is nowhere for
- * unsaved changes to go: the model is disposed with the last tab showing it.
- * That is a known gap and it is written down in the log rather than papered over
- * with a confirm().
+ * Closing the last tab of a dirty file asks first (`confirmDiscard` in
+ * `hooks/use-file-locks`): the model is disposed with that tab.
  */
 
 'use client';

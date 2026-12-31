@@ -31,6 +31,10 @@ import {
   applyFrame,
   emptyRun,
   PINNED_EVENT_NAMES,
+  postTurnLine,
+  rememberBrief,
+  settleRun,
+  turnOutcome,
   useAgentStore,
   workspacePath,
   type RunView,
@@ -243,6 +247,14 @@ describe('applyFrame', () => {
     expect(workspacePath('/app')).toBe('');
   });
 
+  it('shows one chip for the two back-to-back frames a single write sends', () => {
+    const run = fold([
+      frame(1, 'file_write', { engine: 'astra', path: 'app/page.tsx' }),
+      frame(2, 'file_write', { engine: 'astra', path: 'app/page.tsx' }),
+    ]);
+    expect(run.timeline.filter((e) => e.kind === 'file')).toHaveLength(1);
+  });
+
   it('collects file writes as chips, once each', () => {
     const run = fold([
       frame(1, 'file_write', { engine: 'astra', path: 'app/page.tsx' }),
@@ -432,6 +444,23 @@ describe('the store', () => {
     const run = useAgentStore.getState().runs['run-1'];
     expect(run.files).toEqual(['app/footer.tsx']);
     expect(run.timeline).toHaveLength(2);
+  });
+
+  it('hands a brief whose run never came back as a draft, but not while a run is live', () => {
+    useAgentStore.setState({ workspaceId: 'w1', pendingBrief: 'a pomodoro timer', activeRunId: 'run-1', draft: '' });
+    useAgentStore.getState().releasePendingBrief();
+    expect(useAgentStore.getState().pendingBrief).toBe('a pomodoro timer');
+    useAgentStore.setState({ activeRunId: null });
+    useAgentStore.getState().releasePendingBrief();
+    expect(useAgentStore.getState().pendingBrief).toBeNull();
+    expect(useAgentStore.getState().draft).toBe('a pomodoro timer');
+  });
+
+  it('keeps the brief of a failed boot as lost, and unlocks the composer', () => {
+    useAgentStore.setState({ workspaceId: 'w1', pendingBrief: 'a pomodoro timer', lostBrief: null });
+    useAgentStore.getState().losePendingBrief();
+    expect(useAgentStore.getState().pendingBrief).toBeNull();
+    expect(useAgentStore.getState().lostBrief).toBe('a pomodoro timer');
   });
 
   it('turns the finished turn into exactly one assistant message, however often it replays', async () => {
@@ -1030,5 +1059,165 @@ describe('adopting a run that started after the panel mounted', () => {
     // that lost a request is not something to apologise for.
     expect(useAgentStore.getState().error).toBeNull();
     expect(useAgentStore.getState().messagesState).toBe('ready');
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+const failure = (code: string, action: string) => ({
+  code,
+  title: `title of ${code}`,
+  detail: `detail of ${code}`,
+  action,
+  incidentId: 'inc-1',
+});
+
+describe('how a turn ended', () => {
+  it('keeps the API failure and says it once, with its action and incident id', () => {
+    const run = fold([
+      frame(1, 'run_error', { runId: 'r1', code: 'engine_failed', message: 'title of provider_auth', failure: failure('provider_auth', 'contact_support') }),
+    ]);
+
+    expect(run.failure?.incidentId).toBe('inc-1');
+    expect(run.timeline).toHaveLength(0);
+    expect(turnOutcome(run)).toEqual({
+      tone: 'error',
+      title: 'title of provider_auth',
+      detail: 'detail of provider_auth',
+      action: 'contact_support',
+      incidentId: 'inc-1',
+    });
+  });
+
+  it('shows a spend-cap stop even when the turn had already written prose', () => {
+    const run = fold([
+      frame(1, 'log', { text: 'Building the page' }),
+      frame(2, 'run_cancelled', { runId: 'r1', reason: 'spend_cap', failure: failure('spend_cap', 'topup') }),
+    ]);
+
+    expect(turnOutcome(run)).toMatchObject({ tone: 'warn', title: 'title of spend_cap', action: 'topup' });
+  });
+
+  it('keeps the post-turn check line after the turn ends', () => {
+    const run = fold([
+      frame(1, 'status', { phase: 'verifying', text: 'Checking the app' }),
+      frame(2, 'status', { phase: 'verifying', text: 'Checked the app — no problems found' }),
+      frame(3, 'run_complete', { runId: 'r1', ok: true }),
+    ]);
+
+    expect(run.checkText).toBe('Checked the app — no problems found');
+    expect(turnOutcome(run)?.tone).toBe('ok');
+  });
+
+  it('tells succeeded_with_warnings apart from a clean success', () => {
+    const run = {
+      ...fold([frame(1, 'run_complete', { runId: 'r1', ok: true })]),
+      ledger: { costUsd: '0.01', tokens: null, status: 'succeeded_with_warnings' },
+    };
+    expect(turnOutcome(run)?.tone).toBe('warn');
+    expect(turnOutcome(emptyRun('r1', 't1', 'build'))).toBeNull();
+  });
+
+  it('settles a run from its summary, and rebuilds the check line', () => {
+    const run = settleRun(emptyRun('r1', 't1', 'build'), {
+      id: 'r1',
+      status: 'failed',
+      intent: 'build',
+      costUsd: '0.02',
+      tokens: null,
+      error: null,
+      failure: failure('timed_out', 'retry'),
+      postTurn: { preview: { ok: true }, checks: { ran: ['routes'], findings: [] }, timedOut: false },
+    });
+
+    expect(run.terminal && run.done).toBe(true);
+    expect(run.ok).toBe(false);
+    expect(run.ledger?.costUsd).toBe('0.02');
+    expect(run.checkText).toBe('Checked the app — no problems found');
+    expect(turnOutcome(run)).toMatchObject({ tone: 'error', action: 'retry' });
+    expect(
+      postTurnLine({ checks: { ran: ['x'], findings: [{ severity: 'error' }, { severity: 'advisory' }] } }),
+    ).toBe('Checked the app — 1 problem found');
+  });
+
+  it('after a reload, shows how the latest turn ended and replays its timeline', async () => {
+    vi.mocked(getThread).mockResolvedValue({
+      thread: threadRow('t1'),
+      messages: [{ id: 'm1', role: 'user' as const, content: 'go', createdAt: null, runId: 'run-5' }],
+      run: null,
+      latest: { ...liveRun('run-5'), status: 'failed', failure: failure('provider_quota', 'contact_support') },
+    });
+    useAgentStore.setState({ workspaceId: 'w1' });
+    // The tab watched this run before the reload, so its last frame's cursor is
+    // still in sessionStorage. The transcript is not: the replay starts at 0.
+    rememberCursor('run-5', 40);
+
+    await useAgentStore.getState().selectThread('t1');
+    expect(Fake.last?.options.lastEventId).toBe(0);
+
+    const state = useAgentStore.getState();
+    expect(state.runs['run-5']?.terminal).toBe(true);
+    expect(state.runs['run-5']?.resumed).toBe(false);
+    expect(turnOutcome(state.runs['run-5']!)?.title).toBe('title of provider_quota');
+    // The turn wrote no answer: an empty assistant entry hosts the outcome.
+    expect(state.messages.map((m) => [m.role, m.runId])).toEqual([
+      ['user', 'run-5'],
+      ['assistant', 'run-5'],
+    ]);
+    expect(Fake.opened).toEqual(['run-5']);
+  });
+
+  it('settles a run the stream gave up on once the run has finished', async () => {
+    useAgentStore.setState({ workspaceId: 'w1', activeThreadId: 't1', draft: 'go', messagesState: 'ready' });
+    await useAgentStore.getState().send();
+    (Fake.last as unknown as { state: string }).state = 'error';
+
+    vi.mocked(getThread).mockResolvedValue({
+      thread: threadRow('t1'),
+      messages: [
+        { id: 'm1', role: 'user' as const, content: 'go', createdAt: null, runId: 'run-1' },
+        { id: 'm2', role: 'assistant' as const, content: 'built it', createdAt: null, runId: 'run-1' },
+      ],
+      run: null,
+      latest: { ...liveRun('run-1'), status: 'succeeded', costUsd: '0.03' },
+    });
+
+    expect(await useAgentStore.getState().adoptActiveRun()).toBe(false);
+    const state = useAgentStore.getState();
+    expect(state.runs['run-1']?.done).toBe(true);
+    expect(state.runs['run-1']?.ledger?.costUsd).toBe('0.03');
+    expect(state.messages.map((m) => m.content)).toEqual(['go', 'built it']);
+  });
+
+  it('retry sends the prompt that started the run again', async () => {
+    useAgentStore.setState({
+      workspaceId: 'w1',
+      activeThreadId: 't1',
+      messagesState: 'ready',
+      messages: [{ id: 'm1', role: 'user', content: 'make it blue', createdAt: null, runId: 'run-0' }],
+    });
+    await useAgentStore.getState().retry('run-0');
+    expect(vi.mocked(startTurn)).toHaveBeenCalledWith('t1', 'make it blue', 'build');
+  });
+});
+
+describe('a brief waiting for the boot', () => {
+  it('is pending until its run is adopted, and the composer cannot send meanwhile', async () => {
+    rememberBrief('w9', 'a recipe box');
+    useAgentStore.getState().setWorkspace('w9');
+    expect(useAgentStore.getState().pendingBrief).toBe('a recipe box');
+
+    useAgentStore.setState({ activeThreadId: 't1', draft: 'something else', messagesState: 'ready' });
+    await useAgentStore.getState().send();
+    expect(vi.mocked(startTurn)).not.toHaveBeenCalled();
+
+    vi.mocked(getThread).mockResolvedValue({
+      thread: threadRow('t1'),
+      messages: [{ id: 'm1', role: 'user' as const, content: 'a recipe box', createdAt: null, runId: 'run-9' }],
+      run: liveRun('run-9'),
+    });
+    expect(await useAgentStore.getState().adoptActiveRun()).toBe(true);
+    expect(useAgentStore.getState().pendingBrief).toBeNull();
+    expect(sessionStorage.getItem('vessel.agent.pendingBrief.w9')).toBeNull();
   });
 });

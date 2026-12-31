@@ -17,10 +17,6 @@ import { useWorkbenchUi } from '@/stores/workbench-ui';
 import { useMediaQuery } from '@/hooks/use-media-query';
 import { AboutDialog, type AboutDialogRef } from '@/components/about-dialog';
 import { LeaveDialog, type LeaveDialogRef } from '@/components/leave-dialog';
-import {
-  OpenPromptDialog,
-  type OpenPromptDialogRef,
-} from '@/components/open-prompt-dialog';
 import { openSettings } from '@/components/settings-sheet/controller';
 import { registerCommand } from '@/commands/registry';
 import { useWorkspaceStore } from '@/stores/workspace';
@@ -28,12 +24,11 @@ import { useWorkspaceStore } from '@/stores/workspace';
 import { DesktopMenu } from './components/desktop-menu';
 import { MobileMenu } from './components/mobile-menu';
 import type { ToolbarActions } from './types';
-import { getOS, openLocal, saveLocal } from './utils';
+import { getOS, saveLocal } from './utils';
 
 interface ToolbarProps {
   monaco: Monaco | null;
   editor: monaco.editor.IStandaloneCodeEditor | null;
-  onOpenLocal?: () => void;
 }
 
 /**
@@ -43,7 +38,7 @@ interface ToolbarProps {
  * project page, so the whole menu tree re-rendered whenever anything on that
  * page changed — which was every socket frame.
  */
-const Toolbar = ({ monaco, editor, onOpenLocal }: ToolbarProps) => {
+const Toolbar = ({ monaco, editor }: ToolbarProps) => {
   // The View menu's three checkmarks are now questions about the WORKBENCH —
   // "is the notes view showing", "is the panel open" — rather than three
   // independent booleans that could disagree with what was on screen.
@@ -54,11 +49,9 @@ const Toolbar = ({ monaco, editor, onOpenLocal }: ToolbarProps) => {
   const togglePanel = useWorkbenchUi((s) => s.togglePanel);
 
   const showNotepad = activeView === 'notes' && !sideBarCollapsed;
-  const showAIDoc = activeView === 'agent' && !sideBarCollapsed;
   const showTerminal = !panelCollapsed;
   const isDesktop = useMediaQuery('(min-width: 768px)');
 
-  const openPromptDialogRef1 = useRef<OpenPromptDialogRef>(null);
   const leaveDialogRef = useRef<LeaveDialogRef>(null);
   const aboutDialogRef = useRef<AboutDialogRef>(null);
 
@@ -119,20 +112,7 @@ const Toolbar = ({ monaco, editor, onOpenLocal }: ToolbarProps) => {
 
   if (!monaco || !editor) return null;
 
-  const executeOpenLocal = () => {
-    onOpenLocal?.();
-    openLocal(monaco, editor);
-  };
-
   const toolbarActions: ToolbarActions = {
-    openLocal: () => {
-      if (!editor.getModel()?.getValue()) executeOpenLocal();
-      else openPromptDialogRef1.current?.openDialog();
-    },
-    // TODO: Replace with project file operations when backend is integrated
-    openProject: () => {
-      // TODO: Implement open from project files
-    },
     saveLocal: () => saveLocal(monaco, editor),
     // "Save to Project" IS Ctrl/Cmd+S, and Monaco owns that chord — so the menu
     // entry triggers Monaco's own action rather than reimplementing the save
@@ -231,7 +211,7 @@ const Toolbar = ({ monaco, editor, onOpenLocal }: ToolbarProps) => {
     },
     selectToBracket: () => {
       editor.focus();
-      editor.trigger('keyboard', 'editor.action.smartSelect.expand', null);
+      editor.trigger('keyboard', 'editor.action.selectToBracket', null);
     },
     selectHighlights: () => {
       editor.focus();
@@ -274,9 +254,8 @@ const Toolbar = ({ monaco, editor, onOpenLocal }: ToolbarProps) => {
     },
     toggleNotepadPanel: () => selectView('notes'),
     toggleTerminalPanel: togglePanel,
-    toggleAIDocPanel: () => selectView('agent'),
     manual: () => {
-      window.open(`${REPO_URL}/blob/main/manual.md`, '_blank');
+      window.open(`${REPO_URL}#readme`, '_blank', 'noopener');
     },
     about: () => aboutDialogRef.current?.openDialog(),
   };
@@ -289,7 +268,6 @@ const Toolbar = ({ monaco, editor, onOpenLocal }: ToolbarProps) => {
           actions={toolbarActions}
           notepad={showNotepad}
           terminal={showTerminal}
-          aiDoc={showAIDoc}
         />
       ) : (
         <MobileMenu
@@ -297,13 +275,8 @@ const Toolbar = ({ monaco, editor, onOpenLocal }: ToolbarProps) => {
           actions={toolbarActions}
           notepad={showNotepad}
           terminal={showTerminal}
-          aiDoc={showAIDoc}
         />
       )}
-      <OpenPromptDialog
-        ref={openPromptDialogRef1}
-        callback={executeOpenLocal}
-      />
       {/* The settings sheet is NOT mounted here any more — T092. This
           component and `<SettingsButton/>` are siblings in the title bar and
           each used to mount its own, so the app carried two settings panels,

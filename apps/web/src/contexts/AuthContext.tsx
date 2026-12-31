@@ -15,10 +15,12 @@ import {
   api,
   getToken,
   getStoredUser,
+  isApiError,
   removeToken,
   setStoredUser,
   setToken,
 } from '@/lib/api-client';
+import { API_BASE_URL } from '@/lib/constants';
 
 interface AuthState {
   user: User | null;
@@ -122,9 +124,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setStoredUser(normalized);
         setState({ user: normalized, token: stored, isLoading: false, isAuthenticated: true });
       })
-      .catch(() => {
-        removeToken();
-        setState({ user: null, token: null, isLoading: false, isAuthenticated: false });
+      .catch((err: unknown) => {
+        // Only a 401 means the session is gone. A network error or a 5xx (the
+        // API restarting) keeps the cached user rather than signing them out.
+        if (isApiError(err) && err.status === 401) {
+          removeToken();
+          setState({ user: null, token: null, isLoading: false, isAuthenticated: false });
+          return;
+        }
+        const user = getStoredUser();
+        setState({ user, token: stored, isLoading: false, isAuthenticated: Boolean(user) });
       });
   }, []);
 
@@ -162,6 +171,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback((): void => {
+    // The refresh cookie is HttpOnly, so only the server can clear it. Read the
+    // bearer first: authd identifies the session from it when the cookie is gone.
+    const token = getToken();
+    // keepalive lets the request finish while the page navigates away.
+    void fetch(`${API_BASE_URL}/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+      keepalive: true,
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    }).catch(() => {});
     removeToken();
     setState({ user: null, token: null, isLoading: false, isAuthenticated: false });
 

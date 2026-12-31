@@ -55,8 +55,19 @@ export function Workbench({ workspaceId }: { workspaceId: string }) {
   // Read the persisted layout AFTER the first client render, so the markup
   // React hydrates matches the markup the server sent. See the header of
   // stores/workbench-ui.ts.
+  //
+  // A workspace the dashboard just created arrives with `?new=1`: open the
+  // agent and the preview over whatever layout was persisted, so the first
+  // look shows the build, then drop the flag so a reload does not do it again.
   useEffect(() => {
-    void useWorkbenchUi.persist.rehydrate();
+    void Promise.resolve(useWorkbenchUi.persist.rehydrate()).then(() => {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('new') !== '1') return;
+      useWorkbenchUi.getState().revealView('agent');
+      useWorkbenchUi.setState({ previewOpen: true });
+      url.searchParams.delete('new');
+      window.history.replaceState(window.history.state, '', url);
+    });
   }, []);
 
   // Mod+B and Mod+J used to be a `keydown` listener here. They are

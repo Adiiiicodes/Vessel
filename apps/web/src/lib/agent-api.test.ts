@@ -90,6 +90,25 @@ describe('toRun', () => {
     );
   });
 
+  it('carries the persisted failure and post-turn report', () => {
+    const run = toRun({
+      id: 'r1',
+      status: 'failed',
+      termination_reason: 'timed_out',
+      failure: { code: 'timed_out', title: 'The turn ran too long', detail: 'Try again.', action: 'retry', incidentId: 'i1' },
+      postTurn: { timedOut: true },
+    });
+    expect(run?.failure).toEqual({
+      code: 'timed_out',
+      title: 'The turn ran too long',
+      detail: 'Try again.',
+      action: 'retry',
+      incidentId: 'i1',
+    });
+    expect(run?.postTurn).toEqual({ timedOut: true });
+    expect(run?.terminationReason).toBe('timed_out');
+  });
+
   it('is null without an id — there is no run to talk about', () => {
     expect(toRun({ status: 'running' })).toBeNull();
     expect(toRun(null)).toBeNull();

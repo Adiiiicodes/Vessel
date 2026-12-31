@@ -51,6 +51,9 @@ export function Composer() {
   const threadId = useAgentStore((s) => s.activeThreadId);
   const focusToken = useAgentStore((s) => s.focusToken);
   const run = useAgentStore(selectActiveRun);
+  // The brief's run takes the workspace when the boot ends; a prompt sent
+  // before then would take it first and fail the brief.
+  const briefPending = useAgentStore((s) => s.pendingBrief !== null);
 
   const setDraft = useAgentStore((s) => s.setDraft);
   const setIntent = useAgentStore((s) => s.setIntent);
@@ -107,8 +110,14 @@ export function Composer() {
           aria-label="Message the agent"
           rows={2}
           value={draft}
-          disabled={!threadId}
-          placeholder={threadId ? 'Ask the agent to build something…' : 'No thread yet'}
+          disabled={!threadId || briefPending}
+          placeholder={
+            briefPending
+              ? 'The agent is waiting for the workspace to boot'
+              : threadId
+                ? 'Ask the agent to build something…'
+                : 'No thread yet'
+          }
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'Enter' && !event.shiftKey) {
@@ -120,7 +129,7 @@ export function Composer() {
             `block max-h-[180px] min-h-[46px] w-full resize-none bg-transparent px-1 py-0.5
              text-[0.8125rem] leading-relaxed text-vessel-text outline-none
              placeholder:text-vessel-muted`,
-            !threadId && 'opacity-50',
+            (!threadId || briefPending) && 'opacity-50',
           )}
         />
 
@@ -153,7 +162,7 @@ export function Composer() {
               aria-label="Send"
               title="Send (Enter)"
               busy={sending}
-              disabled={!threadId || !draft.trim()}
+              disabled={!threadId || briefPending || !draft.trim()}
               onClick={() => void send()}
               className="ml-auto size-8 disabled:opacity-40"
             >

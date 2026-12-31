@@ -51,6 +51,21 @@ export interface FileLocksApi {
   saveFile(path: string, content: string): void;
 }
 
+/**
+ * Ask before closing the last tab of a file with unsaved edits: its model is
+ * disposed with that tab, so the edits have nowhere else to live. Closing it in
+ * ONE group (`groupId` set) while another group still shows it loses nothing and
+ * closes without asking. With no `groupId` the store closes it everywhere, so ask.
+ */
+export function confirmDiscard(path: string, groupId?: GroupId): boolean {
+  const { openFiles, groups } = useWorkspaceStore.getState();
+  if (!openFiles[path]?.dirty) return true;
+  if (groupId && Object.entries(groups).some(([id, g]) => id !== groupId && g.openOrder.includes(path))) {
+    return true;
+  }
+  return window.confirm(`Discard unsaved changes to ${path}?`);
+}
+
 export function useFileLocks(): FileLocksApi {
   const locks = useWorkspaceStore(selectLocks);
   const self = useWorkspaceStore(selectSelf);
@@ -92,6 +107,7 @@ export function useFileLocks(): FileLocksApi {
 
   const closeFile = useCallback(
     (path: string, groupId?: GroupId) => {
+      if (!confirmDiscard(path, groupId)) return;
       useWorkspaceStore.getState().closeFile(path, groupId);
       // `openFiles` still holds the record iff SOME group still has the tab, so
       // this is the one question that decides whether the lock goes back.

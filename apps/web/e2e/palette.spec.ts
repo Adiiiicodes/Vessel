@@ -74,7 +74,6 @@ const EXPECTED_IDS = [
   'view.showExplorer',
   'view.showTerminal',
   'view.showOutput',
-  'view.showProblems',
   'terminal.new',
   'workspace.refreshExplorer',
 ];

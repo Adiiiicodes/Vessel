@@ -11,14 +11,9 @@ export interface MenuProps {
   actions: ToolbarActions;
   notepad: boolean;
   terminal: boolean;
-  aiDoc: boolean;
 }
 
 export interface ToolbarActions {
-  /** Open from local device */
-  openLocal: () => void;
-  /** Open from project files (TODO: implement with new backend) */
-  openProject: () => void;
   /** Save to local device */
   saveLocal: () => void;
   /** Save to project (TODO: implement with new backend) */
@@ -95,9 +90,7 @@ export interface ToolbarActions {
   toggleNotepadPanel: () => void;
   /** Toggle terminal panel */
   toggleTerminalPanel: () => void;
-  /** Toggle AI Explain panel */
-  toggleAIDocPanel: () => void;
-  /** Manual */
+  /** Opens the README */
   manual: () => void;
   /** About */
   about: () => void;

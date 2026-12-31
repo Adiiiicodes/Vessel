@@ -599,10 +599,19 @@ describeAgentE2e('a brief becomes a working application', () => {
       .isVisible()
       .catch(() => false);
 
-    await page.getByTestId('activity-preview').click();
+    // A workspace the dashboard just created opens with the preview already
+    // showing (`?new=1`). A retried navigation has no flag, so it opens it by
+    // hand; the button is a TOGGLE, so it is only clicked when it is off.
+    const previewToggle = page.getByTestId('activity-preview');
+    if (navigatedBy === 'the application’s own router') {
+      await expect(previewToggle).toHaveAttribute('aria-pressed', 'true', { timeout: 30_000 });
+    } else if ((await previewToggle.getAttribute('aria-pressed')) !== 'true') {
+      await previewToggle.click();
+    }
     await expect(page.getByTestId('preview-pane')).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId('preview-interstitial')).toBeVisible({ timeout: 60_000 });
-    await expect(page.getByTestId('preview-container-status')).toBeVisible();
+    // Inside the collapsed details: present, not shown.
+    await expect(page.getByTestId('preview-container-status')).toBeAttached();
     await expect(
       page.getByTestId('preview-frame'),
       'nothing is being previewed while the container is being built',

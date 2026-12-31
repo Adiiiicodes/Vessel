@@ -56,7 +56,7 @@
 
 import { useEffect, useState } from 'react';
 
-import { List, Plus, RefreshCw } from 'lucide-react';
+import { List, Loader2, Plus, RefreshCw } from 'lucide-react';
 
 import { AIDocPanel } from '@/components/ai/AIDocPanel';
 import { useRenderCount } from '@/hooks/use-render-count';
@@ -72,6 +72,7 @@ import {
 import {
   selectActiveLanguage,
   selectActivePath,
+  selectContainerState,
   selectSocket,
   useWorkspaceStore,
 } from '@/stores/workspace';
@@ -98,9 +99,9 @@ function UserMessage({ entry }: { entry: TranscriptEntry }) {
 }
 
 function AssistantMessage({ entry }: { entry: TranscriptEntry }) {
-  // The run this message came out of, when this session watched it. A thread
-  // read back from the API after a restart has messages and no timelines, and
-  // that is honest: the work happened in a session that is over.
+  // The run this message came out of. After a reload the thread's newest run
+  // is rebuilt from its summary and event log (`settleFinished` in the store);
+  // older turns read back from the API have their messages and no timelines.
   const run = useAgentStore((s) => (entry.runId ? (s.runs[entry.runId] ?? null) : null));
 
   return (
@@ -131,7 +132,7 @@ function StreamNotice() {
       )}
     >
       {stream.status === 'error'
-        ? 'Lost the run stream. The run is still going, so reload to rejoin it.'
+        ? 'Lost the run stream. The panel checks on the run every few seconds and shows how it ended.'
         : `Reconnecting to the run (attempt ${stream.failures})…`}
     </p>
   );
@@ -143,6 +144,16 @@ function Transcript() {
   const threadId = useAgentStore(selectActiveThreadId);
   const state = useAgentStore((s) => s.messagesState);
   const error = useAgentStore((s) => s.error);
+  const pendingBrief = useAgentStore((s) => s.pendingBrief);
+  const losePendingBrief = useAgentStore((s) => s.losePendingBrief);
+  const briefLost = useAgentStore((s) => s.lostBrief);
+  const containerState = useWorkspaceStore(selectContainerState);
+
+  // A boot that failed will never start the brief's run. Say so, or the panel
+  // just goes blank and the brief looks lost.
+  useEffect(() => {
+    if (containerState === 'error') losePendingBrief();
+  }, [containerState, losePendingBrief]);
 
   // The live turn is rendered SEPARATELY from the transcript and only while it
   // is live: the moment it ends its prose becomes an assistant message, and
@@ -154,6 +165,7 @@ function Transcript() {
   // conversation it has nothing to do with.
   const liveRun = run && !run.terminal && run.threadId === threadId ? run : null;
   const elsewhere = run !== null && !run.terminal && run.threadId !== threadId;
+  const briefWaiting = pendingBrief !== null && messages.length === 0 && !liveRun;
 
   return (
     <div
@@ -164,7 +176,26 @@ function Transcript() {
         <p className="p-1 text-xs text-vessel-muted">Loading the thread…</p>
       )}
 
-      {state === 'ready' && messages.length === 0 && !liveRun && (
+      {briefWaiting && (
+        <>
+          <UserMessage entry={{ id: 'brief', role: 'user', content: pendingBrief, createdAt: null, runId: null }} />
+          <div data-testid="agent-brief-pending" className="flex items-center gap-1.5 text-xs text-vessel-muted">
+            <Loader2 className="size-3.5 shrink-0 animate-spin text-vessel-dim" aria-hidden="true" />
+            <span>Booting the workspace (about 2-3 min). The agent starts on this brief when it is up.</span>
+          </div>
+        </>
+      )}
+
+      {briefLost !== null && messages.length === 0 && !liveRun && (
+        <>
+          <UserMessage entry={{ id: 'brief', role: 'user', content: briefLost, createdAt: null, runId: null }} />
+          <p data-testid="agent-brief-failed" className="text-xs text-vessel-danger">
+            The workspace did not finish booting, so the agent never started on this brief. Create the workspace again from the dashboard.
+          </p>
+        </>
+      )}
+
+      {state === 'ready' && messages.length === 0 && !liveRun && !briefWaiting && briefLost === null && (
         <p className="p-1 text-[0.8125rem] leading-relaxed text-vessel-muted">
           Ask the agent to build, change or explain something in this
           workspace. It works in the container, and a turn keeps going if you

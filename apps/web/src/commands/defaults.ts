@@ -26,6 +26,7 @@ import {
   acceptAllFileChanges,
   rejectFileChange,
 } from '@/components/agent/file-revert';
+import { confirmDiscard } from '@/hooks/use-file-locks';
 import { createTerminal } from '@/hooks/use-terminal-stream';
 import {
   selectActiveRun,
@@ -81,6 +82,7 @@ const newTerminalId = () => `t-${Math.random().toString(36).slice(2, 10)}`;
  * else could edit a file nobody had open.
  */
 function closeTab(path: string, groupId?: GroupId): void {
+  if (!confirmDiscard(path, groupId)) return;
   const store = ws();
   store.closeFile(path, groupId);
   if (useWorkspaceStore.getState().openFiles[path]) return;
@@ -224,13 +226,6 @@ export function buildDefaultCommands(openPalette: () => void): Command[] {
       category: 'View',
       scope: 'global',
       handler: () => ui().revealPanelTab('output'),
-    },
-    {
-      id: 'view.showProblems',
-      title: 'Show Problems',
-      category: 'View',
-      scope: 'global',
-      handler: () => ui().revealPanelTab('problems'),
     },
 
     // ── terminal ──

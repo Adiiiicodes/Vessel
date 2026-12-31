@@ -26,25 +26,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Download, Plus, Trash2, X } from 'lucide-react';
 import { motion } from 'motion/react';
-import { toast } from 'sonner';
 
-import { ClientEvents } from '@vessel/contract';
-
-import { AIErrorDetective, type TerminalError } from '@/components/ai/AIErrorDetective';
 import { screenText } from '@/components/terminal/registry';
 import { downloadText } from '@/components/terminal/utils';
 import { XtermView } from '@/components/terminal/xterm-view';
 import { PillHighlight } from '@/components/ui/pill-tabs';
 import { closeTerminal, createTerminal } from '@/hooks/use-terminal-stream';
 import { useRenderCount } from '@/hooks/use-render-count';
-import type { ErrorDetectiveRequest } from '@/lib/error-detective';
 import { cn } from '@/lib/utils';
-import {
-  selectActivePath,
-  selectProject,
-  selectSocket,
-  useWorkspaceStore,
-} from '@/stores/workspace';
+import { useWorkspaceStore } from '@/stores/workspace';
 
 /**
  * The default terminal's id. The contract lets the CLIENT choose it so output
@@ -171,21 +161,17 @@ export function TerminalPanel({
 } = {}) {
   useRenderCount('terminal-panel');
 
+  // Frozen for the life of the panel: every re-join mints a new connection id,
+  // and following it would open a second default pty and tab per reconnect.
   const connectionId = useWorkspaceStore((s) => s.connectionId);
-  const terminalId = terminalIdProp ?? defaultTerminalId(connectionId);
+  const [frozenId, setFrozenId] = useState<string | null>(() =>
+    connectionId ? defaultTerminalId(connectionId) : null,
+  );
+  if (!frozenId && connectionId) setFrozenId(defaultTerminalId(connectionId));
+  const terminalId = terminalIdProp ?? frozenId ?? DEFAULT_TERMINAL_ID;
   const order = useWorkspaceStore((s) => s.terminalOrder);
   const activeId = useWorkspaceStore((s) => s.activeTerminalId);
-  const socket = useWorkspaceStore(selectSocket);
-  const project = useWorkspaceStore(selectProject);
-  const activePath = useWorkspaceStore(selectActivePath);
-  const activeContent = useWorkspaceStore((s) =>
-    s.activePath ? s.openFiles[s.activePath]?.content : undefined,
-  );
-  const activeLanguage = useWorkspaceStore((s) =>
-    s.activePath ? (s.openFiles[s.activePath]?.language ?? 'plaintext') : 'plaintext',
-  );
 
-  const [diagnosing, setDiagnosing] = useState<ErrorDetectiveRequest | null>(null);
   /** Ids we have already asked the hub to open a pty for. */
   const created = useRef<Set<string>>(new Set());
 
@@ -226,21 +212,6 @@ export function TerminalPanel({
   const clear = useCallback(() => {
     if (activeId) useWorkspaceStore.getState().clearTerminal(activeId);
   }, [activeId]);
-
-  const diagnoseContext = { path: activePath, language: activeLanguage };
-
-  // The offer is made in the contract's vocabulary (`lib/error-detective.ts`)
-  // and answered, for now, by the imported panel over the legacy
-  // `ai-debug-error` socket event. Translating HERE rather than at the offer is
-  // what keeps the call site typed against the contract that will replace it.
-  const legacyError: TerminalError | null = diagnosing
-    ? {
-        command: diagnosing.context.command ?? '',
-        stdout: diagnosing.context.output,
-        stderr: '',
-        exitCode: Number(diagnosing.error.code.replace('exit_', '')) || 1,
-      }
-    : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-vessel-surface">
@@ -310,48 +281,11 @@ export function TerminalPanel({
             <XtermView
               terminalId={id}
               active={id === activeId}
-              onDiagnose={setDiagnosing}
-              diagnoseContext={diagnoseContext}
             />
           </div>
         ))}
       </div>
 
-      {socket && legacyError && (
-        <AIErrorDetective
-          socket={socket}
-          error={legacyError}
-          currentFile={activePath}
-          fileContent={activeContent ?? ''}
-          language={activeLanguage}
-          projectId={project?.projectId}
-          cwd={diagnosing?.context.cwd}
-          projectType={project?.type}
-          onApplyFix={(newContent) => {
-            // The AI's fix is a full-content save: write it, and leave the dirty
-            // dot to `file:written` like every other save.
-            const store = useWorkspaceStore.getState();
-            const path = store.activePath;
-            if (!path) return;
-            store.socket?.emit(ClientEvents.FileWrite, { path, content: newContent });
-            toast.success('AI fix applied');
-            setDiagnosing(null);
-          }}
-          onInsertCommand={(command) => {
-            // There is no input box any more — the shell owns the line. The
-            // corrected command goes to the pty's stdin WITHOUT a newline, so
-            // the user reads it before pressing Enter.
-            if (activeId) {
-              useWorkspaceStore.getState().socket?.emit(ClientEvents.TerminalInput, {
-                terminalId: activeId,
-                data: command,
-              });
-            }
-            setDiagnosing(null);
-          }}
-          onDismiss={() => setDiagnosing(null)}
-        />
-      )}
     </div>
   );
 }

@@ -29,13 +29,11 @@ const MobileMenu = ({
   actions,
   notepad,
   terminal,
-  aiDoc,
 }: MenuProps) => {
   const menuConfig = createMenuConfig(
     modKey,
     notepad,
     terminal,
-    aiDoc,
   );
 
   const menubarRef = useRef<HTMLDivElement>(null);

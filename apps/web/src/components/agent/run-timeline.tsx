@@ -40,6 +40,7 @@ import { Markdown } from './markdown';
 import { PermissionCard } from './permission-card';
 import { PlanCard } from './plan-card';
 import { QuestionCard } from './question-card';
+import { TurnOutcome } from './turn-outcome';
 
 function lastLine(text: string): string {
   const lines = text.trimEnd().split('\n');
@@ -243,11 +244,11 @@ export function Timeline({ runId, entries }: { runId: string; entries: TimelineE
  * replaced it (once the turn ended), and whether the footer animates.
  */
 export function RunDetail({ run, live }: { run: RunView; live: boolean }) {
-  // A turn stopped in its first second has no thinking, no tools, no plan and
-  // no cost. The wrapper would then be an empty box under the message that
-  // already says "Stopped." — so it is not rendered at all.
+  // A turn that never ended here (a stream given up on) and did nothing has
+  // nothing to show. A finished one always has its outcome row.
   const empty =
     !live &&
+    !run.terminal &&
     !run.resumed &&
     !run.thinking &&
     run.timeline.length === 0 &&
@@ -299,6 +300,9 @@ export function RunDetail({ run, live }: { run: RunView; live: boolean }) {
           </span>
         </div>
       )}
+
+      {/* HOW IT ENDED, once it has: the headline a reader looks for first. */}
+      {!live && <TurnOutcome run={run} />}
 
       {/* THE COST IS ITS OWN CARD BECAUSE THERE ARE TWO NUMBERS. What used to
           be here was `$${run.cost.costUsd}` — the last `cost_update` frame,

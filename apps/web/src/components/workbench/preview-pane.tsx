@@ -42,6 +42,8 @@
 
 'use client';
 
+import { useWorkspaceStore } from '@/stores/workspace';
+import { useAgentStore } from '@/stores/agent';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { ExternalLink, RotateCw, X } from 'lucide-react';
@@ -76,6 +78,10 @@ const REASONS: Record<string, string> = {
   unknown: 'The API reported the workspace as not ready, without a reason.',
 };
 
+
+/** How long after the workspace is ready the brief's run may take to appear. */
+const BRIEF_GRACE_MS = 45_000;
+
 export function PreviewPane({ workspaceId }: { workspaceId: string }) {
   useRenderCount('preview-pane');
 
@@ -87,6 +93,25 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
   const togglePreview = useWorkbenchUi((s) => s.togglePreview);
 
   const status = usePreview(workspaceId, open);
+
+  // Tell the rest of the workbench (the agent panel's pending brief) that this
+  // boot is over. ponytail: only the preview polls the status; a closed preview
+  // leaves the brief spinner up, add a status poll to the workspace store if that matters.
+  const setContainerState = useWorkspaceStore((s) => s.setContainerState);
+  useEffect(() => {
+    if (status.projectStatus === 'failed') setContainerState('error');
+  }, [status.projectStatus, setContainerState]);
+
+  // The server starts the brief's run the moment the workspace is ready. If none
+  // has shown up well after that, it is not coming (the server logged why):
+  // give the brief back as a draft so one click sends it.
+  const releasePendingBrief = useAgentStore((s) => s.releasePendingBrief);
+  const workspaceUp = status.projectStatus === 'ready' || status.projectStatus === 'ready_with_warnings';
+  useEffect(() => {
+    if (!workspaceUp) return;
+    const id = setTimeout(releasePendingBrief, BRIEF_GRACE_MS);
+    return () => clearTimeout(id);
+  }, [workspaceUp, releasePendingBrief]);
 
   const [path, setPath] = useState('/');
   const [draftPath, setDraftPath] = useState('/');
@@ -347,6 +372,12 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
   );
 }
 
+function formatElapsed(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return m > 0 ? `${m}m ${String(s).padStart(2, '0')}s` : `${s}s`;
+}
+
 function Interstitial({
   status,
   displayUrl,
@@ -356,7 +387,11 @@ function Interstitial({
   displayUrl: string;
   onRetry: () => void;
 }) {
+  // The project row can fail (a dev server that missed its boot budget) while
+  // the container itself still answers, so readiness alone would wait forever.
+  const bootFailed = status.projectStatus === 'failed';
   const fatal =
+    bootFailed ||
     status.reason === 'no_container' ||
     status.reason === 'failed' ||
     status.reason === 'destroyed';
@@ -365,6 +400,15 @@ function Interstitial({
   // sentence rather than a readiness reason, because the readiness route never
   // said anything was wrong — it is the OTHER question that is still answering no.
   const laneWaiting = status.ready && status.registered === false;
+
+  // Seconds since this screen appeared. A boot can take minutes, and a number
+  // that moves says the page has not frozen.
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    const started = Date.now();
+    const id = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(id);
+  }, []);
 
   return (
     <div
@@ -379,36 +423,49 @@ function Interstitial({
           than replaced by a friendlier lie. */}
       <p data-testid="preview-reason" className="mt-3 max-w-sm text-sm text-vessel-muted">
         {status.error ??
-          (laneWaiting
-            ? 'The container is running; its preview lane has not registered with the proxy yet.'
+          (bootFailed
+            ? 'The workspace did not finish booting. Create it again from the dashboard.'
+            : laneWaiting
+            ? 'The app is running. Its preview address is still being set up.'
             : status.reason
               ? (REASONS[status.reason] ?? status.reason)
               : 'Waiting for a reply…')}
       </p>
 
-      <dl
-        data-testid="preview-detail"
-        className="mt-6 grid max-w-full grid-cols-[auto_minmax(0,auto)] gap-x-4 gap-y-1 text-left text-xs text-vessel-dim [&_dd]:font-mono [&_dt]:text-vessel-muted"
-      >
-        <dt>container</dt>
-        <dd data-testid="preview-container-status">{status.containerStatus ?? '—'}</dd>
-        <dt>project</dt>
-        <dd>{status.projectStatus ?? '—'}</dd>
-        {status.terminationReason && (
-          <>
-            <dt>terminated</dt>
-            <dd>{status.terminationReason}</dd>
-          </>
-        )}
-        <dt>reason</dt>
-        <dd>{status.reason ?? '—'}</dd>
-        <dt>lane</dt>
-        <dd data-testid="preview-lane">
-          {status.registered === null ? '—' : status.registered ? 'registered' : 'not registered'}
-        </dd>
-        <dt>url</dt>
-        <dd className="max-w-[16rem] truncate">{displayUrl}</dd>
-      </dl>
+      {!fatal && !status.loading && (
+        <p data-testid="preview-elapsed" className="mt-2 text-xs tabular-nums text-vessel-dim">
+          Waiting for {formatElapsed(elapsed)}
+        </p>
+      )}
+
+      {/* Collapsed: the raw fields help someone debugging, not someone
+          watching a workspace boot. */}
+      <details className="mt-6 max-w-full text-xs text-vessel-dim">
+        <summary className="cursor-pointer select-none text-vessel-muted">Details</summary>
+        <dl
+          data-testid="preview-detail"
+          className="mt-2 grid max-w-full grid-cols-[auto_minmax(0,auto)] gap-x-4 gap-y-1 text-left text-xs text-vessel-dim [&_dd]:font-mono [&_dt]:text-vessel-muted"
+        >
+          <dt>container</dt>
+          <dd data-testid="preview-container-status">{status.containerStatus ?? '—'}</dd>
+          <dt>project</dt>
+          <dd>{status.projectStatus ?? '—'}</dd>
+          {status.terminationReason && (
+            <>
+              <dt>terminated</dt>
+              <dd>{status.terminationReason}</dd>
+            </>
+          )}
+          <dt>reason</dt>
+          <dd>{status.reason ?? '—'}</dd>
+          <dt>lane</dt>
+          <dd data-testid="preview-lane">
+            {status.registered === null ? '—' : status.registered ? 'registered' : 'not registered'}
+          </dd>
+          <dt>url</dt>
+          <dd className="max-w-[16rem] truncate">{displayUrl}</dd>
+        </dl>
+      </details>
 
       <Button
         type="button"

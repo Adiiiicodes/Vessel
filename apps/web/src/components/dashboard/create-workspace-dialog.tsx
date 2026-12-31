@@ -357,7 +357,7 @@ export function CreateWorkspaceForm({
             disabled={busy}
             rows={5}
             onChange={(e) => set({ brief: e.target.value })}
-            placeholder="A recipe box where I can save recipes, tag them, and search by ingredient."
+            placeholder="A pomodoro timer with start, pause and reset, in a clean, minimal design."
           />
           <p className="text-xs text-vessel-muted">
             The workspace starts from whichever template fits, and this becomes the

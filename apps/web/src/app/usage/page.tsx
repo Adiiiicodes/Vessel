@@ -27,6 +27,7 @@
 
 import { useEffect, useState } from 'react';
 
+import Link from 'next/link';
 import { motion } from 'motion/react';
 
 import { api, isApiError } from '@/lib/api-client';
@@ -134,7 +135,13 @@ export default function UsagePage() {
     // shorten the table under it and move the scroll position mid-glide.
     <motion.div layoutScroll className="h-dvh overflow-y-auto bg-vessel-bg text-vessel-text">
       <div className="mx-auto max-w-5xl px-6 py-10">
-        <h1 className="display text-5xl">Usage</h1>
+        <Link
+          href="/dashboard"
+          className="text-sm text-vessel-muted transition-colors hover:text-vessel-text"
+        >
+          Back to your workspaces
+        </Link>
+        <h1 className="display mt-4 text-5xl">Usage</h1>
         <p className="mt-4 max-w-2xl text-vessel-muted">
           What the platform paid providers, and what you were charged. They are two
           different units, and they are never added together.

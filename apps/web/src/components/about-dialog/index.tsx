@@ -58,9 +58,6 @@ const titleClass = 'flex items-center gap-x-2.5 text-4xl leading-none';
 
 const credits = (
   <div className="space-y-2 text-sm">
-    <p className="text-vessel-muted">
-      Made with 💕 by <span className="font-medium text-vessel-text">Vessel</span>
-    </p>
     <nav className="flex flex-wrap gap-x-5 gap-y-1" aria-label="External links">
       <ExternalLink />
     </nav>
@@ -135,6 +132,6 @@ const AboutDialog = forwardRef<AboutDialogRef>((_props, ref) => {
   );
 });
 
-AboutDialog.displayName = 'OpenPromptDialog';
+AboutDialog.displayName = 'AboutDialog';
 
 export { AboutDialog, type AboutDialogRef };

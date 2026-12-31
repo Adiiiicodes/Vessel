@@ -63,13 +63,16 @@ import {
   runEventsUrl,
   runStatusIsLive,
   startTurn,
+  toFailure,
   toFilePatch,
   toTokens,
   type AgentMessage,
+  type AgentRunSummary,
   type AgentThread,
   type FilePatchView,
   type PermissionReply,
   type RunRevertResult,
+  type TurnFailure,
   type TurnIntent,
 } from '@/lib/agent-api';
 import { getToken, isApiError, refreshSession } from '@/lib/api-client';
@@ -368,6 +371,12 @@ export interface RunView {
   plan: RunPlan | null;
   previewUrl: string | null;
   error: { code: string; message: string } | null;
+  /** The API's human failure (title, detail, action, incident id), from the
+   *  terminal frame or, after a reload, from `runs.summary.failure`. */
+  failure: TurnFailure | null;
+  /** The post-turn check's closing line ("Checked the app — …"), kept after
+   *  the turn ends instead of vanishing with the phase label. */
+  checkText: string | null;
   cancelReason: RunCancelReason | null;
   /** Permission asks, in arrival order. Pending ones have `decision === null`. */
   asks: PermissionAsk[];
@@ -425,6 +434,8 @@ export function emptyRun(
     plan: null,
     previewUrl: null,
     error: null,
+    failure: null,
+    checkText: null,
     cancelReason: null,
     asks: [],
     questions: [],
@@ -852,7 +863,13 @@ export function applyFrame(run: RunView, frame: DecodedFrame): RunView {
       // shows a person the sentence and falls back to the label.
       const text = typeof data.text === 'string' && data.text ? data.text : null;
       const phase = typeof data.phase === 'string' && data.phase ? data.phase : null;
-      return { ...next, phase: text ?? phase ?? next.phase };
+      // A `verifying` text is the post-turn check talking; its LAST one is the
+      // result, written just before the terminal, so it is kept for the outcome.
+      return {
+        ...next,
+        phase: text ?? phase ?? next.phase,
+        checkText: phase === 'verifying' && text ? text : next.checkText,
+      };
     }
 
     case StreamEvents.Thinking:
@@ -931,9 +948,15 @@ export function applyFrame(run: RunView, frame: DecodedFrame): RunView {
     case StreamEvents.FileWrite: {
       const path = readWritePath(frame.data);
       if (!path) return next;
+      const files = run.files.includes(path) ? run.files : [...run.files, path];
+      // One write arrives as two back-to-back frames (the tool's and the file
+      // watcher's); the second is the same fact. A later write to the same file
+      // is a new event and keeps its chip.
+      const last = run.timeline[run.timeline.length - 1];
+      if (last?.kind === 'file' && last.path === path) return { ...next, files };
       return {
         ...next,
-        files: run.files.includes(path) ? run.files : [...run.files, path],
+        files,
         timeline: [
           ...run.timeline,
           { kind: 'file', key: `f-${run.seq}`, seq: run.seq, path },
@@ -1183,12 +1206,16 @@ export function applyFrame(run: RunView, frame: DecodedFrame): RunView {
 
     case StreamEvents.RunError: {
       const message = typeof data.message === 'string' ? data.message : 'the run failed';
+      const failure = toFailure(data.failure) ?? next.failure;
       return {
         ...next,
         terminal: true,
         ok: false,
         error: { code: typeof data.code === 'string' ? data.code : 'error', message },
-        timeline: note(next, 'error', message),
+        failure,
+        // The outcome row says it, with the detail and the action, when the
+        // API sent a failure. The bare note is for a server that did not.
+        timeline: failure ? next.timeline : note(next, 'error', message),
       };
     }
 
@@ -1201,6 +1228,7 @@ export function applyFrame(run: RunView, frame: DecodedFrame): RunView {
         // `ok: false` here is what put a permanent red chip in codex's history.
         ok: next.ok,
         cancelReason: reason,
+        failure: toFailure(data.failure) ?? next.failure,
         cancelledAt: Date.now(),
       };
     }
@@ -1238,18 +1266,157 @@ function fromMessage(message: AgentMessage): TranscriptEntry {
   };
 }
 
-/** What an assistant entry says when a run ended without prose. */
-function closingText(run: RunView): string {
-  if (run.error) return run.error.message;
+/**
+ * How a finished turn ended, as the outcome row says it. Null while it runs.
+ *
+ * The API's `failure` wins: it is the one place failure copy is written, and it
+ * says what to do. A spend-cap stop is amber, not red: the work so far is kept.
+ */
+export interface TurnOutcome {
+  tone: 'ok' | 'warn' | 'error' | 'muted';
+  title: string;
+  detail: string | null;
+  action: string | null;
+  incidentId: string | null;
+}
+
+export function turnOutcome(run: RunView): TurnOutcome | null {
+  if (!run.terminal) return null;
+  const plain = { detail: null, action: null, incidentId: null };
+  const failure = run.failure;
+  if (failure && failure.code !== 'cancelled') {
+    return {
+      tone: failure.code === 'spend_cap' || failure.code === 'credits_exhausted' ? 'warn' : 'error',
+      title: failure.title,
+      detail: failure.detail || null,
+      action: failure.action === 'none' ? null : failure.action,
+      incidentId: failure.incidentId,
+    };
+  }
   if (run.cancelReason) {
     return run.cancelReason === 'user'
-      ? 'Stopped.'
-      : `Stopped by the server (${run.cancelReason.replace(/_/g, ' ')}).`;
+      ? { tone: 'muted', title: 'You stopped this turn', ...plain }
+      : {
+          tone: 'warn',
+          title: `The server stopped this turn (${run.cancelReason.replace(/_/g, ' ')})`,
+          ...plain,
+        };
   }
-  if (run.files.length) {
-    return `Done — ${run.files.length} file${run.files.length === 1 ? '' : 's'} written.`;
+  if (run.error) return { tone: 'error', title: run.error.message, ...plain, action: 'retry' };
+  if (run.ledger?.status === 'succeeded_with_warnings') {
+    return {
+      tone: 'warn',
+      title: 'Finished with warnings',
+      detail: 'Some of the work this turn described may not have reached the disk. Check the changes before building on them.',
+      action: null,
+      incidentId: null,
+    };
   }
-  return 'Done.';
+  return { tone: 'ok', title: 'Finished', ...plain };
+}
+
+/**
+ * The check line, rebuilt from `runs.summary.postTurn` after a reload. Mirrors
+ * `postTurnStatusText` in `apps/api/…/run/thread-policy.ts` minus the quoted
+ * first finding, which the stream had and the summary keeps only as data.
+ */
+export function postTurnLine(postTurn: Record<string, unknown> | null | undefined): string | null {
+  if (!postTurn) return null;
+  const preview = asBag(postTurn.preview);
+  const checks = asBag(postTurn.checks);
+  const findings = Array.isArray(checks.findings) ? checks.findings : [];
+  let problems = findings.filter((f) => asBag(f).severity === 'error').length;
+  if (preview.ok === false && preview.notBootable !== true && preview.reason) problems += 1;
+  if (problems > 0) return `Checked the app — ${problems} problem${problems === 1 ? '' : 's'} found`;
+  if (postTurn.timedOut === true) return 'Checking the app took too long — stopped before it finished';
+  if ((Array.isArray(checks.ran) && checks.ran.length > 0) || preview.ok === true) {
+    return 'Checked the app — no problems found';
+  }
+  return 'The app could not be checked after this turn';
+}
+
+/**
+ * Close a run from what `GET /runs/:id` (or a thread's `activeRun`) says about
+ * it. Used after a reload, and when the stream gave up on a run that then
+ * finished. What the stream already said is kept; the summary fills the gaps.
+ */
+export function settleRun(run: RunView, summary: AgentRunSummary): RunView {
+  const failure = run.failure ?? summary.failure ?? null;
+  const cancelled = summary.status === 'cancelled';
+  return {
+    ...run,
+    terminal: true,
+    done: true,
+    ok:
+      summary.status === 'succeeded' || summary.status === 'succeeded_with_warnings'
+        ? true
+        : summary.status === 'failed'
+          ? false
+          : run.ok,
+    failure,
+    checkText: run.checkText ?? postTurnLine(summary.postTurn),
+    error:
+      run.error ??
+      (summary.status === 'failed'
+        ? { code: failure?.code ?? 'error', message: failure?.title ?? summary.error ?? 'The turn did not finish' }
+        : null),
+    cancelReason:
+      run.cancelReason ??
+      (!cancelled
+        ? null
+        : failure?.code === 'spend_cap' || failure?.code === 'credits_exhausted'
+          ? 'spend_cap'
+          : summary.terminationReason === 'client_disconnect'
+            ? 'disconnect'
+            : 'user'),
+    ledger: { costUsd: summary.costUsd, tokens: summary.tokens, status: summary.status },
+    ledgerState: 'ready',
+  };
+}
+
+// ── The brief a new workspace is booting for ────────────────────────────────
+//
+// `POST /workspaces` takes the brief and starts the first turn only when the
+// dev server is up, minutes later, and the brief is not a thread message until
+// then. The dashboard hands it over here so the panel can show it as pending
+// and keep the composer shut: a prompt typed in that window takes the
+// workspace's lease and the brief's own run then fails with a 409.
+
+const BRIEF_KEY = 'vessel.agent.pendingBrief.';
+/** ponytail: a fixed expiry instead of reading provisioning state; a boot
+ *  that failed stops blocking the composer after this. */
+const BRIEF_TTL_MS = 15 * 60_000;
+
+export function rememberBrief(workspaceId: string, brief: string): void {
+  try {
+    sessionStorage.setItem(BRIEF_KEY + workspaceId, JSON.stringify({ brief, at: Date.now() }));
+  } catch {
+    // A blocked storage loses the pending line, nothing else.
+  }
+}
+
+function recallBrief(workspaceId: string): string | null {
+  try {
+    const raw = sessionStorage.getItem(BRIEF_KEY + workspaceId);
+    if (!raw) return null;
+    const { brief, at } = JSON.parse(raw) as { brief?: unknown; at?: unknown };
+    if (typeof brief === 'string' && brief && typeof at === 'number' && Date.now() - at < BRIEF_TTL_MS) {
+      return brief;
+    }
+    sessionStorage.removeItem(BRIEF_KEY + workspaceId);
+  } catch {
+    // Unreadable is the same as absent.
+  }
+  return null;
+}
+
+function forgetBrief(workspaceId: string | null): void {
+  if (!workspaceId) return;
+  try {
+    sessionStorage.removeItem(BRIEF_KEY + workspaceId);
+  } catch {
+    // Nothing to clean up.
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1300,6 +1467,18 @@ export interface AgentStore {
 
   /** Bumped by `focusComposer()`; the composer watches it and takes focus. */
   focusToken: number;
+
+  /** A new workspace's brief, waiting for the boot. See `rememberBrief`. */
+  pendingBrief: string | null;
+  clearPendingBrief(): void;
+  /** The brief of a boot that failed, kept so the panel can say what was lost. */
+  lostBrief: string | null;
+  /** The boot failed: the brief will never start. */
+  losePendingBrief(): void;
+  /** The workspace is up but no run came: hand the brief back as a draft to send. */
+  releasePendingBrief(): void;
+  /** Send again the prompt that started `runId`. */
+  retry(runId: string): Promise<void>;
 
   setWorkspace(workspaceId: string): void;
   refreshThreads(): Promise<void>;
@@ -1430,6 +1609,8 @@ const initial = {
   sending: false,
   error: null,
   focusToken: 0,
+  pendingBrief: null as string | null,
+  lostBrief: null as string | null,
 };
 
 const messageOf = (error: unknown): string =>
@@ -1572,7 +1753,9 @@ export const useAgentStore = create<AgentStore>()((set, get) => {
     // see `fileWrites`. A replayed frame raises the signal again, and that is
     // correct rather than tolerated — a tab that has just been reloaded has no
     // idea what is on disk either, so re-reading it is exactly what it needs.
-    if (frame.event === StreamEvents.FileWrite) {
+    // NOT for a run that is already over: that is a reload replaying a finished
+    // turn for its timeline, and pulsing the editor for old writes is noise.
+    if (frame.event === StreamEvents.FileWrite && !before.done) {
       // The SAME reader the reducer used, so the chip in the timeline and the
       // tab that refreshes are talking about one file.
       const path = readWritePath(frame.data);
@@ -1601,7 +1784,9 @@ export const useAgentStore = create<AgentStore>()((set, get) => {
           {
             id: `run-${runId}`,
             role: 'assistant',
-            content: after.prose || closingText(after),
+            // Empty when the turn said nothing: the outcome row under the run
+            // says how it ended, so the message does not repeat it.
+            content: after.prose,
             createdAt: new Date().toISOString(),
             runId,
           },
@@ -1688,6 +1873,55 @@ export const useAgentStore = create<AgentStore>()((set, get) => {
     }).start();
   }
 
+  /**
+   * Show a FINISHED run the way it ended: its outcome, cost and check line from
+   * the summary at once, then its timeline and changes replayed from the run's
+   * event log (which ends on its own `done`, so nothing is finalised twice).
+   * `messages`, when given, is the server's transcript, which already holds the
+   * answer the turn wrote; an empty assistant entry hosts the outcome when the
+   * turn wrote none.
+   */
+  function settleFinished(
+    threadId: string,
+    summary: AgentRunSummary,
+    messages: TranscriptEntry[] | null = null,
+  ): void {
+    const intent = (summary.intent ?? get().intent) as TurnIntent;
+    const known = get().runs[summary.id];
+    // ATTACH FIRST. A run this tab does not hold yet (a reload) must replay
+    // from 0: attach only trusts the stored cursor for a run already in
+    // `runs`, and putting it there first made the replay start at its last
+    // frame — outcome row, empty timeline. A run already held (a stream given
+    // up on) still continues from its cursor.
+    attach(summary.id, threadId, intent, { resume: true });
+    set((state) => {
+      const base = messages ?? state.messages;
+      const answered = base.some((m) => m.role === 'assistant' && m.runId === summary.id);
+      // attach marks a run it creates as resumed; a finished run shown after a
+      // reload is not one, so it carries no "Resumed" note.
+      const held = state.runs[summary.id];
+      const run = known ?? (held ? { ...held, resumed: false } : emptyRun(summary.id, threadId, intent));
+      return {
+        runs: {
+          ...state.runs,
+          [summary.id]: settleRun(run, summary),
+        },
+        messages: answered
+          ? base
+          : [
+              ...base,
+              {
+                id: `run-${summary.id}`,
+                role: 'assistant',
+                content: known?.prose ?? '',
+                createdAt: null,
+                runId: summary.id,
+              },
+            ],
+      };
+    });
+  }
+
   return {
     ...initial,
 
@@ -1695,7 +1929,34 @@ export const useAgentStore = create<AgentStore>()((set, get) => {
       if (get().workspaceId === workspaceId) return;
       closeLive();
       stopWatch();
-      set({ ...initial, workspaceId });
+      set({ ...initial, workspaceId, pendingBrief: recallBrief(workspaceId) });
+    },
+
+    clearPendingBrief: () => {
+      if (get().pendingBrief === null) return;
+      forgetBrief(get().workspaceId);
+      set({ pendingBrief: null });
+    },
+
+    releasePendingBrief: () => {
+      const { pendingBrief, activeRunId } = get();
+      if (pendingBrief === null || activeRunId !== null) return;
+      forgetBrief(get().workspaceId);
+      set({ pendingBrief: null, draft: pendingBrief });
+    },
+
+    losePendingBrief: () => {
+      const brief = get().pendingBrief;
+      if (brief === null) return;
+      forgetBrief(get().workspaceId);
+      set({ pendingBrief: null, lostBrief: brief });
+    },
+
+    retry: async (runId) => {
+      const prompt = get().messages.find((m) => m.role === 'user' && m.runId === runId)?.content;
+      if (!prompt) return;
+      set({ draft: prompt });
+      await get().send();
     },
 
     refreshThreads: async () => {
@@ -1760,9 +2021,14 @@ export const useAgentStore = create<AgentStore>()((set, get) => {
             ? state.threads.map((t) => (t.id === detail.thread.id ? detail.thread : t))
             : [detail.thread, ...state.threads],
         }));
+        if (detail.messages.length > 0) get().clearPendingBrief();
         if (detail.run && runStatusIsLive(detail.run.status)) {
           const intent = (detail.run.intent ?? get().intent) as TurnIntent;
           attach(detail.run.id, threadId, intent, { resume: true });
+        } else if (detail.latest && !get().runs[detail.latest.id]) {
+          // A reload, or a thread opened after its last turn ended: show how
+          // that turn ended instead of a bare prompt and answer.
+          settleFinished(threadId, detail.latest);
         }
       } catch (error) {
         set({ messagesState: 'error', error: messageOf(error) });
@@ -1773,9 +2039,9 @@ export const useAgentStore = create<AgentStore>()((set, get) => {
     setIntent: (intent) => set({ intent }),
 
     send: async () => {
-      const { draft, intent, activeThreadId, sending } = get();
+      const { draft, intent, activeThreadId, sending, pendingBrief } = get();
       const prompt = draft.trim();
-      if (!prompt || !activeThreadId || sending) return;
+      if (!prompt || !activeThreadId || sending || pendingBrief) return;
       if (runIsActive(get().runs[get().activeRunId ?? ''] ?? null)) return;
 
       const optimistic: TranscriptEntry = {
@@ -1891,6 +2157,22 @@ export const useAgentStore = create<AgentStore>()((set, get) => {
       if (get().activeThreadId !== threadId || streamIsOpen()) return false;
 
       const run = detail.run;
+
+      // THE STREAM GAVE UP ON A RUN THAT HAS SINCE ENDED. `RunStream` stops
+      // after its last retry, and a run that finished during the outage is no
+      // longer live, so nothing above would ever reattach and the panel would
+      // spin until a reload. Ask the run itself once per tick instead.
+      const stuckId = get().activeRunId;
+      const stuck = stuckId ? get().runs[stuckId] : null;
+      if (stuckId && stuck && !stuck.terminal && stuck.threadId === threadId && run?.id !== stuckId) {
+        const summary =
+          detail.latest?.id === stuckId ? detail.latest : await getRun(stuckId).catch(() => null);
+        if (summary && !runStatusIsLive(summary.status) && !streamIsOpen()) {
+          settleFinished(threadId, summary, detail.messages.map(fromMessage));
+          return false;
+        }
+      }
+
       if (!run || !runStatusIsLive(run.status)) return false;
 
       // The transcript is rewritten only WITH an adoption. The run's own user
@@ -1908,6 +2190,8 @@ export const useAgentStore = create<AgentStore>()((set, get) => {
       // `resume: true` is the honest word for it — the turn is under way and
       // this panel has none of it — and `attach`'s own rule then replays from
       // frame 1, because a cursor is a claim to already hold those frames.
+      // The brief's run has started, so it is no longer pending.
+      get().clearPendingBrief();
       attach(run.id, threadId, (run.intent ?? get().intent) as TurnIntent, { resume: true });
       return true;
     },
@@ -1960,7 +2244,17 @@ export const useAgentStore = create<AgentStore>()((set, get) => {
           const run = state.runs[runId];
           if (!run) return state;
           return {
-            runs: { ...state.runs, [runId]: { ...run, ledger, ledgerState: 'ready' } },
+            runs: {
+              ...state.runs,
+              [runId]: {
+                ...run,
+                ledger,
+                ledgerState: 'ready',
+                // What the stream said wins; the row fills what it did not.
+                failure: run.failure ?? summary?.failure ?? null,
+                checkText: run.checkText ?? postTurnLine(summary?.postTurn),
+              },
+            },
           };
         });
 
