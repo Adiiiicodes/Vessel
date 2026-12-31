@@ -56,44 +56,43 @@ const SettingsSheet = forwardRef<SettingsSheetRef, SettingsSheetProps>(
           role="dialog"
           aria-label="Editor Settings"
           aria-modal="true"
-          className="w-[calc(100%-10%)] overflow-y-auto border-l border-white/[0.06] bg-vessel-surface/95 backdrop-blur-xl sm:min-w-[540px]"
+          // Opaque. The sheet slides over the editor, and nothing behind it is
+          // meant to show through.
+          className="w-[90%] overflow-y-auto bg-vessel-surface sm:min-w-[540px]"
         >
-          <SheetHeader className="text-left">
-            <SheetTitle className="font-syne text-vessel-text">Settings</SheetTitle>
-            <SheetDescription className="text-vessel-muted">
-              Configure your editor preferences.
-            </SheetDescription>
+          <SheetHeader>
+            <SheetTitle>Settings</SheetTitle>
+            <SheetDescription>Configure your editor preferences.</SheetDescription>
           </SheetHeader>
           <div
-            className="flex flex-col gap-y-4 py-4"
+            className="flex flex-col gap-y-6 pt-6"
             role="group"
             aria-label="Settings Options"
           >
-            <div>
-              <Label className="text-base" id="editor-section">
-                Editor Settings
+            <div className="space-y-1">
+              <Label className="text-sm text-vessel-text" id="editor-section">
+                Editor settings
               </Label>
-              <div className="text-muted-foreground text-sm">
+              <p className="text-xs leading-relaxed text-vessel-muted">
                 Customize the appearance of the editor and other settings. For
                 more information on editor settings, refer to the{' '}
                 <a
                   href="https://microsoft.github.io/monaco-editor/typedoc/variables/editor.EditorOptions.html"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-foreground hover:text-muted-foreground font-medium underline
-                    underline-offset-2 !transition-all"
+                  className="rounded-sm text-vessel-accent underline-offset-2 hover:underline"
                 >
                   Monaco Editor documentation
                 </a>
                 .
-              </div>
+              </p>
             </div>
             <EditorThemeSettings
               monaco={monaco}
               aria-labelledby="editor-section"
             />
-            <div className="top-16 space-y-2">
-              <Label className="font-normal">Settings</Label>
+            <div className="space-y-2">
+              <Label>Settings</Label>
               <EditorConfig
                 monaco={monaco}
                 editor={editor}

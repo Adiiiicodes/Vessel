@@ -11,7 +11,6 @@ import { FocusEvent, useRef } from 'react';
 import { LogOut } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
-import { Button } from '@/components/ui/button';
 import {
   Tooltip,
   TooltipContent,
@@ -38,16 +37,12 @@ const LeaveButton = ({ className }: LeaveButtonProps) => {
     <>
       <Tooltip>
         <TooltipTrigger onFocus={handleTooltipFocus} asChild>
-          <Button
+          <button
+            type="button"
             aria-label="Leave project"
             aria-haspopup="dialog"
             aria-expanded="false"
-            size="icon"
-            variant="ghost"
-            className={cn(
-              'animate-fade-in-top size-7 rounded-md p-0 text-vessel-muted transition-all hover:bg-red-500/10 hover:text-red-400',
-              className,
-            )}
+            className={cn('icon-btn', className)}
             onClick={handleButtonClick}
           >
             <LogOut
@@ -55,7 +50,7 @@ const LeaveButton = ({ className }: LeaveButtonProps) => {
               strokeWidth={2}
               aria-hidden="true"
             />
-          </Button>
+          </button>
         </TooltipTrigger>
         <TooltipContent
           role="tooltip"
@@ -63,7 +58,7 @@ const LeaveButton = ({ className }: LeaveButtonProps) => {
           sideOffset={8}
           className="mr-1"
         >
-          <p>Leave Project</p>
+          <p>Leave project</p>
         </TooltipContent>
       </Tooltip>
       <LeaveDialog ref={leaveDialogRef} aria-label="Confirm leaving project" />

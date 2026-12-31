@@ -2,7 +2,7 @@
  * Utility functions for editor settings management.
  * Features:
  * - Settings export to JSON
- * - Title case formatting
+ * - Setting names as sentence-case labels
  * - Settings file handling
  *
  * 
@@ -15,10 +15,12 @@ import { toast } from 'sonner';
 
 import { EDITOR_SETTINGS_KEY } from '@/lib/constants';
 
-// Convert camelCase to Title Case
+// Convert camelCase to a sentence-case label: `fontSize` to "Font size". A run
+// of capitals is an acronym and is left alone: `useShadowDOM` to "Use shadow DOM".
 export const formatTitle = (key: string): string => {
   return key
-    .replace(/([A-Z])/g, ' $1')
+    .replace(/([a-z\d])([A-Z])/g, '$1 $2')
+    .replace(/\b[A-Z][a-z]/g, (start) => start.toLowerCase())
     .replace(/^./, (str) => str.toUpperCase());
 };
 

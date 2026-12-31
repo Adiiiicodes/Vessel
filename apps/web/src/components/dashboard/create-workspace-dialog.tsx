@@ -33,7 +33,7 @@
 
 import { useCallback, useMemo, useState } from 'react';
 
-import { Loader2, Plus } from 'lucide-react';
+import { Plus } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -45,6 +45,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
+import { PillHighlight } from '@/components/ui/pill-tabs';
 import { Textarea } from '@/components/ui/textarea';
 import type { CreateWorkspaceRequest, Team } from '@/app/dashboard/types';
 
@@ -191,11 +192,7 @@ export function CreateWorkspaceForm({
   return (
     <div className="space-y-5">
       {/* ── mode ───────────────────────────────────────────────────────── */}
-      <div
-        role="tablist"
-        aria-label="How to start"
-        className="flex gap-1 rounded-lg bg-secondary p-1"
-      >
+      <div role="tablist" aria-label="How to start" className="flex flex-wrap gap-1">
         {(['template', 'brief', 'import'] as const).map((mode) => (
           <button
             key={mode}
@@ -215,28 +212,28 @@ export function CreateWorkspaceForm({
                   : { target: cardFor(form.template).targets[0] ?? 'web' }),
               })
             }
-            className={`flex-1 rounded-md px-3 py-1.5 font-dm-sans text-sm font-medium transition-colors disabled:opacity-50 ${
+            className={`relative flex h-9 items-center rounded-full px-4 text-sm font-medium transition-colors disabled:opacity-50 ${
               form.mode === mode
-                ? 'bg-card text-foreground shadow-sm'
-                : 'text-muted-foreground hover:text-foreground'
+                ? 'text-vessel-text'
+                : 'text-vessel-muted hover:text-vessel-text'
             }`}
           >
-            {mode === 'template'
-              ? 'From a template'
-              : mode === 'brief'
-                ? 'From a brief'
-                : 'Import a repo'}
+            {form.mode === mode && <PillHighlight group="create-mode" />}
+            <span className="relative z-10">
+              {mode === 'template'
+                ? 'From a template'
+                : mode === 'brief'
+                  ? 'From a brief'
+                  : 'Import a repo'}
+            </span>
           </button>
         ))}
       </div>
 
       {/* ── name ───────────────────────────────────────────────────────── */}
       <div className="space-y-1.5">
-        <label
-          htmlFor="workspace-name"
-          className="block font-dm-mono text-xs uppercase tracking-widest text-muted-foreground"
-        >
-          Name <span className="normal-case tracking-normal">(optional)</span>
+        <label htmlFor="workspace-name" className="field-label">
+          Name <span className="font-normal text-vessel-muted">(optional)</span>
         </label>
         <input
           id="workspace-name"
@@ -251,16 +248,14 @@ export function CreateWorkspaceForm({
                 ? 'Taken from the repository'
                 : 'Taken from the brief'
           }
-          className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 font-dm-sans text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-primary/50 disabled:opacity-50"
+          className="field"
         />
       </div>
 
       {/* ── template picker OR brief ───────────────────────────────────── */}
       {form.mode === 'template' ? (
-        <fieldset className="space-y-2" disabled={busy}>
-          <legend className="mb-2 font-dm-mono text-xs uppercase tracking-widest text-muted-foreground">
-            Template
-          </legend>
+        <fieldset disabled={busy}>
+          <legend className="field-label mb-1.5">Template</legend>
           <ul className="grid gap-2 sm:grid-cols-2">
             {TEMPLATE_CARDS.map((card) => {
               const active = form.template === card.id;
@@ -273,16 +268,16 @@ export function CreateWorkspaceForm({
                     onClick={() =>
                       set({ template: card.id, target: card.targets[0] ?? 'web' })
                     }
-                    className={`h-full w-full rounded-xl border p-3 text-left transition-colors disabled:opacity-50 ${
+                    className={`flex h-full w-full flex-col rounded-xl border p-3.5 text-left transition-colors disabled:opacity-50 ${
                       active
-                        ? 'border-primary/60 bg-secondary'
-                        : 'border-border bg-card hover:border-primary/30'
+                        ? 'border-vessel-text/40 bg-vessel-text/[0.11]'
+                        : 'border-vessel-line-strong hover:bg-vessel-text/[0.06]'
                     }`}
                   >
-                    <span className="block font-syne text-sm font-semibold text-foreground">
+                    <span className="block text-sm font-semibold text-vessel-text">
                       {card.label}
                     </span>
-                    <span className="mt-1 block font-dm-sans text-xs leading-snug text-muted-foreground">
+                    <span className="mt-1 block text-xs leading-snug text-vessel-muted">
                       {card.description}
                     </span>
                   </button>
@@ -292,12 +287,9 @@ export function CreateWorkspaceForm({
           </ul>
         </fieldset>
       ) : form.mode === 'import' ? (
-        <div className="space-y-4">
+        <div className="space-y-5">
           <div className="space-y-1.5">
-            <label
-              htmlFor="workspace-repo"
-              className="block font-dm-mono text-xs uppercase tracking-widest text-muted-foreground"
-            >
+            <label htmlFor="workspace-repo" className="field-label">
               Repository
             </label>
             <input
@@ -307,23 +299,20 @@ export function CreateWorkspaceForm({
               disabled={busy}
               onChange={(e) => set({ repoUrl: e.target.value })}
               placeholder="https://github.com/owner/repo"
-              className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 font-dm-mono text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-primary/50 disabled:opacity-50"
+              className="field font-mono"
             />
             {/* Said here rather than discovered as a failed clone three minutes
                 in. This deployment holds no GitHub App installation, so a
                 private URL comes back as "not found" from git itself. */}
-            <p className="font-dm-sans text-xs text-muted-foreground">
-              Public GitHub repositories. Vessel clones it, reads it once, works
-              out how to run it, and boots its dev server.
+            <p className="text-xs text-vessel-muted">
+              It has to be a public GitHub repository. Vessel clones it, reads it
+              once, works out how to run it, and boots its dev server.
             </p>
           </div>
 
           <div className="space-y-1.5">
-            <label
-              htmlFor="workspace-branch"
-              className="block font-dm-mono text-xs uppercase tracking-widest text-muted-foreground"
-            >
-              Branch <span className="normal-case tracking-normal">(optional)</span>
+            <label htmlFor="workspace-branch" className="field-label">
+              Branch <span className="font-normal text-vessel-muted">(optional)</span>
             </label>
             <input
               id="workspace-branch"
@@ -331,18 +320,14 @@ export function CreateWorkspaceForm({
               value={form.branch}
               disabled={busy}
               onChange={(e) => set({ branch: e.target.value })}
-              placeholder="the repository's default branch"
-              className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 font-dm-mono text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-primary/50 disabled:opacity-50"
+              placeholder="The repository's default branch"
+              className="field font-mono"
             />
           </div>
 
           <div className="space-y-1.5">
-            <label
-              htmlFor="workspace-import-brief"
-              className="block font-dm-mono text-xs uppercase tracking-widest text-muted-foreground"
-            >
-              First instruction{' '}
-              <span className="normal-case tracking-normal">(optional)</span>
+            <label htmlFor="workspace-import-brief" className="field-label">
+              First instruction <span className="font-normal text-vessel-muted">(optional)</span>
             </label>
             <Textarea
               id="workspace-import-brief"
@@ -353,19 +338,16 @@ export function CreateWorkspaceForm({
               onChange={(e) => set({ brief: e.target.value })}
               placeholder="Add a dark mode toggle to the header."
             />
-            <p className="font-dm-sans text-xs text-muted-foreground">
+            <p className="text-xs text-vessel-muted">
               Leave it empty to just open the workspace. If you fill it in, the
-              agent starts on it once the repo is up — working <em>in</em> your
-              code, not replacing it.
+              agent starts on it once the repo is up, and it works inside your
+              code rather than replacing it.
             </p>
           </div>
         </div>
       ) : (
         <div className="space-y-1.5">
-          <label
-            htmlFor="workspace-brief"
-            className="block font-dm-mono text-xs uppercase tracking-widest text-muted-foreground"
-          >
+          <label htmlFor="workspace-brief" className="field-label">
             Brief
           </label>
           <Textarea
@@ -377,9 +359,9 @@ export function CreateWorkspaceForm({
             onChange={(e) => set({ brief: e.target.value })}
             placeholder="A recipe box where I can save recipes, tag them, and search by ingredient."
           />
-          <p className="font-dm-sans text-xs text-muted-foreground">
+          <p className="text-xs text-vessel-muted">
             The workspace starts from whichever template fits, and this becomes the
-            first message to the agent — it starts building as soon as the
+            first message to the agent, which starts building as soon as the
             workspace is up.
           </p>
         </div>
@@ -391,9 +373,7 @@ export function CreateWorkspaceForm({
           all — the repository already is what it is, and the server reads that
           off the clone. */}
       <div className="space-y-1.5" hidden={form.mode === 'import'}>
-        <span className="block font-dm-mono text-xs uppercase tracking-widest text-muted-foreground">
-          Target
-        </span>
+        <span className="field-label">Target</span>
         <div role="group" aria-label="Target platform" className="flex gap-1">
           {TARGETS.map((target) => {
             const enabled = targetEnabled(target);
@@ -406,10 +386,10 @@ export function CreateWorkspaceForm({
                 disabled={busy || !enabled}
                 title={target === 'both' ? BOTH_DISABLED_REASON : undefined}
                 onClick={() => set({ target })}
-                className={`rounded-lg border px-3 py-1.5 font-dm-sans text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                className={`h-9 rounded-full px-4 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                   form.target === target
-                    ? 'border-primary/60 bg-secondary text-foreground'
-                    : 'border-border bg-card text-muted-foreground hover:text-foreground'
+                    ? 'bg-vessel-text/[0.13] text-vessel-text'
+                    : 'text-vessel-muted enabled:hover:text-vessel-text'
                 }`}
               >
                 {TARGET_LABELS[target]}
@@ -421,10 +401,7 @@ export function CreateWorkspaceForm({
 
       {/* ── team ───────────────────────────────────────────────────────── */}
       <div className="space-y-1.5">
-        <label
-          htmlFor="workspace-team"
-          className="block font-dm-mono text-xs uppercase tracking-widest text-muted-foreground"
-        >
+        <label htmlFor="workspace-team" className="field-label">
           Team
         </label>
         <select
@@ -433,7 +410,7 @@ export function CreateWorkspaceForm({
           value={form.teamId ?? ''}
           disabled={busy}
           onChange={(e) => set({ teamId: e.target.value || null })}
-          className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 font-dm-sans text-sm text-foreground outline-none transition-colors focus:border-primary/50 disabled:opacity-50"
+          className="field"
         >
           {/* Personal is first, and it is where a workspace lands unless the
               dashboard was scoped to a team when the button was pressed —
@@ -502,43 +479,44 @@ export function CreateWorkspaceDialog({
       }}
     >
       <DialogTrigger asChild>
-        <Button className="font-syne font-bold" data-testid="new-workspace">
-          <Plus className="mr-1.5 size-4" aria-hidden="true" />
+        <Button data-testid="new-workspace">
+          <Plus className="size-4" aria-hidden="true" />
           New workspace
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+      {/* A COLUMN WHOSE MIDDLE SCROLLS. The form is taller than a laptop screen
+          in template mode, and when the whole dialog scrolled the buttons were
+          the part below the fold. So the header and the footer keep their place
+          and only the form between them moves. */}
+      <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle className="font-syne">Create a workspace</DialogTitle>
+          <DialogTitle>Create a workspace</DialogTitle>
           <DialogDescription>
             A workspace is a container with your code in it, an editor, a terminal
             and a live preview. It opens straight away and finishes booting while
-            you watch — a couple of minutes for the dev server&rsquo;s first compile.
+            you watch, which takes a couple of minutes for the dev server&rsquo;s
+            first compile.
           </DialogDescription>
         </DialogHeader>
 
-        <CreateWorkspaceForm teams={teams} form={form} onChange={setForm} busy={busy} />
+        {/* Ruled above and below, so a form cut off by the scroll reads as
+            continuing rather than as ending. The side padding is room for the
+            fields' focus rings, which a scrolling box clips at its edges. */}
+        <div className="-mx-1 min-h-0 flex-1 overflow-y-auto border-y border-vessel-line px-1 py-4">
+          <CreateWorkspaceForm teams={teams} form={form} onChange={setForm} busy={busy} />
+        </div>
 
         <DialogFooter>
-          <Button variant="secondary" disabled={busy} onClick={() => setOpen(false)}>
+          <Button variant="ghost" disabled={busy} onClick={() => setOpen(false)}>
             Cancel
           </Button>
           <Button
             data-testid="create-submit"
-            className="font-syne font-bold"
-            disabled={busy || !canSubmit(form)}
+            busy={busy}
+            disabled={!canSubmit(form)}
             onClick={() => void submit()}
           >
-            {busy ? (
-              <>
-                <Loader2 className="mr-1.5 size-4 animate-spin" aria-hidden="true" />
-                Creating…
-              </>
-            ) : form.mode === 'import' ? (
-              'Import repository'
-            ) : (
-              'Create workspace'
-            )}
+            {busy ? 'Creating…' : form.mode === 'import' ? 'Import repository' : 'Create workspace'}
           </Button>
         </DialogFooter>
       </DialogContent>

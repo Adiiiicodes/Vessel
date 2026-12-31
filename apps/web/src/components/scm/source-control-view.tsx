@@ -40,21 +40,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import {
-  Check,
-  ChevronDown,
-  ChevronRight,
-  CloudUpload,
-  GitBranch,
-  Minus,
-  Plus,
-  RefreshCw,
-} from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, GitBranch, Minus, Plus, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 
 import type { VcsChange } from '@vessel/contract';
 
 import { DiffView } from '@/components/agent/diff-view';
+import { Button } from '@/components/ui/button';
 import { useFileLocks } from '@/hooks/use-file-locks';
 import { useRenderCount } from '@/hooks/use-render-count';
 import {
@@ -112,13 +104,14 @@ const STATE_BADGE: Record<VcsChange['state'], string> = {
   conflicted: '!',
 };
 
+/** New paths are green, changed ones amber, and what is gone or stuck is rose. */
 const STATE_TONE: Record<VcsChange['state'], string> = {
   added: 'text-vessel-ok',
-  modified: 'text-vessel-accent',
+  modified: 'text-vessel-warn',
   deleted: 'text-vessel-danger',
-  renamed: 'text-vessel-accent',
-  copied: 'text-vessel-accent',
-  typechange: 'text-vessel-accent',
+  renamed: 'text-vessel-warn',
+  copied: 'text-vessel-ok',
+  typechange: 'text-vessel-warn',
   untracked: 'text-vessel-ok',
   conflicted: 'text-vessel-danger',
 };
@@ -141,19 +134,19 @@ function ChangeRow({
   const conflicted = change.state === 'conflicted';
 
   return (
-    <li className="group flex items-center gap-x-1 pr-1">
+    // The `li` is the row, so the tint runs under the stage button and the
+    // status letter as well as the name. The button inside it is the part that
+    // selects.
+    <li className="list-row group h-7 gap-1 p-0 pr-1.5" data-active={selected}>
       <button
         type="button"
         data-testid={`scm-file-${staged ? 'staged' : 'unstaged'}-${change.path}`}
         onClick={onSelect}
-        className={cn(
-          'flex min-w-0 flex-1 items-baseline gap-x-2 py-0.5 pl-3 text-left text-[12px]',
-          'hover:bg-white/[0.04]',
-          selected && 'bg-white/[0.06]',
-        )}
+        // `pl-6` puts a file's name under its group's label, past the chevron.
+        className="flex h-full min-w-0 flex-1 items-baseline gap-x-2 rounded-md py-1 pl-6 text-left"
       >
-        <span className="min-w-0 truncate text-vessel-text/90">{name}</span>
-        <span className="min-w-0 flex-1 truncate text-[11px] text-vessel-muted/60">{dir}</span>
+        <span className="min-w-0 truncate">{name}</span>
+        <span className="min-w-0 flex-1 truncate text-[0.6875rem] text-vessel-muted group-data-[active=true]:text-vessel-dim">{dir}</span>
       </button>
       {/*
         A CONFLICT HAS NO STAGE BUTTON. Its `xy` is a merge state, and offering
@@ -167,7 +160,7 @@ function ChangeRow({
           aria-label={`${staged ? 'Unstage' : 'Stage'} ${change.path}`}
           title={staged ? 'Unstage' : 'Stage'}
           onClick={onToggle}
-          className="rounded p-0.5 text-vessel-muted opacity-0 transition-opacity hover:bg-white/[0.06] hover:text-vessel-text focus-visible:opacity-100 group-hover:opacity-100"
+          className="icon-btn size-6 opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
         >
           {staged ? (
             <Minus className="size-3.5" aria-hidden="true" />
@@ -179,7 +172,7 @@ function ChangeRow({
       <span
         aria-label={change.state}
         title={change.from ? `${change.state} from ${change.from}` : change.state}
-        className={cn('w-3 shrink-0 text-center font-mono text-[11px]', STATE_TONE[change.state])}
+        className={cn('w-4 shrink-0 text-center font-mono text-xs', STATE_TONE[change.state])}
       >
         {STATE_BADGE[change.state]}
       </span>
@@ -211,19 +204,21 @@ function Group({
 
   return (
     <section data-testid={`scm-group-${id}`}>
-      <header className="sticky top-0 z-10 flex items-center gap-x-1 bg-vessel-surface px-1.5 py-1">
+      <header className="view-header sticky top-0 z-10 gap-1 px-1.5">
         <button
           type="button"
           aria-label={label}
           aria-expanded={open}
           onClick={() => setOpen((o) => !o)}
-          className="flex min-w-0 flex-1 items-center gap-x-1 text-[11px] font-semibold uppercase tracking-widest text-vessel-muted hover:text-vessel-text"
+          className="flex h-7 min-w-0 flex-1 items-center gap-x-1 rounded-md px-1.5 text-left transition-colors hover:text-vessel-text"
         >
-          {open ? (
-            <ChevronDown className="size-3.5" aria-hidden="true" />
-          ) : (
-            <ChevronRight className="size-3.5" aria-hidden="true" />
-          )}
+          <ChevronRight
+            className={cn(
+              'size-3.5 shrink-0 transition-transform duration-200 ease-spring',
+              open && 'rotate-90',
+            )}
+            aria-hidden="true"
+          />
           <span className="truncate">{label}</span>
         </button>
         {/* The bulk action lives next to what it would act on. */}
@@ -235,7 +230,7 @@ function Group({
           onClick={() =>
             onToggleAll(changes.filter((c) => c.state !== 'conflicted').map((c) => c.path))
           }
-          className="rounded p-0.5 text-vessel-muted hover:bg-white/[0.06] hover:text-vessel-text"
+          className="icon-btn size-6"
         >
           {staged ? (
             <Minus className="size-3.5" aria-hidden="true" />
@@ -243,12 +238,10 @@ function Group({
             <Plus className="size-3.5" aria-hidden="true" />
           )}
         </button>
-        <span className="shrink-0 rounded bg-white/[0.06] px-1.5 text-[10px] text-vessel-muted">
-          {changes.length}
-        </span>
+        <span className="chip mr-1.5 shrink-0 tabular-nums">{changes.length}</span>
       </header>
       {open && (
-        <ul>
+        <ul className="px-1.5 py-1">
           {changes.map((change) => (
             <ChangeRow
               key={change.path}
@@ -278,6 +271,12 @@ export function SourceControlView(): React.ReactElement {
   const [newBranch, setNewBranch] = useState('');
   const [showBranches, setShowBranches] = useState(false);
   const [pushing, setPushing] = useState(false);
+  // Whether the mutation in flight is the commit THIS panel sent. `scm.busy` is
+  // true for a stage or a checkout as well, and those only disable the Commit
+  // button; it becomes a progress indicator for the one thing it started.
+  // Cleared during render for the reason given at `clearedFor` below.
+  const [committing, setCommitting] = useState(false);
+  if (committing && !scm.busy) setCommitting(false);
   const [findings, setFindings] = useState<{ message: string; list: ScmFinding[] } | null>(null);
   /**
    * What this deployment and this caller can do, asked without pushing.
@@ -355,7 +354,7 @@ export function SourceControlView(): React.ReactElement {
     try {
       const result: ScmPushResult = await pushWorkspace(workspaceId);
       toast.success(`Pushed ${result.branch} to ${result.remote}`, {
-        description: `${result.remoteRef} · ${result.sha.slice(0, 7)}`,
+        description: `${result.remoteRef} at ${result.sha.slice(0, 7)}`,
       });
       scm.refresh();
     } catch (err) {
@@ -444,54 +443,64 @@ export function SourceControlView(): React.ReactElement {
   return (
     <Shell>
       {/* ── the branch row ── */}
-      <div className="flex items-center gap-x-1 px-2 pb-1.5">
-        <button
+      <div className="flex items-center gap-x-1 px-2 pt-2">
+        <Button
           type="button"
+          variant="outline"
+          size="sm"
           data-testid="scm-branch"
           aria-label="Switch branch"
           aria-expanded={showBranches}
           onClick={() => setShowBranches((v) => !v)}
-          className="flex min-w-0 flex-1 items-center gap-x-1.5 rounded border border-white/[0.08] bg-vessel-bg-deep px-2 py-1 text-[12px] text-vessel-text hover:border-vessel-accent/50"
+          className="min-w-0 flex-1 justify-start gap-x-1.5 px-3 font-medium"
         >
-          <GitBranch className="size-3.5 shrink-0 text-vessel-muted" aria-hidden="true" />
-          <span className="min-w-0 truncate">{branchLabel}</span>
-        </button>
+          <GitBranch className="size-3.5 text-vessel-muted" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate text-left">{branchLabel}</span>
+          <ChevronDown
+            className={cn(
+              'size-3.5 text-vessel-muted transition-transform duration-200 ease-spring',
+              showBranches && 'rotate-180',
+            )}
+            aria-hidden="true"
+          />
+        </Button>
         <button
           type="button"
           data-testid="scm-refresh"
           aria-label="Refresh"
           title="Refresh"
           onClick={scm.refresh}
-          className="rounded p-1 text-vessel-muted hover:bg-white/[0.06] hover:text-vessel-text"
+          className="icon-btn"
         >
-          <RefreshCw className="size-3.5" aria-hidden="true" />
+          <RefreshCw className="size-4" aria-hidden="true" />
         </button>
       </div>
 
       {showBranches && (
-        <div data-testid="scm-branch-list" className="border-y border-white/[0.06] px-2 py-1.5">
+        <div
+          data-testid="scm-branch-list"
+          className="mt-2 border-y border-vessel-line px-1.5 py-1.5"
+        >
           <ul className="max-h-40 overflow-y-auto">
             {(scm.branches?.branches ?? []).map((branch) => (
               <li key={branch.name}>
                 <button
                   type="button"
                   data-testid={`scm-branch-${branch.name}`}
+                  data-active={branch.current}
                   onClick={() => {
                     scm.checkout(branch.name);
                     setShowBranches(false);
                   }}
-                  className="flex w-full items-center gap-x-1.5 rounded px-1 py-0.5 text-left text-[12px] hover:bg-white/[0.06]"
+                  className="list-row"
                 >
                   <Check
-                    className={cn(
-                      'size-3 shrink-0',
-                      branch.current ? 'text-vessel-accent' : 'text-transparent',
-                    )}
+                    className={cn('size-3.5 shrink-0', !branch.current && 'invisible')}
                     aria-hidden="true"
                   />
-                  <span className="min-w-0 truncate text-vessel-text/90">{branch.name}</span>
+                  <span className="min-w-0 truncate">{branch.name}</span>
                   {branch.upstream && (
-                    <span className="min-w-0 truncate text-[10px] text-vessel-muted/60">
+                    <span className="min-w-0 truncate text-[0.6875rem] text-vessel-muted">
                       {branch.upstream}
                     </span>
                   )}
@@ -500,7 +509,7 @@ export function SourceControlView(): React.ReactElement {
             ))}
           </ul>
           <form
-            className="mt-1 flex items-center gap-x-1"
+            className="mt-1.5 flex items-center gap-x-1.5 px-0.5 pb-0.5"
             onSubmit={(event) => {
               event.preventDefault();
               scm.checkout(newBranch, true);
@@ -511,27 +520,28 @@ export function SourceControlView(): React.ReactElement {
             <input
               data-testid="scm-new-branch"
               aria-label="New branch name"
-              placeholder="new branch…"
+              placeholder="New branch name"
               value={newBranch}
               onChange={(event) => setNewBranch(event.target.value)}
               spellCheck={false}
               autoComplete="off"
-              className="min-w-0 flex-1 rounded border border-white/[0.08] bg-vessel-bg-deep px-2 py-1 text-[12px] text-vessel-text outline-none placeholder:text-vessel-muted/50 focus:border-vessel-accent/50"
+              className="chrome-input min-w-0 flex-1"
             />
-            <button
+            <Button
               type="submit"
+              variant="secondary"
+              size="sm"
               data-testid="scm-create-branch"
               disabled={!newBranch.trim()}
-              className="rounded border border-white/[0.08] px-2 py-1 text-[11px] text-vessel-text disabled:opacity-40"
             >
               Create
-            </button>
+            </Button>
           </form>
         </div>
       )}
 
       {/* ── the commit box ── */}
-      <div className="flex flex-col gap-y-1 px-2 pb-2">
+      <div className="flex flex-col gap-y-2 p-2">
         <textarea
           ref={messageRef}
           data-testid="scm-message"
@@ -540,33 +550,38 @@ export function SourceControlView(): React.ReactElement {
           rows={2}
           value={message}
           onChange={(event) => setMessage(event.target.value)}
-          className="resize-none rounded border border-white/[0.08] bg-vessel-bg-deep px-2 py-1 text-[12px] text-vessel-text outline-none placeholder:text-vessel-muted/50 focus:border-vessel-accent/50"
+          className="field resize-none"
         />
-        <div className="flex items-center gap-x-1">
-          <button
+        <div className="flex items-center gap-x-1.5">
+          <Button
             type="button"
+            size="sm"
             data-testid="scm-commit"
-            onClick={() => scm.commit(message)}
+            onClick={() => {
+              setCommitting(true);
+              scm.commit(message);
+            }}
             // Disabled on an EMPTY INDEX as well as an empty message: git would
             // refuse it, and a button that always produces an error banner is a
             // button people stop reading.
             disabled={!message.trim() || stagedCount === 0 || scm.busy}
-            className="flex flex-1 items-center justify-center gap-x-1.5 rounded bg-vessel-accent/20 px-2 py-1 text-[12px] text-vessel-text transition-colors hover:bg-vessel-accent/30 disabled:opacity-40 disabled:hover:bg-vessel-accent/20"
+            busy={committing}
+            className="min-w-0 flex-1"
           >
-            <Check className="size-3.5" aria-hidden="true" />
-            Commit{stagedCount > 0 ? ` (${stagedCount})` : ''}
-          </button>
-          <button
+            {committing ? 'Committing…' : `Commit${stagedCount > 0 ? ` (${stagedCount})` : ''}`}
+          </Button>
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             data-testid="scm-push"
             title={pushBlocked ?? 'Push to the remote'}
             onClick={() => void push()}
             disabled={pushing || pushBlocked !== null}
-            className="flex items-center gap-x-1.5 rounded border border-white/[0.08] px-2 py-1 text-[12px] text-vessel-text hover:border-vessel-accent/50 disabled:opacity-40"
+            busy={pushing}
           >
-            <CloudUpload className="size-3.5" aria-hidden="true" />
             {pushing ? 'Pushing…' : 'Push'}
-          </button>
+          </Button>
         </div>
         {/*
           THE SENTENCE, NOT JUST THE GREY BUTTON. A disabled control with no
@@ -576,7 +591,7 @@ export function SourceControlView(): React.ReactElement {
           <p
             data-testid="scm-push-blocked"
             role="status"
-            className="text-[11px] leading-relaxed text-vessel-muted"
+            className="px-1 text-[0.6875rem] leading-relaxed text-vessel-muted"
           >
             {pushBlocked}
           </p>
@@ -596,17 +611,20 @@ export function SourceControlView(): React.ReactElement {
         <p
           data-testid="scm-error"
           role="status"
-          className="border-y border-vessel-danger/30 bg-vessel-danger/[0.07] px-3 py-1.5 text-[11px] text-vessel-danger"
+          className="mx-2 mb-2 rounded-xl bg-vessel-danger/10 px-3 py-2 text-xs leading-relaxed text-vessel-danger"
         >
           {scm.error.message}
         </p>
       )}
 
       {/* ── the file lists ── */}
-      <div className="min-h-0 flex-1 overflow-y-auto pb-2" data-testid="scm-changes">
+      <div
+        className="min-h-0 flex-1 overflow-y-auto border-t border-vessel-line pb-2"
+        data-testid="scm-changes"
+      >
         <Group
           id="staged"
-          label="Staged Changes"
+          label="Staged changes"
           changes={status?.staged ?? []}
           staged
           selectedPath={scm.selected?.staged ? scm.selected.path : null}
@@ -642,33 +660,38 @@ export function SourceControlView(): React.ReactElement {
             <Empty>
               {status.unborn
                 ? 'Nothing has been committed yet, and nothing has changed.'
-                : 'No changes.'}
+                : 'Nothing has changed since the last commit.'}
             </Empty>
           )}
 
         {scm.selected && (
           <div data-testid="scm-diff" className="mt-2">
-            <h3 className="px-3 pb-1 text-[11px] uppercase tracking-widest text-vessel-muted">
-              {scm.selected.staged ? 'Staged diff' : 'Diff'} · {scm.selected.path}
+            <h3 className="flex items-baseline gap-x-2 px-3 pb-1.5">
+              <span className="shrink-0 text-xs font-semibold text-vessel-dim">
+                {scm.selected.staged ? 'Staged diff' : 'Diff'}
+              </span>
+              <span className="min-w-0 truncate font-mono text-[0.6875rem] text-vessel-muted">
+                {scm.selected.path}
+              </span>
             </h3>
             {scm.diff ? (
               scm.diff.binary ? (
-                <p className="px-3 text-[11px] text-vessel-muted">
-                  Binary file — no textual diff.
+                <p className="px-3 text-xs text-vessel-muted">
+                  This is a binary file, so there is no textual diff.
                 </p>
               ) : (
                 <>
                   {/* T099's renderer, unchanged: one patch, one look. */}
                   <DiffView diff={scm.diff.diff} />
                   {scm.diff.truncated && (
-                    <p className="px-3 pt-1 text-[10px] text-vessel-muted/70">
+                    <p className="px-3 pt-1.5 text-[0.6875rem] text-vessel-muted">
                       This patch was cut at the server&rsquo;s size limit.
                     </p>
                   )}
                 </>
               )
             ) : (
-              <p className="px-3 text-[11px] text-vessel-muted">Loading…</p>
+              <p className="px-3 text-xs text-vessel-muted">Loading…</p>
             )}
           </div>
         )}
@@ -680,9 +703,7 @@ export function SourceControlView(): React.ReactElement {
 function Shell({ children }: { children: React.ReactNode }): React.ReactElement {
   return (
     <div className="flex h-full flex-col bg-vessel-surface" data-testid="source-control-view">
-      <header className="ide-panel-header flex items-center gap-x-1.5 px-3 py-2 text-[11px] font-semibold uppercase tracking-widest text-vessel-muted">
-        Source Control
-      </header>
+      <header className="view-header">Source control</header>
       {children}
     </div>
   );
@@ -690,10 +711,7 @@ function Shell({ children }: { children: React.ReactNode }): React.ReactElement 
 
 function Empty({ children }: { children: React.ReactNode }): React.ReactElement {
   return (
-    <p
-      data-testid="scm-empty"
-      className="px-6 py-6 text-center text-[12px] leading-relaxed text-vessel-muted"
-    >
+    <p data-testid="scm-empty" className="px-3 py-6 text-xs leading-relaxed text-vessel-muted">
       {children}
     </p>
   );
@@ -708,7 +726,7 @@ function Empty({ children }: { children: React.ReactNode }): React.ReactElement 
  */
 function pushBlockedBecause(caps: ScmCapabilities): string | null {
   if (!caps.pushConfigured) {
-    return 'Pushing is off on this deployment: no GitHub App is configured for it. Commits are safe in the workspace — ask whoever runs this deployment to add one.';
+    return 'Pushing is off on this deployment: no GitHub App is configured for it. Commits are safe in the workspace. Ask whoever runs this deployment to add one.';
   }
   if (!caps.canPush) {
     return 'Only the owner of this workspace can push it. Commit here and ask them to push.';

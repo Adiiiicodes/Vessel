@@ -8,11 +8,8 @@
  * 
  */
 
-import { useTheme } from 'next-themes';
-
 import type { User } from '@/types/user';
 
-import { cn } from '@/lib/utils';
 import { ScrollArea, ScrollBar } from '@/components/ui/scroll-area';
 import { Avatar } from '@/components/avatar';
 
@@ -21,7 +18,6 @@ interface UserListProps {
 }
 
 const UserList = ({ users }: UserListProps) => {
-  const { resolvedTheme } = useTheme();
   const totalUsers = users.length;
 
   return (
@@ -30,7 +26,9 @@ const UserList = ({ users }: UserListProps) => {
         className="max-w-8 min-[375px]:max-w-16 sm:max-w-28 lg:max-w-52"
         aria-label={`${totalUsers} active users in this session`}
       >
-        <div className="flex -space-x-2" role="list">
+        {/* Padded, so the scroll area clips neither an avatar's ring nor its
+            focus outline. */}
+        <div className="flex -space-x-2 p-1" role="list">
           {users.map((user) => (
             <div key={user.id} role="listitem">
               <Avatar key={user.id} user={user} />
@@ -39,13 +37,7 @@ const UserList = ({ users }: UserListProps) => {
         </div>
         <ScrollBar
           orientation="horizontal"
-          color="white"
-          className={cn(
-            'h-1.5',
-            resolvedTheme === 'dark'
-              ? '[&>div]:bg-foreground'
-              : '[&>div]:bg-primary',
-          )}
+          className="h-1.5"
           aria-orientation="horizontal"
           aria-label="Scroll through user avatars"
         />

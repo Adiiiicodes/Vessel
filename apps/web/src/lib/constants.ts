@@ -76,10 +76,10 @@ export const NAME_MAX_LENGTH = 64;
  */
 export const SITE_NAME = BRAND_NAME;
 export const SITE_DESCRIPTION =
-  'A web IDE with a coding agent in the workspace: a VS Code-style workbench, ' +
-  'real terminals, a live preview and your team, all in a browser tab.';
+  'A web IDE with a coding agent in the workspace: a full workbench, terminals ' +
+  'in your own container, a live preview and your team, all in a browser tab.';
 export const INVITED_DESCRIPTION =
-  'You have been invited to a workspace. Happy coding!';
+  'You have been invited to a workspace.';
 export const LATENCY_TEST_TITLE = 'Server Latency Test';
 export const LATENCY_TEST_DESCRIPTION =
   `Test your latency to the ${BRAND_NAME} server.`;

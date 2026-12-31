@@ -66,21 +66,21 @@ export function CostCard({ run, live }: { run: RunView; live: boolean }) {
       // rendered figure is rounded to four places and the ledger's is not.
       data-usd={run.ledger?.costUsd ?? (run.cost ? String(run.cost.costUsd) : '')}
       data-ledger-state={run.ledgerState}
-      className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2 py-1 text-[10px] text-vessel-muted"
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl bg-vessel-raised p-3 text-xs text-vessel-muted"
     >
-      <Coins className="size-3 shrink-0 text-vessel-muted/60" aria-hidden="true" />
+      <Coins className="size-3.5 shrink-0" aria-hidden="true" />
 
       {amount !== null && (
         <span
           data-testid="agent-cost-amount"
           title={
             source === 'ledger'
-              ? `${run.ledger?.costUsd ?? ''} — the run's ledger total`
-              : 'estimated from the run stream'
+              ? `${run.ledger?.costUsd ?? ''} is the run's ledger total`
+              : 'Estimated from the run stream'
           }
           className={cn(
-            'shrink-0 font-medium tabular-nums',
-            source === 'ledger' ? 'text-vessel-text' : 'text-vessel-muted',
+            'shrink-0 font-semibold tabular-nums',
+            source === 'ledger' ? 'text-vessel-text' : 'text-vessel-dim',
           )}
         >
           {source === 'estimate' ? '≈ ' : ''}
@@ -90,9 +90,9 @@ export function CostCard({ run, live }: { run: RunView; live: boolean }) {
 
       {tokens && (
         <span data-testid="agent-cost-tokens" className="min-w-0 tabular-nums">
-          {count(tokens.input)} in · {count(tokens.output)} out
-          {tokens.reasoning > 0 && ` · ${count(tokens.reasoning)} reasoning`}
-          {cached > 0 && ` · ${count(cached)} cached`}
+          {count(tokens.input)} in, {count(tokens.output)} out
+          {tokens.reasoning > 0 && `, ${count(tokens.reasoning)} reasoning`}
+          {cached > 0 && `, ${count(cached)} cached`}
         </span>
       )}
 
@@ -101,15 +101,13 @@ export function CostCard({ run, live }: { run: RunView; live: boolean }) {
           an estimate is a receipt that has not arrived, and saying so is the
           difference between a stale number and a wrong one. */}
       {source === 'estimate' && !live && (
-        <span data-testid="agent-cost-note" className="shrink-0 text-vessel-muted/60">
+        <span data-testid="agent-cost-note" className="min-w-0">
           {run.ledgerState === 'loading'
-            ? 'reading the ledger…'
-            : 'estimate — the ledger has not answered'}
+            ? 'Reading the ledger…'
+            : 'An estimate, as the ledger has not answered'}
         </span>
       )}
-      {source === 'ledger' && (
-        <span className="shrink-0 text-vessel-muted/60">ledger</span>
-      )}
+      {source === 'ledger' && <span className="chip shrink-0">Ledger</span>}
       {billable > 0 && <span className="sr-only">{billable} billable tokens</span>}
     </div>
   );

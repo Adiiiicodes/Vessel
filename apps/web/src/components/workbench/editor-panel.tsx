@@ -138,7 +138,7 @@ export function EditorPanel() {
   const groupOrder = useWorkspaceStore(selectGroupOrder);
 
   return (
-    <div className="flex h-full w-full" data-testid="editor-groups">
+    <div className="flex h-full w-full bg-vessel-bg" data-testid="editor-groups">
       {groupOrder.map((groupId, index) => (
         <div
           key={groupId}
@@ -147,7 +147,7 @@ export function EditorPanel() {
           onMouseDownCapture={() => useWorkspaceStore.getState().setActiveGroup(groupId)}
           className={cn(
             'flex min-w-0 flex-1 flex-col',
-            index > 0 && 'border-l border-white/[0.06]',
+            index > 0 && 'border-l border-vessel-line',
           )}
         >
           <EditorGroupView groupId={groupId} />

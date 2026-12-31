@@ -1,14 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="Vessel">
   <title>Vessel</title>
-  <defs>
-    <linearGradient id="vsl-hull" x1="7" y1="7" x2="25" y2="26" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#00e5ff"/>
-      <stop offset="1" stop-color="#7c3aed"/>
-    </linearGradient>
-  </defs>
-  <rect width="32" height="32" rx="8" fill="#0d1117"/>
-  <!-- The vessel: a hull that is also the V. -->
-  <path d="M7.6 8.4h16.8l-5.1 14.2a3.9 3.9 0 0 1-7.4 0L7.6 8.4Z" fill="url(#vsl-hull)"/>
-  <!-- The waterline: what it is carrying. -->
-  <path d="M11 15.2h10" stroke="#0d1117" stroke-width="1.8" stroke-linecap="round"/>
+  <rect width="32" height="32" rx="8" fill="#0e3b2c"/>
+  <!-- The waterline. -->
+  <rect x="5" y="9.4" width="22" height="3.6" rx="1.8" fill="#eef4ef"/>
+  <!-- The hull under it: the part of a vessel you do not see from the quay. -->
+  <path d="M7.4 15.4h17.2a8.6 8.6 0 0 1-17.2 0Z" fill="#ff7135"/>
 </svg>

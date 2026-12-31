@@ -8,9 +8,19 @@
  * where it is checked.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { modeOf, parseHex, tokensFor, isBuiltIn, type MonacoThemeData } from './workbench-theme';
+import { BRAND_COLORS, EDITOR_COLORS } from './brand';
+import {
+  defineVesselThemes,
+  isBuiltIn,
+  modeOf,
+  parseHex,
+  themeChoices,
+  tokensFor,
+  vesselTheme,
+  type MonacoThemeData,
+} from './workbench-theme';
 
 /** Read a `--vessel-*-rgb` triple back as numbers. */
 const channels = (tokens: Record<string, string>, name: string): number[] =>
@@ -144,3 +154,89 @@ describe('tokensFor', () => {
     }
   });
 });
+
+/** WCAG relative luminance of `#rrggbb`. */
+const luminance = (hex: string): number => {
+  const [r, g, b] = (parseHex(hex) ?? [0, 0, 0]).map((channel) => {
+    const c = channel / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+
+const contrast = (a: string, b: string): number => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+};
+
+describe('the two themes Vessel designs itself', () => {
+  it('paints the editor in the workbench s own background', () => {
+    // The whole reason these exist. Monaco's `vs-dark` is a neutral grey, and
+    // inside a green workbench it read as a rectangle from another product.
+    const dark = vesselTheme('dark');
+    expect(dark.base).toBe('vs-dark');
+    expect(dark.colors?.['editor.background']).toBe(BRAND_COLORS.background);
+    expect(dark.colors?.['editor.foreground']).toBe(BRAND_COLORS.text);
+    expect(dark.colors?.['editorCursor.foreground']).toBe(BRAND_COLORS.accent);
+
+    const light = vesselTheme('light');
+    expect(light.base).toBe('vs');
+    expect(luminance(light.colors?.['editor.background'] ?? '#000000')).toBeGreaterThan(0.8);
+  });
+
+  it('keeps every colour it puts text in readable on its background', () => {
+    // AA for body text is 4.5:1. Line numbers are held to the 3:1 that applies
+    // to non-essential, large or incidental text.
+    for (const mode of ['dark', 'light'] as const) {
+      const c = EDITOR_COLORS[mode];
+      for (const name of [
+        'foreground',
+        'comment',
+        'keyword',
+        'string',
+        'number',
+        'type',
+        'call',
+        'punctuation',
+        'accent',
+        'danger',
+      ] as const) {
+        expect(
+          contrast(c[name], c.background),
+          `${mode} ${name} on its background`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(contrast(c.lineNumber, c.background)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('gives every token rule a six-digit colour Monaco can parse', () => {
+    for (const mode of ['dark', 'light'] as const) {
+      const rules = vesselTheme(mode).rules as Array<{ token: string; foreground: string }>;
+      expect(rules.length).toBeGreaterThan(10);
+      for (const rule of rules) {
+        expect(rule.foreground, rule.token).toMatch(/^[0-9a-f]{6}$/);
+      }
+    }
+  });
+
+  it('repaints Monaco s two built-in names, once per namespace', () => {
+    const defineTheme = vi.fn();
+    const monaco = { editor: { defineTheme } } as unknown as Parameters<
+      typeof defineVesselThemes
+    >[0];
+
+    defineVesselThemes(monaco);
+    // A remount hands the same namespace over again. It must not redefine.
+    defineVesselThemes(monaco);
+
+    expect(defineTheme.mock.calls.map(([name]) => name)).toEqual(['vs-dark', 'vs']);
+  });
+
+  it('offers them under the product s name, not Monaco s', () => {
+    const labels = Object.fromEntries(themeChoices());
+    expect(labels['vs-dark']).toBe('Vessel Dark');
+    expect(labels.light).toBe('Vessel Light');
+  });
+});
+

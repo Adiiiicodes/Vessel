@@ -6,14 +6,15 @@
  * `connection === 'connected'` would unmount the editor the moment the socket
  * dropped — and unmounting the editor destroys every Monaco model, every undo
  * stack and every saved view state, so a two-second network blip would cost the
- * user their cursor position in eight files. A reconnect shows as an amber
- * "Reconnecting" in the status bar instead, over an editor that is still there.
+ * user their cursor position in eight files. A reconnect shows as "Reconnecting"
+ * beside an amber icon in the status bar instead, over an editor that is still
+ * there.
  */
 
 'use client';
 
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Spinner } from '@/components/spinner';
+import { cn } from '@/lib/utils';
 import type { ConnectionState } from '@/stores/workspace';
 
 interface WorkspaceGateProps {
@@ -35,23 +36,19 @@ export function WorkspaceGate({
   const failed = connection === 'error';
 
   return (
-    <div
-      className="flex h-full items-center justify-center p-2"
-      role="status"
-      aria-live="polite"
-      data-testid="workspace-gate"
-    >
-      <Alert className="flex max-w-md gap-x-3 border border-white/[0.08] bg-vessel-surface/80 shadow-[0_0_60px_rgba(0,229,255,0.08)] backdrop-blur-xl">
-        {!failed && <Spinner className="size-6 text-vessel-accent" />}
-        <div>
-          <AlertTitle className="font-medium text-vessel-text">
-            {failed ? 'Could not open the workspace' : 'Loading workspace'}
-          </AlertTitle>
-          <AlertDescription className="text-vessel-muted">
-            {error ?? 'Connecting to your workspace. Please wait…'}
-          </AlertDescription>
+    <div className="h-full" role="status" aria-live="polite" data-testid="workspace-gate">
+      {/* An alert inside the status region, as it always was: a failure to open
+          the workspace is announced when it happens, not when the reader is
+          next idle. */}
+      <div role="alert" className="flex h-full flex-col">
+        <div className={cn('view-header justify-start', failed && 'text-vessel-danger')}>
+          {!failed && <Spinner size="sm" />}
+          {failed ? 'Could not open the workspace' : 'Loading workspace'}
         </div>
-      </Alert>
+        <p className="max-w-prose p-3 text-[0.8125rem] leading-relaxed text-vessel-muted">
+          {error ?? 'Connecting to your workspace…'}
+        </p>
+      </div>
     </div>
   );
 }

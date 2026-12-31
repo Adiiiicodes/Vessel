@@ -52,20 +52,15 @@ const MobileMenu = ({
     return () => window.removeEventListener('keyup', handleKeyUp);
   }, []);
   return (
-    <Menubar
-      className="animate-fade-in flex h-fit border-none bg-transparent p-0 md:hidden"
-      ref={menubarRef}
-    >
+    <Menubar className="md:hidden" ref={menubarRef}>
       <MenubarMenu>
-        <MenubarTrigger className="rounded-md px-2 py-1 text-vessel-dim transition-all hover:bg-white/[0.06]" aria-label="Open menu">
-          <Menu className="size-5" />
+        <MenubarTrigger className="icon-btn px-0" aria-label="Open menu">
+          <Menu className="size-4" aria-hidden="true" />
         </MenubarTrigger>
-        <MenubarContent className="ml-1 border-white/[0.08] bg-vessel-elevated/95 backdrop-blur-xl">
+        <MenubarContent>
           {menuConfig.map((group) => (
             <MenubarSub key={group.label}>
-              <MenubarSubTrigger className="px-2 py-1 font-normal">
-                {group.label}
-              </MenubarSubTrigger>
+              <MenubarSubTrigger>{group.label}</MenubarSubTrigger>
               <MenubarSubContent>
                 {group.items.map((item, index) => (
                   <SharedMenuItem

@@ -4,8 +4,8 @@
  * Proactively shown inside the terminal panel when a command exits with
  * a non-zero code. Streams an AI diagnosis + fix suggestion and offers
  * action buttons:
- *   - "Apply Fix" for code changes
- *   - "Run Command" for command fixes (inserts corrected command in terminal)
+ *   - "Apply fix" for code changes
+ *   - "Run command" for command fixes (inserts corrected command in terminal)
  *
  * The AI responds in a structured format:
  *   DIAGNOSIS: <definitive root cause>
@@ -25,11 +25,11 @@
 
 import { useEffect, useRef, useState } from 'react';
 
-import { Bug, ChevronDown, ChevronUp, Play, X, Zap } from 'lucide-react';
+import { Bug, ChevronDown, ChevronUp, X } from 'lucide-react';
 import type { Socket } from '@/lib/socket';
 
+import { Button } from '@/components/ui/button';
 import { streamDebugError, type DebugErrorParams } from '@/lib/aiClient';
-import { cn } from '@/lib/utils';
 
 export interface TerminalError {
   command: string;
@@ -49,7 +49,7 @@ interface AIErrorDetectiveProps {
   cwd?: string;
   projectType?: string;
   onApplyFix: (newContent: string) => void;
-  /** Called when user clicks "Run Command" — inserts command into terminal */
+  /** Called when user clicks "Run command" — inserts command into terminal */
   onInsertCommand?: (command: string) => void;
   onDismiss: () => void;
 }
@@ -138,51 +138,52 @@ export function AIErrorDetective({
   const hasCommand = !!correctedCommand && !!onInsertCommand;
 
   return (
-    <div className="mx-2 my-1.5 overflow-hidden rounded-lg border border-red-500/20 bg-red-500/[0.04] backdrop-blur-sm">
-      {/* Title bar */}
-      <div
-        className="flex cursor-pointer items-center justify-between px-3 py-2 transition-colors hover:bg-red-500/[0.03]"
-        onClick={() => setExpanded((v) => !v)}
-      >
-        <div className="flex items-center gap-2">
-          <Bug className="size-4 text-red-400" />
-          <span className="text-xs font-medium text-red-300">
-            AI Error Detective
-            {isStreaming && ' — analysing…'}
-            {!isStreaming && diagnosis && ` — ${diagnosis}`}
+    <div className="mx-2 my-1.5 rounded-xl bg-vessel-raised">
+      {/* Title bar. The toggle and the dismiss are two buttons side by side,
+          because one button cannot sit inside another. The diagnosis is the
+          second thing in the toggle and wraps: it is the answer, and nothing
+          else on the block repeats it. */}
+      <div className="flex items-start gap-1 py-1.5 pl-3 pr-1.5">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((v) => !v)}
+          className="flex min-w-0 flex-1 items-start gap-2 rounded-lg py-1 text-left text-xs leading-5 text-vessel-muted transition-colors hover:text-vessel-text"
+        >
+          <Bug className="mt-0.5 size-4 shrink-0 text-vessel-danger" aria-hidden="true" />
+          <span className="shrink-0 font-semibold text-vessel-text">AI Error Detective</span>
+          <span className="min-w-0 flex-1 text-vessel-dim">
+            {isStreaming ? 'Analysing…' : diagnosis}
           </span>
-          {isStreaming && (
-            <span className="size-1.5 animate-pulse rounded-full bg-vessel-accent" />
-          )}
-        </div>
-        <div className="flex items-center gap-2">
           {expanded ? (
-            <ChevronUp className="size-3 text-vessel-muted" />
+            <ChevronUp className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           ) : (
-            <ChevronDown className="size-3 text-vessel-muted" />
+            <ChevronDown className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           )}
-          <X
-            className="size-3 text-vessel-muted hover:text-red-300"
-            onClick={(e) => {
-              e.stopPropagation();
-              cancelRef.current?.();
-              onDismiss();
-            }}
-          />
-        </div>
+        </button>
+        <button
+          type="button"
+          aria-label="Dismiss"
+          title="Dismiss"
+          onClick={() => {
+            cancelRef.current?.();
+            onDismiss();
+          }}
+          className="icon-btn"
+        >
+          <X className="size-4" aria-hidden="true" />
+        </button>
       </div>
 
       {/* Body */}
       {expanded && (
-        <div className="space-y-2 px-3 pb-3">
+        <div className="space-y-3 px-3 pb-3">
           {/* FIX explanation line */}
-          {fix && (
-            <p className="text-xs text-vessel-text">{fix}</p>
-          )}
+          {fix && <p className="text-[0.8125rem] leading-relaxed text-vessel-dim">{fix}</p>}
 
           {/* Streaming preview (before patch/command is parsed) */}
           {isStreaming && !patch && !correctedCommand && fullText && (
-            <p className="text-xs italic text-vessel-muted">
+            <p className="text-xs leading-relaxed text-vessel-muted">
               {fullText.slice(0, 220)}{fullText.length > 220 ? '…' : ''}
             </p>
           )}
@@ -190,25 +191,22 @@ export function AIErrorDetective({
           {/* Command block — for fixing wrong commands */}
           {correctedCommand && (
             <div>
-              <div className="mb-1 flex items-center gap-1.5">
-                <span className="text-[10px] font-medium uppercase tracking-wider text-green-400">
-                  Corrected Command
-                </span>
-              </div>
-              <pre className="max-h-24 overflow-auto rounded bg-black/40 p-2 font-mono text-xs text-green-300 whitespace-pre-wrap">
+              <p className="mb-1.5 text-xs font-medium text-vessel-dim">Corrected command</p>
+              <pre className="max-h-24 overflow-auto whitespace-pre-wrap rounded-lg bg-vessel-bg-deep p-3 font-mono text-xs text-vessel-text">
                 {correctedCommand}
               </pre>
               {hasCommand && (
-                <button
+                <Button
+                  type="button"
+                  size="sm"
                   onClick={() => {
                     onInsertCommand(correctedCommand);
                     onDismiss();
                   }}
-                  className="mt-2 flex items-center gap-1.5 rounded border border-green-500/30 bg-green-500/20 px-3 py-1.5 text-xs text-green-400 transition-colors hover:bg-green-500/30"
+                  className="mt-2"
                 >
-                  <Play className="size-3" />
-                  Run Command
-                </button>
+                  Run command
+                </Button>
               )}
             </div>
           )}
@@ -216,33 +214,30 @@ export function AIErrorDetective({
           {/* Patch block — for code fixes */}
           {patch && (
             <div>
-              <div className="mb-1 flex items-center gap-1.5">
-                <span className="text-[10px] font-medium uppercase tracking-wider text-vessel-muted">
-                  Code Fix
-                </span>
-              </div>
-              <pre
-                className={cn(
-                  'max-h-40 overflow-auto rounded bg-black/40 p-2 font-mono text-xs whitespace-pre-wrap',
-                  patch === 'NO_FILE_FIX' ? 'text-vessel-muted' : 'text-vessel-text',
-                )}
-              >
-                {patch === 'NO_FILE_FIX'
-                  ? 'No file change can fix this. Check the command, dependencies, or environment.'
-                  : patch}
-              </pre>
+              <p className="mb-1.5 text-xs font-medium text-vessel-dim">Code fix</p>
+              {patch === 'NO_FILE_FIX' ? (
+                // A sentence, so it is set as one rather than as code.
+                <p className="text-xs leading-relaxed text-vessel-muted">
+                  No file change can fix this. Check the command, dependencies, or environment.
+                </p>
+              ) : (
+                <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-vessel-bg-deep p-3 font-mono text-xs text-vessel-text">
+                  {patch}
+                </pre>
+              )}
 
               {hasApplicableFix && (
-                <button
+                <Button
+                  type="button"
+                  size="sm"
                   onClick={() => {
                     onApplyFix(patch);
                     onDismiss();
                   }}
-                  className="mt-2 flex items-center gap-1.5 rounded border border-vessel-accent/30 bg-vessel-accent/20 px-3 py-1.5 text-xs text-vessel-accent transition-colors hover:bg-vessel-accent/30"
+                  className="mt-2"
                 >
-                  <Zap className="size-3" />
-                  Apply Fix
-                </button>
+                  Apply fix
+                </Button>
               )}
             </div>
           )}

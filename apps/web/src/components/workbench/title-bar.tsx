@@ -13,6 +13,7 @@
 
 import { useCallback } from 'react';
 
+import { VesselMark } from '@/components/brand/wordmark';
 import { LeaveButton } from '@/components/leave-button';
 import { SettingsButton } from '@/components/settings-button';
 import { Toolbar } from '@/components/toolbar';
@@ -45,21 +46,15 @@ export function TitleBar({ workspaceId }: { workspaceId: string }) {
   }, [closeFile]);
 
   return (
-    <div
-      className="flex w-full items-center justify-between gap-x-2
-        border-b border-white/[0.06] bg-[color:var(--toolbar-bg-secondary)]
-        px-3 py-1.5 backdrop-blur-xl"
-    >
+    <div className="flex h-10 w-full items-center justify-between gap-x-2 border-b border-vessel-line bg-vessel-bg-deep px-3">
       <div
         className="flex items-center gap-x-3"
         role="group"
         aria-label="Editor Toolbar"
       >
-        <div className="flex items-center gap-x-1.5 border-r border-white/[0.06] pr-2">
-          <div className="size-2 rounded-full bg-vessel-accent shadow-[0_0_8px_rgba(0,229,255,0.5)]" />
-          <span className="font-syne hidden text-xs font-semibold tracking-wide text-vessel-accent/90 sm:inline">
-            Vessel
-          </span>
+        <div className="flex items-center gap-x-1.5 text-vessel-text">
+          <VesselMark className="size-5" />
+          <span className="display hidden text-xl sm:inline">Vessel</span>
         </div>
         {monaco && editor && (
           <Toolbar monaco={monaco} editor={editor} onOpenLocal={handleOpenLocal} />
@@ -70,7 +65,7 @@ export function TitleBar({ workspaceId }: { workspaceId: string }) {
         <div className="flex items-center gap-x-1.5 sm:gap-x-2">
           <UserList users={users} />
           <VoiceChat socket={socket} workspaceId={workspaceId} autoJoin />
-          <div className="h-4 w-px bg-white/[0.08]" />
+          <div className="h-4 w-px bg-vessel-line" />
           {monaco && editor && <SettingsButton monaco={monaco} editor={editor} />}
           <LeaveButton />
         </div>

@@ -31,9 +31,7 @@ import {
 import type { Socket } from '@/lib/socket';
 import { toast } from 'sonner';
 
-import { cn } from '@/lib/utils';
 import { useVoiceChat, type VoiceParticipant } from '@/hooks/use-voice-chat';
-import { Button } from '@/components/ui/button';
 import {
   Tooltip,
   TooltipContent,
@@ -64,14 +62,14 @@ const ParticipantIndicator = memo(function ParticipantIndicator({
           <div className="relative">
             <Avatar
               user={{ id: participant.userId, username: participant.username }}
-              className="size-6 border-2 border-background"
+              size="sm"
             />
             {participant.isMuted && (
               <div
-                className="absolute -bottom-0.5 -right-0.5 rounded-full bg-destructive p-0.5"
+                className="absolute -bottom-0.5 -right-0.5 rounded-full bg-vessel-danger p-0.5"
                 aria-label="Muted"
               >
-                <MicOff className="size-2 text-destructive-foreground" />
+                <MicOff className="size-2 text-vessel-on-danger" />
               </div>
             )}
           </div>
@@ -132,25 +130,21 @@ const VoiceChat = memo(function VoiceChat({
         <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="sm"
+              <button
+                type="button"
                 onClick={joinVoiceChat}
                 disabled={isJoining || !socket}
-                className={cn(
-                  'flex items-center gap-x-1 rounded-md px-2 text-vessel-muted transition-all hover:bg-white/[0.06] hover:text-vessel-text',
-                  isJoining && 'animate-pulse'
-                )}
+                className="icon-btn w-auto gap-x-1.5 rounded-full px-2.5 text-xs font-medium"
                 aria-label="Join voice chat"
               >
-                <Headphones className="size-4" />
-                <span className="sr-only sm:not-sr-only sm:text-xs">
-                  {isJoining ? 'Joining...' : 'Voice'}
+                <Headphones className="size-4" aria-hidden="true" />
+                <span className="sr-only sm:not-sr-only">
+                  {isJoining ? 'Joining…' : 'Voice'}
                 </span>
-              </Button>
+              </button>
             </TooltipTrigger>
             <TooltipContent side="bottom">
-              <p>{isJoining ? 'Connecting to voice chat...' : 'Join voice chat'}</p>
+              <p>{isJoining ? 'Connecting to voice chat…' : 'Join voice chat'}</p>
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
@@ -161,13 +155,13 @@ const VoiceChat = memo(function VoiceChat({
   // Joined - show controls
   return (
     <div
-      className="flex items-center gap-x-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5"
+      className="flex items-center gap-x-0.5"
       role="region"
       aria-label="Voice Chat Controls"
     >
       {/* Participant avatars */}
       {participants.length > 0 && (
-        <div className="mr-1 flex -space-x-1.5" aria-label="Voice participants">
+        <div className="mr-1.5 flex -space-x-1.5" aria-label="Voice participants">
           {participants.slice(0, 4).map((participant) => (
             <ParticipantIndicator key={participant.connectionId} participant={participant} />
           ))}
@@ -176,8 +170,8 @@ const VoiceChat = memo(function VoiceChat({
               <Tooltip>
                 <TooltipTrigger asChild>
                   <div
-                    className="flex size-6 items-center justify-center rounded-full
-                      bg-muted text-[10px] font-medium"
+                    className="flex size-6 items-center justify-center rounded-full bg-vessel-elevated
+                      text-[0.6875rem] font-semibold tabular-nums text-vessel-dim ring-2 ring-vessel-bg-deep"
                   >
                     +{participants.length - 4}
                   </div>
@@ -195,16 +189,19 @@ const VoiceChat = memo(function VoiceChat({
       <TooltipProvider>
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button
-              variant={isMuted ? 'destructive' : 'ghost'}
-              size="icon"
+            <button
+              type="button"
               onClick={toggleMute}
-              className="size-7 rounded-md"
+              className="icon-btn"
               aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
               aria-pressed={isMuted}
             >
-              {isMuted ? <MicOff className="size-3.5" /> : <Mic className="size-3.5" />}
-            </Button>
+              {isMuted ? (
+                <MicOff className="size-4" aria-hidden="true" />
+              ) : (
+                <Mic className="size-4" aria-hidden="true" />
+              )}
+            </button>
           </TooltipTrigger>
           <TooltipContent side="bottom">
             <p>{isMuted ? 'Unmute' : 'Mute'}</p>
@@ -216,20 +213,19 @@ const VoiceChat = memo(function VoiceChat({
       <TooltipProvider>
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button
-              variant={isSpeakerOff ? 'secondary' : 'ghost'}
-              size="icon"
+            <button
+              type="button"
               onClick={toggleSpeaker}
-              className="size-7 rounded-md"
+              className="icon-btn"
               aria-label={isSpeakerOff ? 'Turn on speaker' : 'Turn off speaker'}
               aria-pressed={isSpeakerOff}
             >
               {isSpeakerOff ? (
-                <VolumeX className="size-3.5" />
+                <VolumeX className="size-4" aria-hidden="true" />
               ) : (
-                <Volume2 className="size-3.5" />
+                <Volume2 className="size-4" aria-hidden="true" />
               )}
-            </Button>
+            </button>
           </TooltipTrigger>
           <TooltipContent side="bottom">
             <p>{isSpeakerOff ? 'Turn on speaker' : 'Turn off speaker'}</p>
@@ -241,15 +237,14 @@ const VoiceChat = memo(function VoiceChat({
       <TooltipProvider>
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon"
+            <button
+              type="button"
               onClick={leaveVoiceChat}
-              className="size-7 rounded-md text-red-400/80 hover:bg-red-500/10 hover:text-red-400"
+              className="icon-btn text-vessel-danger hover:bg-vessel-danger/10 hover:text-vessel-danger"
               aria-label="Leave voice chat"
             >
-              <PhoneOff className="size-3.5" />
-            </Button>
+              <PhoneOff className="size-4" aria-hidden="true" />
+            </button>
           </TooltipTrigger>
           <TooltipContent side="bottom">
             <p>Leave voice chat</p>

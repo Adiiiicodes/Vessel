@@ -13,7 +13,7 @@
  * origin, it gives it its OWN origin — `https://<port>-<id>.live.vessel.localhost`
  * — instead of the opaque one a sandbox otherwise forces. Without it the app
  * inside cannot use `localStorage`, cannot open its HMR WebSocket, and cannot
- * set a cookie, so no real dev server works. The frame is still a different
+ * set a cookie, so no dev server works. The frame is still a different
  * origin from the IDE, so it cannot read this document, and `allow-top-navigation`
  * is deliberately NOT granted: a preview must not be able to navigate the
  * workbench away.
@@ -44,14 +44,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import {
-  ExternalLink,
-  Loader2,
-  RotateCw,
-  TriangleAlert,
-  X,
-} from 'lucide-react';
+import { ExternalLink, RotateCw, X } from 'lucide-react';
 
+import { Button } from '@/components/ui/button';
 import { usePreview, type PreviewStatus } from '@/hooks/use-preview';
 import { useRenderCount } from '@/hooks/use-render-count';
 import { parsePort, previewPath, previewUrl } from '@/lib/preview-url';
@@ -75,7 +70,7 @@ const REASONS: Record<string, string> = {
   failed: 'The workspace container failed to start.',
   destroyed: 'The workspace container has been destroyed.',
   bridge_ip_unresolved:
-    'The container has no network address yet — it is still coming up.',
+    'The container has no network address yet. It is still coming up.',
   agent_not_serving: 'The container is running, but its agent is not answering yet.',
   probe_failed: 'The readiness probe could not reach the API.',
   unknown: 'The API reported the workspace as not ready, without a reason.',
@@ -170,7 +165,11 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
     <div
       ref={paneRef}
       data-testid="preview-pane"
-      className="flex h-full shrink-0"
+      // ABOVE THE EDITOR, and opaque from edge to edge (the handle included).
+      // Monaco sizes itself in pixels, and until it has been told its column
+      // is narrower, its minimap and scrollbar (z-index 5 and 11) sit where
+      // this pane now is and would be drawn over it.
+      className="relative z-20 flex h-full shrink-0"
       style={{ width }}
     >
       {/*
@@ -213,16 +212,16 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
           }
         }}
         className={cn(
-          'w-1 shrink-0 cursor-col-resize bg-transparent transition-colors',
-          'hover:bg-vessel-accent/40 focus-visible:bg-vessel-accent/60 focus-visible:outline-none',
+          'w-1 shrink-0 cursor-col-resize bg-vessel-bg transition-colors',
+          'hover:bg-vessel-accent/60 focus-visible:bg-vessel-accent/60 focus-visible:outline-none active:bg-vessel-accent/60',
         )}
       />
 
     <section
       aria-label="Preview"
-      className="flex h-full min-w-0 flex-1 flex-col border-l border-white/[0.06] bg-vessel-surface"
+      className="flex h-full min-w-0 flex-1 flex-col border-l border-vessel-line"
     >
-      <header className="flex shrink-0 items-center gap-x-1.5 border-b border-white/[0.06] bg-vessel-bg-deep px-2 py-1.5">
+      <header className="flex h-10 shrink-0 items-center gap-x-1.5 border-b border-vessel-line bg-vessel-surface px-2">
         <label className="sr-only" htmlFor="preview-port">
           Port
         </label>
@@ -241,7 +240,7 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
               ? `The workspace declared port ${declared}`
               : 'The API has not reported a declared port'
           }
-          className="w-14 shrink-0 rounded border border-white/[0.08] bg-vessel-surface px-1.5 py-0.5 text-center font-mono text-[11px] text-vessel-text outline-none focus:border-vessel-accent/50"
+          className="chrome-input w-16 shrink-0 px-1.5 text-center font-mono text-xs tabular-nums"
         />
         {declared !== null && declared !== port && (
           <button
@@ -249,7 +248,7 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
             data-testid="preview-declared-port"
             onClick={() => setPort(declared, true)}
             title={`Switch to the workspace's declared port (${declared})`}
-            className="shrink-0 rounded border border-vessel-accent/30 px-1.5 py-0.5 font-mono text-[10px] text-vessel-accent/80 hover:bg-vessel-accent/10"
+            className="chip shrink-0 font-mono tabular-nums transition-colors hover:bg-vessel-text/[0.15] hover:text-vessel-text"
           >
             {declared}
           </button>
@@ -269,7 +268,7 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
             if (event.key === 'Escape') setDraftPath(path);
           }}
           spellCheck={false}
-          className="min-w-0 flex-1 rounded border border-white/[0.08] bg-vessel-surface px-2 py-0.5 font-mono text-[11px] text-vessel-text outline-none focus:border-vessel-accent/50"
+          className="chrome-input min-w-0 flex-1 font-mono text-xs"
         />
 
         <button
@@ -278,9 +277,9 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
           title="Reload"
           data-testid="preview-reload"
           onClick={reload}
-          className="shrink-0 rounded p-1 text-vessel-muted transition-colors hover:bg-white/[0.06] hover:text-vessel-text"
+          className="icon-btn"
         >
-          <RotateCw className="size-3.5" aria-hidden="true" />
+          <RotateCw className="size-4" aria-hidden="true" />
         </button>
         <a
           href={src}
@@ -289,9 +288,9 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
           aria-label="Open preview in a new tab"
           title="Open in a new tab"
           data-testid="preview-open"
-          className="shrink-0 rounded p-1 text-vessel-muted transition-colors hover:bg-white/[0.06] hover:text-vessel-text"
+          className="icon-btn"
         >
-          <ExternalLink className="size-3.5" aria-hidden="true" />
+          <ExternalLink className="size-4" aria-hidden="true" />
         </a>
         <button
           type="button"
@@ -299,13 +298,13 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
           title="Close preview"
           data-testid="preview-close"
           onClick={togglePreview}
-          className="shrink-0 rounded p-1 text-vessel-muted transition-colors hover:bg-white/[0.06] hover:text-vessel-text"
+          className="icon-btn"
         >
-          <X className="size-3.5" aria-hidden="true" />
+          <X className="size-4" aria-hidden="true" />
         </button>
       </header>
 
-      <div className="relative min-h-0 flex-1 bg-white">
+      <div className="relative min-h-0 flex-1 bg-vessel-bg">
         {serving ? (
           <iframe
             key={`${reloadKey}:${src}`}
@@ -314,23 +313,30 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
             title="Workspace preview"
             src={src}
             // See the header. `allow-same-origin` gives the frame ITS OWN
-            // origin, not this one, and is what makes a real dev server work.
+            // origin, not this one, and is what makes a dev server work.
             // `allow-top-navigation` is withheld on purpose.
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals"
             allow="clipboard-write; fullscreen; geolocation 'none'; camera 'none'; microphone 'none'"
             referrerPolicy="no-referrer"
-            className="size-full border-0"
+            // WHITE, AND NOT A TOKEN. A frame is see-through until its page
+            // paints a background, and a page that sets none is counting on
+            // the browser's white canvas. On the workbench's own background a
+            // plain page would be black text on dark green.
+            className="size-full border-0 bg-white"
           />
         ) : (
           <Interstitial status={status} displayUrl={displayUrl} onRetry={reload} />
         )}
       </div>
 
-      <footer className="flex shrink-0 items-center gap-x-2 border-t border-white/[0.06] px-2 py-1 font-mono text-[10px] text-vessel-muted">
+      <footer className="flex h-6 shrink-0 items-center gap-x-2 border-t border-vessel-line bg-vessel-surface px-2.5 font-mono text-[0.6875rem] text-vessel-muted">
         <span
           data-testid="preview-state"
           data-serving={String(serving)}
-          className={cn('size-1.5 rounded-full', serving ? 'bg-emerald-400' : 'bg-amber-400')}
+          className={cn(
+            'size-1.5 shrink-0 rounded-full',
+            serving ? 'bg-vessel-ok' : 'bg-vessel-warn',
+          )}
         />
         <span className="truncate" title={displayUrl}>
           {displayUrl}
@@ -363,21 +369,15 @@ function Interstitial({
   return (
     <div
       data-testid="preview-interstitial"
-      className="flex h-full flex-col items-center justify-center gap-y-3 bg-vessel-surface px-6 text-center"
+      className="flex h-full flex-col items-center justify-center px-6 text-center"
     >
-      {fatal ? (
-        <TriangleAlert className="size-6 text-amber-400" aria-hidden="true" />
-      ) : (
-        <Loader2 className="size-6 animate-spin text-vessel-accent" aria-hidden="true" />
-      )}
-
-      <p className="text-[13px] font-medium text-vessel-text">
+      <p className="display text-2xl text-vessel-text">
         {status.loading ? 'Asking the workspace…' : fatal ? 'No preview to show' : 'Starting the preview…'}
       </p>
 
-      {/* The REAL reason, from the API. An unmapped reason is shown verbatim
-          rather than replaced by a friendlier lie. */}
-      <p data-testid="preview-reason" className="max-w-sm text-[12px] text-vessel-muted">
+      {/* The API's own reason. An unmapped reason is shown verbatim rather
+          than replaced by a friendlier lie. */}
+      <p data-testid="preview-reason" className="mt-3 max-w-sm text-sm text-vessel-muted">
         {status.error ??
           (laneWaiting
             ? 'The container is running; its preview lane has not registered with the proxy yet.'
@@ -388,7 +388,7 @@ function Interstitial({
 
       <dl
         data-testid="preview-detail"
-        className="grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5 font-mono text-[10px] text-vessel-muted/70"
+        className="mt-6 grid max-w-full grid-cols-[auto_minmax(0,auto)] gap-x-4 gap-y-1 text-left text-xs text-vessel-dim [&_dd]:font-mono [&_dt]:text-vessel-muted"
       >
         <dt>container</dt>
         <dd data-testid="preview-container-status">{status.containerStatus ?? '—'}</dd>
@@ -407,17 +407,19 @@ function Interstitial({
           {status.registered === null ? '—' : status.registered ? 'registered' : 'not registered'}
         </dd>
         <dt>url</dt>
-        <dd className="max-w-[22rem] truncate">{displayUrl}</dd>
+        <dd className="max-w-[16rem] truncate">{displayUrl}</dd>
       </dl>
 
-      <button
+      <Button
         type="button"
+        variant="secondary"
+        size="sm"
         data-testid="preview-retry"
         onClick={onRetry}
-        className="rounded border border-white/[0.12] px-2.5 py-1 text-[11px] text-vessel-text transition-colors hover:bg-white/[0.06]"
+        className="mt-6"
       >
         Check again
-      </button>
+      </Button>
     </div>
   );
 }

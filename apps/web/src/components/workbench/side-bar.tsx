@@ -117,7 +117,7 @@ export function SideBar({ workspaceId }: { workspaceId: string }) {
       ref={asideRef}
       data-testid="side-bar"
       aria-label="Side bar"
-      className="flex h-full shrink-0 border-r border-white/[0.06] bg-vessel-surface"
+      className="flex h-full shrink-0 border-r border-vessel-line bg-vessel-surface"
       style={{ width }}
     >
       <div className="min-w-0 flex-1 overflow-hidden">
@@ -136,9 +136,12 @@ export function SideBar({ workspaceId }: { workspaceId: string }) {
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onKeyDown={onKeyDown}
+        // `active` is the drag: the handle captures the pointer, so it stays
+        // pressed for as long as the button is down, wherever the pointer is.
         className={cn(
           'w-1 cursor-col-resize bg-transparent transition-colors',
-          'hover:bg-vessel-accent/40 focus-visible:bg-vessel-accent/60 focus-visible:outline-none',
+          'hover:bg-vessel-text/20 active:bg-vessel-text/30',
+          'focus-visible:bg-vessel-accent/60 focus-visible:outline-none',
         )}
       />
     </aside>

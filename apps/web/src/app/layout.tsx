@@ -11,7 +11,7 @@
 
 import type { Metadata, Viewport } from 'next';
 
-import { DM_Mono, DM_Sans, Syne } from 'next/font/google';
+import { Bricolage_Grotesque, Hanken_Grotesk, Spline_Sans_Mono } from 'next/font/google';
 
 import { BRAND_COLORS } from '@/lib/brand';
 import {
@@ -24,25 +24,44 @@ import {
 import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { AuthProvider } from '@/contexts/AuthContext';
+import { MotionProvider } from '@/components/motion-provider';
 
-const syne = Syne({
+/**
+ * THREE FACES, ONE JOB EACH.
+ *
+ *   display  Bricolage Grotesque, loaded with its width axis so headlines can
+ *            be set narrow and heavy (the `.display` class in `globals.css`).
+ *   sans     Hanken Grotesk: every label, paragraph and control.
+ *   mono     Spline Sans Mono: code, paths and figures. Monaco and xterm read
+ *            the same variable (`lib/code-font.ts`), so the editor, the
+ *            terminal and the chrome around them are set in one face.
+ *
+ * All three are variable fonts, so no weight list: the file carries the range.
+ *
+ * THE MONO WAS CHOSEN BY MEASUREMENT. An editor and a terminal lay text out on
+ * a grid, so the face has to give every glyph the same advance at every size,
+ * including under Linux font hinting, where a browser rounds each glyph's
+ * width to a whole pixel. Google Sans Code was tried first and does not: at
+ * 14px its glyphs came out 8, 9 and 10 pixels wide in the same line, and
+ * Monaco stopped treating it as monospace. Spline Sans Mono holds one width
+ * per size in regular and bold, from 11px to 16px.
+ */
+const display = Bricolage_Grotesque({
   subsets: ['latin'],
-  weight: ['400', '600', '700', '800'],
-  variable: '--font-syne',
+  axes: ['opsz', 'wdth'],
+  variable: '--font-display',
   display: 'swap',
 });
 
-const dmSans = DM_Sans({
+const sans = Hanken_Grotesk({
   subsets: ['latin'],
-  weight: ['300', '400', '500'],
-  variable: '--font-dm-sans',
+  variable: '--font-sans',
   display: 'swap',
 });
 
-const dmMono = DM_Mono({
+const mono = Spline_Sans_Mono({
   subsets: ['latin'],
-  weight: ['300', '400', '500'],
-  variable: '--font-dm-mono',
+  variable: '--font-mono',
   display: 'swap',
 });
 
@@ -53,7 +72,7 @@ import './globals.css';
 export const metadata: Metadata = {
   title: {
     default: SITE_NAME,
-    template: `%s · ${SITE_NAME}`,
+    template: `%s | ${SITE_NAME}`,
   },
   description: SITE_DESCRIPTION,
   applicationName: SITE_NAME,
@@ -120,24 +139,25 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html
       lang="en"
-      className={`${syne.variable} ${dmSans.variable} ${dmMono.variable}`}
+      className={`${display.variable} ${sans.variable} ${mono.variable}`}
       suppressHydrationWarning
     >
       <head>
         <meta name="darkreader-lock" />
       </head>
       <body className="h-dvh text-pretty antialiased">
+        <MotionProvider>
           <AuthProvider>
             <TooltipProvider>
               {children}
               <Toaster
-                richColors
                 className="whitespace-pre-line"
                 pauseWhenPageIsHidden
                 containerAriaLabel="Toast Notifications"
               />
             </TooltipProvider>
           </AuthProvider>
+        </MotionProvider>
       </body>
     </html>
   );

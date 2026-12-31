@@ -45,7 +45,7 @@ export interface ToolbarActions {
   toggleLineComment: () => void;
   /** Toggle block comment */
   toggleBlockComment: () => void;
-  /** Transform to uppercase */
+  /** Transform to upper case */
   uppercase: () => void;
   /** Transform to lowercase */
   lowercase: () => void;

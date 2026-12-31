@@ -70,7 +70,6 @@ import type * as monacoNs from 'monaco-editor';
 
 import { ClientEvents } from '@vessel/contract';
 
-import { cn } from '@/lib/utils';
 import {
   selectFileWrites,
   useAgentStore,
@@ -403,10 +402,7 @@ export function AgentChangeBanner({ path }: { path: string | null }) {
       data-testid="agent-file-stale"
       data-path={path}
       role="status"
-      className={cn(
-        'flex shrink-0 items-center gap-2 border-b border-vessel-warn/25 bg-vessel-warn/10',
-        'px-3 py-1.5 text-[11px] text-vessel-warn',
-      )}
+      className="flex shrink-0 items-center gap-2 border-b border-vessel-line bg-vessel-warn/10 px-3 py-1.5 text-xs text-vessel-warn"
     >
       <span className="min-w-0 flex-1 truncate">
         The agent changed this file on disk. Your unsaved edits are still here.
@@ -415,9 +411,9 @@ export function AgentChangeBanner({ path }: { path: string | null }) {
         type="button"
         data-testid="agent-file-reload"
         onClick={() => reloadAfterAgentChange(path)}
-        className="flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 hover:bg-vessel-warn/20"
+        className="flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2.5 font-medium transition-colors hover:bg-vessel-text/[0.06]"
       >
-        <RotateCw className="size-3" aria-hidden="true" />
+        <RotateCw className="size-3.5" aria-hidden="true" />
         Reload
       </button>
       <button
@@ -425,9 +421,9 @@ export function AgentChangeBanner({ path }: { path: string | null }) {
         data-testid="agent-file-dismiss"
         aria-label="Dismiss"
         onClick={() => useAgentStore.getState().clearStale(path)}
-        className="shrink-0 rounded p-0.5 hover:bg-vessel-warn/20"
+        className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-vessel-text/[0.06]"
       >
-        <X className="size-3" aria-hidden="true" />
+        <X className="size-3.5" aria-hidden="true" />
       </button>
     </div>
   );

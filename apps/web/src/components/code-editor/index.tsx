@@ -551,7 +551,12 @@ const CodeEditor = memo(function CodeEditor({
 
   return (
     <div className="relative flex h-full w-full">
-      <div className="flex-1">
+      {/* `min-w-0`: Monaco writes its width onto its own element in pixels, and
+          a flex item will not shrink below its content. Without it, the column
+          never narrows when the preview pane or a second group opens, and the
+          editor's right edge (minimap, scrollbar, the ends of long lines) stays
+          underneath whatever took the space. */}
+      <div className="min-w-0 flex-1">
         <Editor
           defaultLanguage="plaintext"
           theme={theme}

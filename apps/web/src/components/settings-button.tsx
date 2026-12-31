@@ -14,7 +14,6 @@ import type { Monaco } from '@monaco-editor/react';
 import { Settings } from 'lucide-react';
 import type * as monaco from 'monaco-editor';
 
-import { Button } from '@/components/ui/button';
 import {
   Tooltip,
   TooltipContent,
@@ -61,18 +60,16 @@ const SettingsButton = ({ monaco, editor }: SettingsButtonProps) => {
     <>
       <Tooltip>
         <TooltipTrigger asChild>
-          <Button
+          <button
+            type="button"
             aria-label="Open Settings"
             aria-haspopup="dialog"
             aria-expanded="false"
-            variant="ghost"
-            size="icon"
-            className="animate-fade-in-top size-7 rounded-md p-0
-              text-vessel-muted transition-all hover:bg-white/[0.06] hover:text-vessel-text"
+            className="icon-btn"
             onClick={handleButtonClick}
           >
             <Settings className="size-4" aria-hidden="true" />
-          </Button>
+          </button>
         </TooltipTrigger>
         <TooltipContent role="tooltip" sideOffset={8}>
           <p>Settings</p>

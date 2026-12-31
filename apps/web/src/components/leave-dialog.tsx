@@ -89,15 +89,12 @@ const LeaveDialog = forwardRef<LeaveDialogRef>((props, ref) => {
         onOpenChange={setIsOpen}
         aria-label="Leave project dialog"
       >
-        <DialogContent
-          className="w-[92vw] max-w-[420px] !h-auto !min-h-0 !max-h-[260px] gap-3 overflow-hidden rounded-xl p-5"
-          style={{ background: 'var(--vessel-raised)', borderColor: 'rgba(255,255,255,0.07)' }}
-        >
-          <DialogHeader className="space-y-2">
-            <DialogTitle className="text-base leading-6">{DEFAULT_TITLE}</DialogTitle>
-            <DialogDescription className="text-sm leading-5">{DEFAULT_DESCRIPTION}</DialogDescription>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{DEFAULT_TITLE}</DialogTitle>
+            <DialogDescription>{DEFAULT_DESCRIPTION}</DialogDescription>
           </DialogHeader>
-          <DialogFooter className="mt-3 flex-row justify-end gap-2 space-x-0">
+          <DialogFooter>
             <DialogClose asChild>
               <Button variant="secondary" aria-label="Cancel leaving project">
                 Close
@@ -107,9 +104,9 @@ const LeaveDialog = forwardRef<LeaveDialogRef>((props, ref) => {
               variant="destructive"
               onClick={handleLeaveProject}
               aria-label="Confirm leaving project"
-              disabled={isLeaving}
+              busy={isLeaving}
             >
-              {isLeaving ? 'Leaving...' : 'Leave'}
+              {isLeaving ? 'Leaving…' : 'Leave'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -133,9 +130,9 @@ const LeaveDialog = forwardRef<LeaveDialogRef>((props, ref) => {
             variant="destructive"
             onClick={handleLeaveProject}
             aria-label="Confirm leaving project"
-            disabled={isLeaving}
+            busy={isLeaving}
           >
-            {isLeaving ? 'Leaving...' : 'Leave'}
+            {isLeaving ? 'Leaving…' : 'Leave'}
           </Button>
           <DrawerClose asChild>
             <Button

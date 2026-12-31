@@ -38,10 +38,11 @@
 
 import { useEffect, useRef, useState } from 'react';
 
-import { HelpCircle, Send } from 'lucide-react';
+import { Check, HelpCircle } from 'lucide-react';
 
 import type { AnswerEntry, Question } from '@vessel/contract';
 
+import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { useAgentStore, type QuestionAsk } from '@/stores/agent';
 
@@ -137,23 +138,19 @@ export function QuestionCard({ runId, ask }: { runId: string; ask: QuestionAsk }
       data-question-set-id={ask.questionSetId}
       data-state={ask.resolved ? 'resolved' : ask.sending ? 'sending' : 'pending'}
       data-questions={questions.length}
-      className={cn(
-        'rounded-lg border px-2 py-1.5',
-        pending
-          ? 'border-vessel-accent/35 bg-vessel-accent/[0.07]'
-          : 'border-white/[0.06] bg-white/[0.02]',
-      )}
+      // Outlined only while it is waiting on a person, like the permission card.
+      className={cn('rounded-xl bg-vessel-raised p-3', pending && 'ring-1 ring-vessel-accent/60')}
     >
-      <div className="flex items-center gap-1.5 text-[11px]">
-        <HelpCircle className="size-3.5 shrink-0 text-vessel-accent" aria-hidden="true" />
-        <span className="shrink-0 font-medium text-vessel-text">
+      <div className="flex items-center gap-2 text-xs">
+        <HelpCircle className="size-4 shrink-0 text-vessel-muted" aria-hidden="true" />
+        <span className="min-w-0 truncate font-semibold text-vessel-text">
           {questions.length === 1 ? 'The agent asked' : `${questions.length} questions`}
         </span>
         {pending && left !== null && (
           <span
             data-testid="agent-question-countdown"
             title="When the set auto-resolves to the recommended answers"
-            className="ml-auto shrink-0 tabular-nums text-vessel-muted/70"
+            className="ml-auto shrink-0 tabular-nums text-vessel-muted"
           >
             {left}
           </span>
@@ -164,34 +161,52 @@ export function QuestionCard({ runId, ask }: { runId: string; ask: QuestionAsk }
         const recommendedId = recommendedOptionId(question);
         const picked = selected[question.id] ?? [];
         return (
-          <div key={question.id} data-testid="agent-question-item" className="mt-1">
-            <p className="text-[11px] leading-relaxed text-vessel-text">{question.text}</p>
+          <div key={question.id} data-testid="agent-question-item" className="mt-2">
+            <p className="text-[0.8125rem] leading-relaxed text-vessel-dim">{question.text}</p>
 
             {pending && (
-              <div className="mt-1 flex flex-wrap gap-1">
-                {question.options.map((option) => (
-                  <button
-                    key={option.id}
-                    ref={option.id === recommendedId ? recommended : undefined}
-                    type="button"
-                    data-testid="agent-question-option"
-                    data-option-id={option.id}
-                    data-recommended={option.id === recommendedId}
-                    aria-pressed={picked.includes(option.id)}
-                    disabled={ask.sending}
-                    title={option.description ?? option.label}
-                    onClick={() => pick(question, option.id)}
-                    className={cn(
-                      'rounded px-2 py-0.5 text-left text-[11px] transition-colors disabled:opacity-50',
-                      picked.includes(option.id)
-                        ? 'bg-vessel-accent/30 text-vessel-text'
-                        : 'bg-white/[0.06] text-vessel-text hover:bg-white/[0.1]',
-                      option.id === recommendedId && 'ring-1 ring-vessel-accent/50',
-                    )}
-                  >
-                    {option.label}
-                  </button>
-                ))}
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {question.options.map((option) => {
+                  const isPicked = picked.includes(option.id);
+                  const isRecommended = option.id === recommendedId;
+                  // THE ORANGE BUTTON IS THE RECOMMENDATION ONLY WHERE A PRESS
+                  // IS THE ANSWER. In a set with a Submit the options are
+                  // toggles, and an orange one beside a ticked grey one would
+                  // read as the one that is selected.
+                  const primary = single && isRecommended;
+                  return (
+                    <Button
+                      key={option.id}
+                      ref={isRecommended ? recommended : undefined}
+                      type="button"
+                      variant={primary ? 'default' : 'secondary'}
+                      size="sm"
+                      data-testid="agent-question-option"
+                      data-option-id={option.id}
+                      data-recommended={isRecommended}
+                      aria-pressed={isPicked}
+                      disabled={ask.sending}
+                      busy={single && ask.sending && isPicked}
+                      title={option.description ?? option.label}
+                      onClick={() => pick(question, option.id)}
+                      // A label is a sentence as often as it is a word, so an
+                      // option wraps, and takes a radius that is a pill at one
+                      // line and still a shape at three.
+                      className={cn(
+                        'h-auto min-h-8 max-w-full whitespace-normal rounded-2xl py-1.5 text-left',
+                        isPicked && !primary && 'bg-vessel-text/20',
+                      )}
+                    >
+                      {isPicked && <Check className="size-3.5" aria-hidden="true" />}
+                      {option.label}
+                      {/* In words too: the colour is not there in a set with a
+                          Submit, and is not a thing everybody can see. */}
+                      {isRecommended && !/\(recommended\)/i.test(option.label) && (
+                        <span className="font-normal">(recommended)</span>
+                      )}
+                    </Button>
+                  );
+                })}
               </div>
             )}
 
@@ -213,7 +228,7 @@ export function QuestionCard({ runId, ask }: { runId: string; ask: QuestionAsk }
                     submit();
                   }
                 }}
-                className="mt-1 w-full rounded border border-white/[0.08] bg-vessel-bg px-1.5 py-1 text-[11px] text-vessel-text placeholder:text-vessel-muted/50 focus:border-vessel-accent/50 focus:outline-none"
+                className="chrome-input mt-2"
               />
             )}
           </div>
@@ -221,7 +236,7 @@ export function QuestionCard({ runId, ask }: { runId: string; ask: QuestionAsk }
       })}
 
       {ask.error && (
-        <p data-testid="agent-question-error" className="mt-1 text-[10px] text-vessel-danger">
+        <p data-testid="agent-question-error" className="mt-2 text-xs text-vessel-danger">
           {ask.error}
         </p>
       )}
@@ -230,22 +245,22 @@ export function QuestionCard({ runId, ask }: { runId: string; ask: QuestionAsk }
         // The Submit is absent exactly where it would be ceremony: one
         // single-select question answers on click.
         !single && (
-          <button
+          <Button
             type="button"
+            size="sm"
             data-testid="agent-question-submit"
-            disabled={ask.sending}
+            busy={ask.sending}
             onClick={() => submit()}
-            className="mt-1.5 flex items-center gap-1 rounded bg-vessel-accent/20 px-2 py-0.5 text-[11px] font-medium text-vessel-accent hover:bg-vessel-accent/30 disabled:opacity-50"
+            className="mt-2.5"
           >
-            <Send className="size-3" aria-hidden="true" />
             {ask.sending ? 'Sending…' : 'Answer'}
-          </button>
+          </Button>
         )
       ) : (
-        <p data-testid="agent-question-outcome" className="mt-1 text-[10px] text-vessel-muted">
+        <p data-testid="agent-question-outcome" className="mt-2 text-xs text-vessel-muted">
           Answered
           {ask.answers.length > 0 &&
-            `: ${ask.answers.map((entry) => entry.optionIds.join(', ')).filter(Boolean).join(' · ')}`}
+            `: ${ask.answers.map((entry) => entry.optionIds.join(', ')).filter(Boolean).join('; ')}`}
           {ask.source && ask.source !== 'user' ? ` (${ask.source.replace(/_/g, ' ')})` : ''}
         </p>
       )}

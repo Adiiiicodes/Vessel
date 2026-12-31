@@ -14,7 +14,6 @@ import { useRef } from 'react';
 
 import { Info } from 'lucide-react';
 
-import { Button } from '@/components/ui/button';
 import {
   Tooltip,
   TooltipContent,
@@ -28,24 +27,22 @@ const AboutButton = () => {
   return (
     <>
       <Tooltip>
-        <TooltipTrigger asChild className="dark">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="hover:text-muted-foreground size-5 text-white hover:bg-transparent"
+        <TooltipTrigger asChild>
+          <button
+            className="icon-btn"
             aria-label="About"
             type="button"
             aria-haspopup="dialog"
             onClick={() => aboutDialogRef.current?.openDialog()}
           >
-            <Info className="size-5" />
-          </Button>
+            <Info className="size-4" aria-hidden="true" />
+          </button>
         </TooltipTrigger>
         <TooltipContent side="top" className="mr-1">
           About
         </TooltipContent>
       </Tooltip>
-      <AboutDialog ref={aboutDialogRef} forceDark />
+      <AboutDialog ref={aboutDialogRef} />
     </>
   );
 };

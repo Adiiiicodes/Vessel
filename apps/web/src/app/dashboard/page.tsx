@@ -36,7 +36,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 
-import { Plus, Users } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { api, isApiError } from '@/lib/api-client';
@@ -52,6 +52,8 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
+import { PillHighlight } from '@/components/ui/pill-tabs';
+import { Skeleton } from '@/components/ui/skeleton';
 import { TeamMembers } from '@/components/team-members';
 import { CreateWorkspaceDialog } from '@/components/dashboard/create-workspace-dialog';
 
@@ -85,6 +87,9 @@ const scopeKey = (scope: Scope): string =>
 /** The API's error message when it sent one, or a caller-supplied fallback. */
 const messageOf = (err: unknown, fallback: string): string =>
   isApiError(err) ? err.error : fallback;
+
+/** So the line under a team's name reads as a sentence for every role. */
+const ROLE_ARTICLE: Record<Team['role'], string> = { owner: 'the', admin: 'an', member: 'a' };
 
 export default function DashboardPage() {
   const { user } = useAuth();
@@ -281,15 +286,15 @@ export default function DashboardPage() {
       try {
         const created = await api.post<CreateWorkspaceResponse>('/workspaces', body);
 
-        // The list is refreshed but not WAITED for. The workspace's card should
+        // The list is refreshed but not WAITED for. The workspace's row should
         // be on the dashboard when the user comes back to it; making the
         // navigation wait on a list fetch would put a second request between
         // the click and the page for no benefit the user can see.
         void loadAll();
         toast.success(
           body.kind === 'brief'
-            ? 'Workspace created — it is booting, and the agent starts on your brief when it is up'
-            : 'Workspace created — it is booting now',
+            ? 'The workspace is created and booting, and the agent starts on your brief when it is up'
+            : 'The workspace is created and is booting now',
           { id: pending },
         );
         // The agent panel opens the workspace's thread on mount — a new
@@ -306,36 +311,28 @@ export default function DashboardPage() {
 
   // ── Render ─────────────────────────────────────────────────────────
   return (
-    <div className="mx-auto flex h-full max-w-7xl flex-col gap-8 p-6 lg:flex-row">
-      <aside className="w-full shrink-0 lg:w-64">
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="font-syne text-sm font-bold uppercase tracking-widest text-muted-foreground">
-            Teams
-          </h2>
+    <div className="mx-auto flex max-w-6xl flex-col gap-10 px-6 py-10 lg:flex-row lg:gap-14">
+      <aside className="w-full shrink-0 lg:w-56">
+        <div className="mb-2 flex items-center justify-between pl-3.5">
+          <h2 className="text-xs font-semibold text-vessel-muted">Teams</h2>
 
           <Dialog open={teamDialogOpen} onOpenChange={setTeamDialogOpen}>
             <DialogTrigger asChild>
-              <button
-                type="button"
-                className="flex items-center gap-1 rounded-lg px-2 py-1 font-dm-sans text-xs font-medium text-primary transition-colors hover:bg-secondary"
-              >
+              <Button variant="ghost" size="sm">
                 <Plus className="size-3.5" aria-hidden="true" />
                 New team
-              </button>
+              </Button>
             </DialogTrigger>
             <DialogContent>
               <DialogHeader>
-                <DialogTitle className="font-syne">Create a team</DialogTitle>
+                <DialogTitle>Create a team</DialogTitle>
                 <DialogDescription>
                   A team shares its workspaces with everyone in it. You will be its
                   owner.
                 </DialogDescription>
               </DialogHeader>
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="team-name"
-                  className="block font-dm-mono text-xs uppercase tracking-widest text-muted-foreground"
-                >
+              <div className="space-y-1.5 py-2">
+                <label htmlFor="team-name" className="field-label">
                   Team name
                 </label>
                 <input
@@ -344,7 +341,7 @@ export default function DashboardPage() {
                   onChange={(e) => setNewTeamName(e.target.value)}
                   placeholder="3–50 characters"
                   disabled={creatingTeam}
-                  className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 font-dm-sans text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-primary/50 disabled:opacity-50"
+                  className="field"
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') void handleCreateTeam();
                   }}
@@ -352,12 +349,12 @@ export default function DashboardPage() {
               </div>
               <DialogFooter>
                 <DialogClose asChild>
-                  <Button variant="secondary">Cancel</Button>
+                  <Button variant="ghost">Cancel</Button>
                 </DialogClose>
                 <Button
                   onClick={() => void handleCreateTeam()}
-                  disabled={creatingTeam || newTeamName.trim().length < 3}
-                  className="font-syne font-bold"
+                  busy={creatingTeam}
+                  disabled={newTeamName.trim().length < 3}
                 >
                   {creatingTeam ? 'Creating…' : 'Create team'}
                 </Button>
@@ -367,10 +364,10 @@ export default function DashboardPage() {
         </div>
 
         {isLoading ? (
-          <SidebarSkeleton />
+          <ScopeListSkeleton />
         ) : (
-          <nav aria-label="Workspace scopes">
-            <ul className="space-y-0.5">
+          <nav aria-label="Workspace scopes" className="animate-fade-in">
+            <ul className="flex flex-col gap-0.5">
               <ScopeRow
                 label="All workspaces"
                 count={workspaces.length}
@@ -384,7 +381,7 @@ export default function DashboardPage() {
                 onSelect={() => setScope({ kind: 'personal' })}
               />
               {teams.length > 0 && (
-                <li aria-hidden="true" className="h-px bg-border my-2" />
+                <li aria-hidden="true" className="my-1.5 h-px bg-vessel-line" />
               )}
               {teams.map((team) => (
                 <ScopeRow
@@ -397,7 +394,7 @@ export default function DashboardPage() {
               ))}
             </ul>
             {teams.length === 0 && (
-              <p className="mt-3 font-dm-sans text-xs text-muted-foreground">
+              <p className="mt-3 px-3.5 text-xs text-vessel-muted">
                 You are not in a team yet. Create one to share workspaces.
               </p>
             )}
@@ -405,14 +402,20 @@ export default function DashboardPage() {
         )}
       </aside>
 
-      <section className="flex-1 space-y-6 pb-10" key={scopeKey(scope)}>
+      <section className="min-w-0 flex-1 space-y-8" key={scopeKey(scope)}>
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h1 className="font-syne text-2xl font-bold text-foreground">{heading}</h1>
-            <p className="mt-1 font-dm-sans text-sm text-muted-foreground">
-              {visible.length} workspace{visible.length === 1 ? '' : 's'}
-              {selectedTeam ? ` · you are ${selectedTeam.role} of this team` : ''}
-            </p>
+          <div className="min-w-0">
+            <h1 className="display text-5xl">{heading}</h1>
+            {isLoading ? (
+              <Skeleton className="mt-3 h-5 w-52" />
+            ) : (
+              <p className="mt-3 animate-fade-in text-sm text-vessel-muted">
+                There {visible.length === 1 ? 'is' : 'are'} {visible.length || 'no'} workspace
+                {visible.length === 1 ? '' : 's'} here.
+                {selectedTeam &&
+                  ` You are ${ROLE_ARTICLE[selectedTeam.role]} ${selectedTeam.role} of this team.`}
+              </p>
+            )}
           </div>
 
           <CreateWorkspaceDialog
@@ -426,7 +429,7 @@ export default function DashboardPage() {
         </div>
 
         {isLoading ? (
-          <WorkspaceGridSkeleton />
+          <WorkspaceListSkeleton />
         ) : visible.length === 0 ? (
           <EmptyState
             message={
@@ -436,15 +439,15 @@ export default function DashboardPage() {
             }
             hint={
               scope.kind === 'team'
-                ? 'A workspace is shared by its owner, from the team it belongs to.'
+                ? 'Create a workspace here and everyone in this team can open it.'
                 : 'A workspace is where the editor, the terminals and the preview live. Create one from a template, or describe what you want built.'
             }
           />
         ) : (
-          <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          <ul className="animate-fade-in divide-y divide-vessel-line border-y border-vessel-line">
             {visible.map((workspace) => (
               <li key={workspace.id}>
-                <WorkspaceCard
+                <WorkspaceRow
                   workspace={workspace}
                   onOpen={() => router.push(`/project/${workspace.id}`)}
                 />
@@ -485,14 +488,15 @@ function ScopeRow({
         type="button"
         onClick={onSelect}
         aria-current={active ? 'true' : undefined}
-        className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left font-dm-sans text-sm transition-colors ${
-          active
-            ? 'bg-secondary text-foreground'
-            : 'text-muted-foreground hover:bg-secondary/60 hover:text-foreground'
+        className={`relative flex h-9 w-full items-center justify-between rounded-full px-3.5 text-left text-sm transition-colors ${
+          active ? 'text-vessel-text' : 'text-vessel-muted hover:text-vessel-text'
         }`}
       >
-        <span className="truncate font-medium">{label}</span>
-        <span className="ml-2 shrink-0 font-dm-mono text-xs text-muted-foreground">
+        {/* One highlight for the whole list: it travels to whichever row is
+            selected rather than being switched off here and on there. */}
+        {active && <PillHighlight group="dashboard-scope" />}
+        <span className="relative z-10 truncate font-medium">{label}</span>
+        <span className={`relative z-10 ml-2 shrink-0 text-xs tabular-nums ${active ? 'text-vessel-dim' : 'text-vessel-muted'}`}>
           {count}
         </span>
       </button>
@@ -507,75 +511,95 @@ function ScopeRow({
  * show every workspace as healthy.
  */
 const STATUS_TONE: Record<string, string> = {
-  ready: 'bg-emerald-400',
-  ready_with_warnings: 'bg-amber-400',
-  generating: 'bg-primary animate-pulse',
-  failed: 'bg-red-400',
+  ready: 'bg-vessel-ok',
+  ready_with_warnings: 'bg-vessel-warn',
+  // Not the accent: orange is kept for what you press.
+  generating: 'bg-vessel-dim',
+  failed: 'bg-vessel-danger',
 };
 
-function WorkspaceCard({
+/**
+ * One workspace, as a row of the list.
+ *
+ * THE WORDS ARE LOWERCASE IN THE MARKUP AND CAPITALISED BY THE STYLESHEET
+ * (`first-letter:capitalize`). The status is the API's own string with its
+ * underscores taken out, so a status this page has never heard of still reads
+ * as words; and `e2e/workspace.spec.ts` asserts that the row of a workspace you
+ * own contains the text `yours`, spelled exactly so.
+ */
+function WorkspaceRow({
   workspace,
   onOpen,
 }: {
   workspace: WorkspaceSummary;
   onOpen: () => void;
 }) {
-  const tone = STATUS_TONE[workspace.status] ?? 'bg-muted-foreground';
+  const tone = STATUS_TONE[workspace.status] ?? 'bg-vessel-muted';
   const activity = workspace.lastActivityAt ?? workspace.createdAt;
 
   return (
     <button
       type="button"
       onClick={onOpen}
-      className="group h-full w-full rounded-xl border border-border bg-card p-4 text-left transition-all hover:-translate-y-0.5 hover:border-primary/40"
+      className="group -mx-3 flex w-[calc(100%+1.5rem)] flex-col gap-1 rounded-lg px-3 py-4 text-left transition-colors hover:bg-vessel-text/[0.06] sm:flex-row sm:items-center sm:gap-6"
     >
-      <div className="mb-3 flex items-start justify-between gap-2">
-        <h3 className="truncate font-syne text-sm font-semibold text-foreground group-hover:text-primary">
-          {workspace.title}
-        </h3>
-        <span
-          className={`mt-1 size-2.5 shrink-0 rounded-full ${tone}`}
-          title={workspace.status}
-          aria-label={`status ${workspace.status}`}
-        />
-      </div>
+      <span className="display truncate text-2xl sm:min-w-0 sm:flex-1">
+        {workspace.title}
+      </span>
 
-      <div className="flex flex-wrap items-center gap-2 font-dm-mono text-xs text-muted-foreground">
-        <span className="rounded-md bg-secondary px-2 py-0.5">
+      <span className="flex shrink-0 items-center gap-6 text-sm text-vessel-muted">
+        <span className="w-16 first-letter:capitalize">
           {workspace.access === 'owner' ? 'yours' : 'via team'}
         </span>
-        {activity && <span>{new Date(activity).toLocaleDateString()}</span>}
-      </div>
+        <span className="w-24 tabular-nums">
+          {activity && new Date(activity).toLocaleDateString()}
+        </span>
+        <span
+          className="flex w-40 items-center gap-2"
+          title={workspace.status}
+          aria-label={`status ${workspace.status}`}
+        >
+          <span className={`size-2 shrink-0 rounded-full ${tone}`} />
+          <span className="first-letter:capitalize">{workspace.status.replace(/_/g, ' ')}</span>
+        </span>
+      </span>
     </button>
   );
 }
 
 function EmptyState({ message, hint }: { message: string; hint: string }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-card px-6 py-16 text-center">
-      <Users className="mb-3 size-6 text-muted-foreground" aria-hidden="true" />
-      <p className="font-dm-sans text-sm font-medium text-foreground">{message}</p>
-      <p className="mt-1 max-w-sm font-dm-sans text-xs text-muted-foreground">{hint}</p>
+    <div className="animate-fade-in py-14">
+      <p className="display text-3xl">{message}</p>
+      <p className="mt-3 max-w-md text-vessel-muted">{hint}</p>
     </div>
   );
 }
 
-function SidebarSkeleton() {
+// ── Skeletons ────────────────────────────────────────────────────────
+//
+// Each is built from the boxes of the thing it stands in for, at the same
+// heights, so nothing moves when the lists arrive and fade in over them.
+
+function ScopeListSkeleton() {
   return (
-    <div className="space-y-2" aria-hidden="true">
+    <div className="flex flex-col gap-0.5" aria-hidden="true">
       {[0, 1, 2].map((i) => (
-        <div key={i} className="h-9 animate-pulse rounded-lg bg-secondary" />
+        <Skeleton key={i} className="h-9 rounded-full" />
       ))}
     </div>
   );
 }
 
-function WorkspaceGridSkeleton() {
+function WorkspaceListSkeleton() {
   return (
-    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3" aria-hidden="true">
+    <ul className="divide-y divide-vessel-line border-y border-vessel-line" aria-hidden="true">
       {[0, 1, 2].map((i) => (
-        <div key={i} className="h-28 animate-pulse rounded-xl bg-secondary" />
+        <li key={i} className="flex flex-col gap-1 py-4 sm:flex-row sm:items-center sm:gap-6">
+          <Skeleton className="h-8 w-56" />
+          <Skeleton className="h-5 w-72 max-w-full sm:ml-auto" />
+        </li>
       ))}
-    </div>
+    </ul>
   );
 }

@@ -16,21 +16,23 @@ import { toast } from 'sonner';
 
 import { ClientEvents } from '@vessel/contract';
 
+import { codeFontFamily, whenCodeFontReady } from '@/lib/code-font';
 import { EDITOR_SETTINGS_KEY } from '@/lib/constants';
+import { defineVesselThemes } from '@/lib/workbench-theme';
 import type { CursorPosition } from '@/stores/workspace';
 
 /**
  * Handle the Monaco editor before mounting.
  *
- * Takes nothing now: the Monaco namespace was only ever used here to register
- * fifty themes, and that is gone. `@monaco-editor/react` calls it with the
- * namespace regardless, which a zero-argument function accepts happily.
+ * `@monaco-editor/react` calls it with the namespace. That used to be spent on
+ * registering fifty themes; it is now spent on the two Vessel designs itself
+ * and nothing else. Optional, because tests call it bare.
  */
 export const MOUNT_START = 'vessel:editor-mount-start';
 export const MOUNT_END = 'vessel:editor-mount-end';
 export const MOUNT_MEASURE = 'vessel:editor-mount';
 
-export const handleBeforeMount = (): void => {
+export const handleBeforeMount = (monaco?: Monaco): void => {
   // `beforeMount` is the first thing Monaco calls and `onMount` the last, so
   // this pair brackets everything the editor does to become usable — which is
   // the window the theme work used to sit in.
@@ -46,6 +48,13 @@ export const handleBeforeMount = (): void => {
   //
   // A theme is now loaded when it is CHOSEN (`lib/workbench-theme.ts`), and the
   // stored one is applied by `registerMonaco` as soon as the namespace exists.
+  //
+  // THE ONE EXCEPTION is the pair Vessel designs itself. They are two small
+  // objects built from constants, not files, and they have to exist BEFORE the
+  // editor is created: the component passes `vs-dark` or `light` as its `theme`
+  // prop, and an editor created against Monaco's own grey would paint that for
+  // a frame before anything could correct it.
+  if (monaco) defineVesselThemes(monaco);
 };
 
 /**
@@ -79,8 +88,15 @@ export const handleOnMount = (
 
   editor.updateOptions({
     cursorSmoothCaretAnimation: 'on',
-    fontFamily: "GeistMono, Consolas, 'Courier New', monospace",
+    fontFamily: codeFontFamily(),
   });
+
+  // Monaco measured its character widths when the editor was created. If the
+  // code face had not finished loading by then it measured the fallback, and
+  // every caret and selection would sit a little off the text; measuring again
+  // once the face is in is the documented cure. Optional call: the test
+  // stand-in for Monaco has no fonts to measure.
+  void whenCodeFontReady().then(() => monaco.editor.remeasureFonts?.());
 
   performance.mark(MOUNT_END);
   try {

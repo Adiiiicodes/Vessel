@@ -34,6 +34,8 @@
 import type { Monaco } from '@monaco-editor/react';
 import themeList from 'monaco-themes/themes/themelist.json';
 
+import { EDITOR_COLORS } from './brand';
+
 /** The shape of a `monaco-themes` JSON file, as much of it as is used here. */
 export interface MonacoThemeData {
   base: 'vs' | 'vs-dark' | 'hc-black';
@@ -44,7 +46,13 @@ export interface MonacoThemeData {
 
 export type ThemeMode = 'dark' | 'light';
 
-/** Monaco's own, which need no file and must never be `defineTheme`d. */
+/**
+ * Monaco's own two, which need no file. They are also VESSEL'S own two: the
+ * workbench has a designed dark palette and a designed light one, and
+ * `defineVesselThemes` below repaints these names in them, so the editor and
+ * the chrome around it are one surface rather than a grey rectangle in a green
+ * frame.
+ */
 const BUILT_IN: Record<string, ThemeMode> = {
   'vs-dark': 'dark',
   vs: 'light',
@@ -59,10 +67,160 @@ export const THEME_STORAGE_KEY = 'editorTheme';
 /** Every selectable theme as `[key, label]`, built-ins first. */
 export function themeChoices(): Array<[string, string]> {
   return [
-    ['vs-dark', 'Dark (Visual Studio)'],
-    ['light', 'Light (Visual Studio)'],
+    ['vs-dark', 'Vessel Dark'],
+    ['light', 'Vessel Light'],
     ...Object.entries(themeList as Record<string, string>),
   ];
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The two themes Vessel designs itself
+// ─────────────────────────────────────────────────────────────────────────────
+
+type EditorPalette = (typeof EDITOR_COLORS)[keyof typeof EDITOR_COLORS];
+
+/** `#rrggbb` plus an alpha, as the eight digits Monaco accepts. */
+const withAlpha = (hex: string, alpha: number): string =>
+  `${hex}${Math.round(alpha * 255)
+    .toString(16)
+    .padStart(2, '0')}`;
+
+/**
+ * A complete Monaco theme from one palette.
+ *
+ * Exported and pure for the same reason `tokensFor` is: "is the editor's
+ * background the workbench's background" is a question about two strings.
+ *
+ * `inherit: true` keeps Monaco's own rules underneath, so a token this table
+ * does not name is still coloured by the base theme rather than left as plain
+ * text. The token names are Monarch's; the `.json` ones exist because a JSON
+ * key and a JSON string are both `string` to the tokenizer and are not the
+ * same thing to a reader.
+ */
+export function vesselTheme(mode: ThemeMode): MonacoThemeData {
+  const c: EditorPalette = EDITOR_COLORS[mode];
+  const hex = (value: string): string => value.slice(1);
+  const ink = (alpha: number): string => withAlpha(c.foreground, alpha);
+
+  return {
+    base: mode === 'dark' ? 'vs-dark' : 'vs',
+    inherit: true,
+    rules: [
+      { token: '', foreground: hex(c.foreground) },
+      { token: 'comment', foreground: hex(c.comment) },
+      { token: 'keyword', foreground: hex(c.keyword) },
+      { token: 'operator', foreground: hex(c.punctuation) },
+      { token: 'delimiter', foreground: hex(c.punctuation) },
+      { token: 'string', foreground: hex(c.string) },
+      { token: 'string.escape', foreground: hex(c.number) },
+      { token: 'regexp', foreground: hex(c.number) },
+      { token: 'number', foreground: hex(c.number) },
+      { token: 'constant', foreground: hex(c.number) },
+      { token: 'type', foreground: hex(c.type) },
+      { token: 'namespace', foreground: hex(c.type) },
+      { token: 'annotation', foreground: hex(c.call) },
+      { token: 'tag', foreground: hex(c.keyword) },
+      { token: 'metatag', foreground: hex(c.keyword) },
+      { token: 'attribute.name', foreground: hex(c.call) },
+      { token: 'attribute.value', foreground: hex(c.string) },
+      { token: 'string.key.json', foreground: hex(c.type) },
+      { token: 'string.value.json', foreground: hex(c.string) },
+      { token: 'keyword.json', foreground: hex(c.keyword) },
+      { token: 'invalid', foreground: hex(c.danger) },
+    ],
+    colors: {
+      'editor.background': c.background,
+      'editor.foreground': c.foreground,
+      'editorGutter.background': c.background,
+      'editorLineNumber.foreground': c.lineNumber,
+      'editorLineNumber.activeForeground': c.foreground,
+      'editorCursor.foreground': c.accent,
+      'editor.selectionBackground': withAlpha(c.accent, 0.3),
+      'editor.inactiveSelectionBackground': withAlpha(c.accent, 0.16),
+      'editor.selectionHighlightBackground': ink(0.1),
+      'editor.wordHighlightBackground': ink(0.1),
+      'editor.wordHighlightStrongBackground': ink(0.16),
+      'editor.lineHighlightBackground': ink(0.045),
+      'editor.lineHighlightBorder': '#00000000',
+      'editor.findMatchBackground': withAlpha(c.warn, 0.45),
+      'editor.findMatchHighlightBackground': withAlpha(c.warn, 0.22),
+      'editorBracketMatch.background': withAlpha(c.accent, 0.16),
+      'editorBracketMatch.border': withAlpha(c.accent, 0.6),
+      'editorBracketHighlight.foreground1': c.string,
+      'editorBracketHighlight.foreground2': c.number,
+      'editorBracketHighlight.foreground3': c.call,
+      'editorIndentGuide.background1': ink(0.08),
+      'editorIndentGuide.activeBackground1': ink(0.24),
+      'editorWhitespace.foreground': ink(0.18),
+      'editorRuler.foreground': ink(0.1),
+      'editorLink.activeForeground': c.accent,
+      'editorError.foreground': c.danger,
+      'editorWarning.foreground': c.warn,
+      'editorInfo.foreground': c.call,
+      'editorOverviewRuler.border': '#00000000',
+      'editorWidget.background': c.widget,
+      'editorWidget.foreground': c.foreground,
+      'editorWidget.border': ink(0.2),
+      'editorHoverWidget.background': c.widget,
+      'editorHoverWidget.border': ink(0.2),
+      'editorSuggestWidget.background': c.widget,
+      'editorSuggestWidget.border': ink(0.2),
+      'editorSuggestWidget.foreground': c.foreground,
+      'editorSuggestWidget.selectedBackground': ink(0.12),
+      'editorSuggestWidget.highlightForeground': c.accent,
+      'editorSuggestWidget.focusHighlightForeground': c.accent,
+      'editorGhostText.foreground': c.muted,
+      'input.background': c.background,
+      'input.foreground': c.foreground,
+      'input.border': ink(0.2),
+      'inputOption.activeBorder': c.accent,
+      'focusBorder': c.accent,
+      'list.hoverBackground': ink(0.07),
+      'list.activeSelectionBackground': ink(0.13),
+      'list.activeSelectionForeground': c.foreground,
+      'list.inactiveSelectionBackground': ink(0.1),
+      'list.highlightForeground': c.accent,
+      'menu.background': c.widget,
+      'menu.foreground': c.foreground,
+      'menu.selectionBackground': ink(0.1),
+      'menu.selectionForeground': c.foreground,
+      'menu.separatorBackground': ink(0.14),
+      'menu.border': ink(0.2),
+      'scrollbar.shadow': '#00000000',
+      'scrollbarSlider.background': ink(0.14),
+      'scrollbarSlider.hoverBackground': ink(0.24),
+      'scrollbarSlider.activeBackground': ink(0.32),
+      'minimap.background': c.background,
+      'diffEditor.insertedTextBackground': withAlpha(c.ok, 0.16),
+      'diffEditor.removedTextBackground': withAlpha(c.danger, 0.16),
+    },
+  };
+}
+
+/** Namespaces already repainted, so an editor remount does not redefine. */
+const painted = new WeakSet<object>();
+
+/**
+ * Repaint Monaco's `vs-dark` and `vs` in the Vessel palette.
+ *
+ * THE NAMES ARE KEPT ON PURPOSE. `vs-dark` and `light` are what is in
+ * `localStorage`, what `preferredThemeKey` answers, and what the editor
+ * component passes as its `theme` prop; `monaco.editor.setTheme('light')` falls
+ * back to `vs` because `light` is not a theme Monaco knows. Redefining the two
+ * names Monaco resolves to means every one of those paths lands on the Vessel
+ * palette without any of them having to be taught a new key.
+ *
+ * It does not leak into the fifty-odd `monaco-themes` themes: a theme that
+ * inherits from `vs-dark` inherits Monaco's built-in rule table, which this
+ * leaves alone, not whatever is registered under the name.
+ */
+export function defineVesselThemes(monaco: Monaco): void {
+  if (painted.has(monaco)) return;
+  painted.add(monaco);
+
+  type ThemeData = Parameters<typeof monaco.editor.defineTheme>[1];
+  monaco.editor.defineTheme('vs-dark', vesselTheme('dark') as ThemeData);
+  monaco.editor.defineTheme('vs', vesselTheme('light') as ThemeData);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -188,8 +346,10 @@ export function tokensFor(data: MonacoThemeData): Record<string, string> {
   const colors = data.colors ?? {};
   const dark = data.base !== 'vs';
 
-  const bg = parseHex(colors['editor.background']) ?? (dark ? [9, 12, 16] : [250, 251, 253]);
-  const fg = parseHex(colors['editor.foreground']) ?? (dark ? [230, 237, 243] : [15, 23, 32]);
+  // The fallbacks are the designed palette's own hull and chalk (`globals.css`),
+  // for the rare theme that states neither.
+  const bg = parseHex(colors['editor.background']) ?? (dark ? [16, 26, 21] : [255, 255, 255]);
+  const fg = parseHex(colors['editor.foreground']) ?? (dark ? [238, 244, 239] : [15, 31, 24]);
 
   // The workbench keys when the theme has them, derived otherwise. Mixing the
   // FOREGROUND into the background is what keeps a derived surface in the
@@ -237,9 +397,9 @@ export function tokensFor(data: MonacoThemeData): Record<string, string> {
  * layer on top, an inline style beating both `:root` and `.light`.
  *
  * A BUILT-IN theme removes the overrides instead of computing new ones. Vessel
- * has a designed dark palette and a designed light one, and "Dark (Visual
- * Studio)" should show the former rather than a mechanical derivation from
- * `#1e1e1e` that happens to be close to it.
+ * has a designed dark palette and a designed light one, and "Vessel Dark" IS
+ * the former: the stylesheet's own values, with `defineVesselThemes` painting
+ * the editor to match, rather than a derivation from whatever Monaco ships.
  */
 export function applyWorkbenchTheme(key: string, data: MonacoThemeData | null): ThemeMode {
   const mode = modeOf(key, data);
@@ -276,6 +436,7 @@ export async function selectTheme(
   const data = await loadTheme(key);
 
   if (monaco) {
+    defineVesselThemes(monaco);
     if (data && !defined.has(key)) {
       // `defineTheme` is the expensive half and is now paid once per theme the
       // user actually picks, rather than fifty times per editor mount.

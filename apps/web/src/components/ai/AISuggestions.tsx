@@ -31,9 +31,13 @@ function ensureGhostTextStyle() {
   if (document.getElementById(GHOST_TEXT_STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = GHOST_TEXT_STYLE_ID;
-  style.textContent = `.ai-ghost-text { color: rgba(126,135,145,0.55) !important; font-style: italic; }`;
+  // The palette's own muted ink, so the ghost follows the theme with the editor.
+  style.textContent = `.ai-ghost-text { color: var(--vessel-muted) !important; font-style: italic; }`;
   document.head.appendChild(style);
 }
+
+/** A key's name: a keycap in the text face, since it is a label and not code. */
+const KEY = 'rounded bg-vessel-text/[0.09] px-1 py-0.5 font-sans font-semibold text-vessel-text';
 
 interface AISuggestionsProps {
   socket: Socket | null;
@@ -193,16 +197,20 @@ export function AISuggestions({ socket, editor, currentFile, language }: AISugge
 
   if (!isLoading && !suggestion && !aiError) return null;
 
+  // A chip on an opaque step of the surface: it sits over code, and anything
+  // see-through there is unreadable. The dot does not move.
   return (
-    <div className="pointer-events-none absolute bottom-8 right-4 flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-vessel-surface/90 px-2.5 py-1.5 text-[11px] text-vessel-muted backdrop-blur-md shadow-[0_0_20px_rgba(0,0,0,0.3)]">
-      {isLoading && (
-        <span className="size-1.5 animate-pulse rounded-full bg-vessel-accent shadow-[0_0_6px_rgba(0,229,255,0.5)]" />
+    <div className="chip pointer-events-none absolute bottom-8 right-4 gap-1.5 bg-vessel-elevated px-2.5 py-1">
+      {isLoading && <span className="size-1.5 rounded-full bg-vessel-accent-2" />}
+      {aiError ? (
+        <span className="text-vessel-danger">{aiError}</span>
+      ) : suggestion ? (
+        <span>
+          <kbd className={KEY}>Tab</kbd> to accept, <kbd className={KEY}>Esc</kbd> to dismiss
+        </span>
+      ) : (
+        'AI thinking…'
       )}
-      {aiError
-        ? <span className="text-red-400">{aiError}</span>
-        : suggestion
-          ? <span><kbd className="rounded bg-white/[0.08] px-1 py-0.5 font-mono text-[10px] text-vessel-accent/80">Tab</kbd> accept · <kbd className="rounded bg-white/[0.08] px-1 py-0.5 font-mono text-[10px] text-vessel-muted/80">Esc</kbd> dismiss</span>
-          : 'AI thinking…'}
     </div>
   );
 }

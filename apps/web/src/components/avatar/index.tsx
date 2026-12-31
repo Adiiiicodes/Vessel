@@ -37,8 +37,8 @@ interface AvatarProps {
 }
 
 const sizeClasses = {
-  sm: 'size-6 text-xs',
-  md: 'size-7 text-sm',
+  sm: 'size-6',
+  md: 'size-7',
   lg: 'size-12 text-lg',
 };
 
@@ -56,10 +56,13 @@ const Avatar = ({
 
   const AvatarContent = (
     <div
+      // The ring is the colour of the surface the avatar sits on (the title
+      // bar, by default), so a stack reads as overlapping discs. The fill and
+      // the ink on it come from the person, through `style`.
       className={cn(
-        `flex cursor-default items-center justify-center rounded-full border-[1.5px]
-        border-white/50 font-medium text-[#fff] dark:border-black/50`,
-        animate && 'animate-scale-up-center',
+        `flex shrink-0 cursor-default select-none items-center justify-center rounded-full
+        text-[0.6875rem] font-semibold ring-2 ring-vessel-bg-deep`,
+        animate && 'animate-pop-in',
         sizeClasses[size],
         className,
       )}

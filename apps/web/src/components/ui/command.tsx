@@ -16,8 +16,8 @@ const Command = React.forwardRef<
   <CommandPrimitive
     ref={ref}
     className={cn(
-      `bg-popover text-popover-foreground flex h-full w-full flex-col overflow-hidden
-      rounded-md`,
+      `flex h-full w-full flex-col overflow-hidden rounded-xl bg-popover
+      text-popover-foreground`,
       className,
     )}
     {...props}
@@ -29,15 +29,10 @@ interface CommandDialogProps extends DialogProps {}
 
 const CommandDialog = ({ children, ...props }: CommandDialogProps) => (
   <Dialog {...props}>
-    <DialogContent className="overflow-hidden p-0 shadow-lg">
-      <Command
-        className="[&_[cmdk-group-heading]]:text-muted-foreground [&_[cmdk-group-heading]]:px-2
-          [&_[cmdk-group-heading]]:font-medium
-          [&_[cmdk-group]:not([hidden])_~[cmdk-group]]:pt-0 [&_[cmdk-group]]:px-2
-          [&_[cmdk-input-wrapper]_svg]:h-5 [&_[cmdk-input-wrapper]_svg]:w-5
-          [&_[cmdk-input]]:h-12 [&_[cmdk-item]]:px-2 [&_[cmdk-item]]:py-3
-          [&_[cmdk-item]_svg]:h-5 [&_[cmdk-item]_svg]:w-5"
-      >
+    {/* Escape and the scrim close a palette, so the dialog's own close button,
+        which would sit on top of the input, is hidden. */}
+    <DialogContent className="overflow-hidden bg-vessel-elevated p-0 sm:rounded-2xl [&>button]:hidden">
+      <Command className="[&_[cmdk-group]:not([hidden])_~[cmdk-group]]:pt-0">
         {children}
       </Command>
     </DialogContent>
@@ -48,13 +43,22 @@ const CommandInput = React.forwardRef<
   React.ComponentRef<typeof CommandPrimitive.Input>,
   React.ComponentPropsWithoutRef<typeof CommandPrimitive.Input>
 >(({ className, ...props }, ref) => (
-  <div className="flex items-center border-b px-3" cmdk-input-wrapper="">
-    <Search className="mr-2 h-4 w-4 shrink-0 opacity-50" />
+  <div
+    className="group/input flex items-center gap-2.5 border-b border-vessel-line px-3.5"
+    cmdk-input-wrapper=""
+  >
+    <Search
+      className="size-4 shrink-0 text-vessel-muted transition-colors
+        group-focus-within/input:text-vessel-text"
+    />
+    {/* No ring: the row is the whole width of its surface. The caret and the
+        icon are what show that it has focus. */}
     <CommandPrimitive.Input
       ref={ref}
       className={cn(
-        `placeholder:text-muted-foreground flex h-11 w-full rounded-md bg-transparent
-        py-3 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-50`,
+        `flex h-12 w-full bg-transparent text-sm text-vessel-text
+        caret-vessel-accent outline-none placeholder:text-vessel-muted
+        disabled:cursor-not-allowed disabled:opacity-50`,
         className,
       )}
       {...props}
@@ -83,7 +87,7 @@ const CommandEmpty = React.forwardRef<
 >((props, ref) => (
   <CommandPrimitive.Empty
     ref={ref}
-    className="py-6 text-center text-sm"
+    className="py-6 text-center text-sm text-vessel-muted"
     {...props}
   />
 ));
@@ -97,9 +101,10 @@ const CommandGroup = React.forwardRef<
   <CommandPrimitive.Group
     ref={ref}
     className={cn(
-      `text-foreground [&_[cmdk-group-heading]]:text-muted-foreground overflow-hidden
-      p-1 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5
-      [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium`,
+      `overflow-hidden p-1.5 text-foreground [&_[cmdk-group-heading]]:px-2.5
+      [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs
+      [&_[cmdk-group-heading]]:font-semibold
+      [&_[cmdk-group-heading]]:text-vessel-muted`,
       className,
     )}
     {...props}
@@ -114,7 +119,7 @@ const CommandSeparator = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <CommandPrimitive.Separator
     ref={ref}
-    className={cn('bg-border -mx-1 h-px', className)}
+    className={cn('h-px bg-vessel-line', className)}
     {...props}
   />
 ));
@@ -127,10 +132,9 @@ const CommandItem = React.forwardRef<
   <CommandPrimitive.Item
     ref={ref}
     className={cn(
-      `data-[selected='true']:bg-accent data-[selected=true]:text-accent-foreground
-      relative flex cursor-default select-none items-center rounded-sm px-2 py-1.5
-      text-sm outline-none data-[disabled=true]:pointer-events-none
-      data-[disabled=true]:opacity-50`,
+      `relative flex cursor-default select-none items-center rounded-lg px-2.5 py-1.5
+      text-[0.8125rem] outline-none data-[disabled=true]:pointer-events-none
+      data-[selected=true]:bg-vessel-text/[0.09] data-[disabled=true]:opacity-50`,
       className,
     )}
     {...props}
@@ -145,7 +149,7 @@ const CommandShortcut = ({
 }: React.HTMLAttributes<HTMLSpanElement>) => (
   <span
     className={cn(
-      'text-muted-foreground ml-auto text-xs tracking-widest',
+      'ml-auto rounded-md bg-vessel-text/[0.09] px-1.5 py-0.5 font-mono text-[0.6875rem] text-vessel-dim',
       className,
     )}
     {...props}

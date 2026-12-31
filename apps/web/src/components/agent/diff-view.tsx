@@ -99,7 +99,7 @@ const MARKER: Record<DiffLineKind, string> = {
  *
  * The API already bounds the diff at 24 KB, which is a limit about a Redis
  * buffer and a 64 KB database row rather than about a person. Six hundred lines
- * of monospace at 10px is already far more than anybody reads in a side bar, and
+ * of monospace at 12px is already far more than anybody reads in a side bar, and
  * a 24 KB patch is thousands of DOM nodes inside a scrolling transcript that
  * re-renders on every frame of a live turn.
  */
@@ -109,7 +109,7 @@ export function DiffView({ diff }: { diff: string }) {
   const lines = parseUnifiedDiff(diff);
   if (lines.length === 0) {
     return (
-      <p data-testid="agent-diff-empty" className="px-2 py-1 text-[10px] text-vessel-muted/70">
+      <p data-testid="agent-diff-empty" className="px-2 py-1 text-[0.6875rem] text-vessel-muted">
         No textual diff was carried for this change.
       </p>
     );
@@ -122,7 +122,9 @@ export function DiffView({ diff }: { diff: string }) {
     <div
       data-testid="agent-diff"
       data-lines={lines.length}
-      className="max-h-64 overflow-auto border-t border-white/[0.06] bg-vessel-bg/60 py-0.5 font-mono text-[10px] leading-[1.45]"
+      // A grid, so every line is as wide as the longest one and a tinted line
+      // keeps its tint when the patch is scrolled sideways.
+      className="grid max-h-64 overflow-auto bg-vessel-bg py-1 font-mono text-xs leading-[1.5]"
     >
       {shown.map((line, index) => (
         <div
@@ -133,21 +135,21 @@ export function DiffView({ diff }: { diff: string }) {
           data-kind={line.kind}
           className={cn(
             'whitespace-pre px-2',
-            line.kind === 'add' && 'bg-vessel-ok/[0.12] text-vessel-ok',
-            line.kind === 'remove' && 'bg-vessel-danger/[0.12] text-vessel-danger',
-            line.kind === 'hunk' && 'bg-white/[0.04] text-vessel-accent/80',
-            line.kind === 'meta' && 'text-vessel-muted/50',
-            line.kind === 'context' && 'text-vessel-muted',
+            line.kind === 'add' && 'bg-vessel-ok/10 text-vessel-ok',
+            line.kind === 'remove' && 'bg-vessel-danger/10 text-vessel-danger',
+            line.kind === 'hunk' && 'bg-vessel-text/[0.06] text-vessel-muted',
+            line.kind === 'meta' && 'text-vessel-muted',
+            line.kind === 'context' && 'text-vessel-dim',
           )}
         >
-          <span aria-hidden="true" className="select-none opacity-60">
+          <span aria-hidden="true" className="select-none">
             {MARKER[line.kind]}
           </span>
           {line.text}
         </div>
       ))}
       {cut > 0 && (
-        <div className="px-2 py-0.5 text-vessel-muted/50">… {cut} more lines</div>
+        <div className="px-2 py-0.5 text-vessel-muted">… {cut} more lines</div>
       )}
     </div>
   );

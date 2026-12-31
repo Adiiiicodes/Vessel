@@ -1,17 +1,20 @@
 /**
  * Tailwind's view of the Vessel design system.
  *
- * Two colour vocabularies live here on purpose. The shadcn set (`background`,
- * `card`, `primary`, `border`, …) is what the `components/ui/*` primitives are
- * written against and reads HSL channels; the `vessel` set is the product
- * palette and reads RGB channels. Both resolve to variables in `globals.css`,
- * and the shadcn HSL block there is derived from the same colours — so the two
- * agree by construction rather than by anybody remembering to update both.
+ * ONE PALETTE, TWO VOCABULARIES. The `vessel` scale is the product palette. The
+ * stock component names (`background`, `card`, `primary`, `border`, …) are what
+ * the `components/ui/*` primitives are written against, and they are ALIASES of
+ * the same variables — not a second set of values that somebody has to remember
+ * to update. Change `--vessel-accent-rgb` in `globals.css` and `bg-primary`
+ * moves with `bg-vessel-accent`, in both themes and under any editor theme.
  */
 
 import typography from '@tailwindcss/typography';
 import type { Config } from 'tailwindcss';
 import animate from 'tailwindcss-animate';
+
+/** A palette channel triple, with Tailwind's alpha slot. */
+const channel = (name: string): string => `rgb(var(--vessel-${name}-rgb) / <alpha-value>)`;
 
 const config: Config = {
   darkMode: ['class'],
@@ -19,154 +22,107 @@ const config: Config = {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['var(--font-dm-sans)', 'system-ui', 'sans-serif'],
-        mono: ['var(--font-dm-mono)', 'monospace'],
-        syne: ['var(--font-syne)', 'system-ui', 'sans-serif'],
-        'dm-sans': ['var(--font-dm-sans)', 'system-ui', 'sans-serif'],
-        'dm-mono': ['var(--font-dm-mono)', 'monospace'],
+        /** Hanken Grotesk: every label, paragraph and control. */
+        sans: ['var(--font-sans)', 'system-ui', 'sans-serif'],
+        /** Bricolage Grotesque: headlines. Prefer the `.display` class, which
+         *  also sets its width and weight. */
+        display: ['var(--font-display)', 'system-ui', 'sans-serif'],
+        /** Spline Sans Mono: code, paths, numbers that line up. */
+        mono: ['var(--font-mono)', 'ui-monospace', 'monospace'],
       },
       borderRadius: {
         lg: 'var(--radius)',
-        md: 'calc(var(--radius) - 2px)',
-        sm: 'calc(var(--radius) - 4px)',
+        md: 'calc(var(--radius) - 4px)',
+        sm: 'calc(var(--radius) - 8px)',
+      },
+      boxShadow: {
+        /** The one shadow: for layers that float over the workbench. */
+        float: 'var(--vessel-shadow-float)',
+      },
+      transitionTimingFunction: {
+        spring: 'var(--vessel-spring)',
+        out: 'var(--vessel-ease)',
       },
       colors: {
         /**
          * THE VESSEL SCALE. Every one of these is a CSS variable defined in
-         * `src/app/globals.css`; none of them is a colour. That indirection is
-         * the whole point — `bg-vessel-surface` follows the theme, `bg-[#0d1117]`
-         * does not, and before T093 there were 423 of the latter.
+         * `src/app/globals.css`; none of them is a colour. `bg-vessel-surface`
+         * follows the theme, `bg-[#15211b]` does not.
          *
          * The `<alpha-value>` placeholder is what makes `text-vessel-muted/60`
          * work: Tailwind substitutes the modifier into it, which it cannot do
          * for a bare `var(--x)`. That is why the variables are RGB CHANNELS.
          */
         vessel: {
-          bg: 'rgb(var(--vessel-bg-rgb) / <alpha-value>)',
-          'bg-deep': 'rgb(var(--vessel-bg-deep-rgb) / <alpha-value>)',
-          surface: 'rgb(var(--vessel-surface-rgb) / <alpha-value>)',
-          raised: 'rgb(var(--vessel-raised-rgb) / <alpha-value>)',
-          elevated: 'rgb(var(--vessel-elevated-rgb) / <alpha-value>)',
-          text: 'rgb(var(--vessel-text-rgb) / <alpha-value>)',
-          dim: 'rgb(var(--vessel-dim-rgb) / <alpha-value>)',
-          muted: 'rgb(var(--vessel-muted-rgb) / <alpha-value>)',
-          accent: 'rgb(var(--vessel-accent-rgb) / <alpha-value>)',
-          'accent-2': 'rgb(var(--vessel-accent-2-rgb) / <alpha-value>)',
-          'on-accent': 'rgb(var(--vessel-on-accent-rgb) / <alpha-value>)',
-          ok: 'rgb(var(--vessel-ok-rgb) / <alpha-value>)',
-          warn: 'rgb(var(--vessel-warn-rgb) / <alpha-value>)',
-          danger: 'rgb(var(--vessel-danger-rgb) / <alpha-value>)',
-          /* Whole colours: the alpha IS the meaning. A hairline is 7% white. */
+          bg: channel('bg'),
+          'bg-deep': channel('bg-deep'),
+          surface: channel('surface'),
+          raised: channel('raised'),
+          elevated: channel('elevated'),
+          text: channel('text'),
+          dim: channel('dim'),
+          muted: channel('muted'),
+          accent: channel('accent'),
+          'accent-2': channel('accent-2'),
+          'on-accent': channel('on-accent'),
+          field: channel('field'),
+          'on-field': channel('on-field'),
+          /* State colours for text ON the field, which does not change with
+           * the theme and so cannot borrow the theme's state colours. */
+          'field-ok': channel('field-ok'),
+          'field-warn': channel('field-warn'),
+          'field-danger': channel('field-danger'),
+          ok: channel('ok'),
+          warn: channel('warn'),
+          danger: channel('danger'),
+          'on-danger': channel('on-danger'),
+          /* Whole colours: the alpha IS the meaning. A hairline is 10% ink. */
           line: 'var(--vessel-border)',
           'line-strong': 'var(--vessel-border-strong)',
         },
-        primary: {
-          DEFAULT: 'hsl(var(--primary))',
-          foreground: 'hsl(var(--primary-foreground))',
-        },
-        background: 'hsl(var(--background))',
-        foreground: 'hsl(var(--foreground))',
-        card: {
-          DEFAULT: 'hsl(var(--card))',
-          foreground: 'hsl(var(--card-foreground))',
-        },
-        popover: {
-          DEFAULT: 'hsl(var(--popover))',
-          foreground: 'hsl(var(--popover-foreground))',
-        },
-        secondary: {
-          DEFAULT: 'hsl(var(--secondary))',
-          foreground: 'hsl(var(--secondary-foreground))',
-        },
-        muted: {
-          DEFAULT: 'hsl(var(--muted))',
-          foreground: 'hsl(var(--muted-foreground))',
-        },
+        /* The stock names, as aliases. */
+        background: channel('bg'),
+        foreground: channel('text'),
+        card: { DEFAULT: channel('surface'), foreground: channel('text') },
+        popover: { DEFAULT: channel('elevated'), foreground: channel('text') },
+        primary: { DEFAULT: channel('accent'), foreground: channel('on-accent') },
+        secondary: { DEFAULT: channel('raised'), foreground: channel('text') },
+        muted: { DEFAULT: channel('raised'), foreground: channel('muted') },
+        /* The stock "accent" is a hover and focus highlight, not the brand
+         * colour: ink at 9%, so it shows on every surface in both themes
+         * (`elevated` is white in the light one and would vanish on a menu). */
         accent: {
-          DEFAULT: 'hsl(var(--accent))',
-          foreground: 'hsl(var(--accent-foreground))',
+          DEFAULT: 'rgb(var(--vessel-text-rgb) / calc(0.09 * <alpha-value>))',
+          foreground: channel('text'),
         },
-        destructive: {
-          DEFAULT: 'hsl(var(--destructive))',
-          foreground: 'hsl(var(--destructive-foreground))',
-        },
-        border: 'hsl(var(--border))',
-        input: 'hsl(var(--input))',
-        ring: 'hsl(var(--ring))',
-        chart: {
-          '1': 'hsl(var(--chart-1))',
-          '2': 'hsl(var(--chart-2))',
-          '3': 'hsl(var(--chart-3))',
-          '4': 'hsl(var(--chart-4))',
-          '5': 'hsl(var(--chart-5))',
-        },
+        destructive: { DEFAULT: channel('danger'), foreground: channel('on-danger') },
+        border: 'var(--vessel-border)',
+        input: 'var(--vessel-border-strong)',
+        ring: channel('accent'),
       },
       animation: {
-        'scale-up-center':
-          'scale-up-center 0.4s cubic-bezier(0.175, 0.885, 0.320, 1.275) both',
-        'fade-in': 'fade-in 0.3s cubic-bezier(0.190, 1.000, 0.220, 1.000) both',
-        'fade-out':
-          'fade-out 0.3s cubic-bezier(0.190, 1.000, 0.220, 1.000) both',
-        'fade-in-top': 'fade-in-top 0.35s cubic-bezier(0.4, 0, 0.2, 1) both',
-        'fade-in-bottom':
-          'fade-in-bottom 0.35s cubic-bezier(0.4, 0, 0.2, 1) both',
-        'fade-in-left': 'fade-in-left 0.35s cubic-bezier(0.4, 0, 0.2, 1) both',
-        'fade-in-right': 'fade-in-right 0.35s cubic-bezier(0.4, 0, 0.2, 1) both',
+        'fade-in': 'fade-in 0.2s var(--vessel-ease) both',
+        'pop-in': 'pop-in 0.26s var(--vessel-spring) both',
+        'expand-in': 'expand-in 0.32s var(--vessel-spring) both',
         spinner: 'spinner 1s linear infinite',
-        'glow-pulse': 'glow-pulse 2s ease-in-out infinite',
       },
       keyframes: {
-        'scale-up-center': {
-          '0%': { transform: 'scale(.5)' },
-          to: { transform: 'scale(1)' },
-        },
         'fade-in': {
-          '0%': { opacity: '0' },
+          from: { opacity: '0' },
           to: { opacity: '1' },
         },
-        'fade-out': {
-          '0%': { opacity: '1' },
-          '100%': { opacity: '0' },
+        /* A layer arriving from where it was asked for. Pair it with an
+         * `origin-[…]` utility so it grows out of its trigger. */
+        'pop-in': {
+          from: { opacity: '0', transform: 'scale(0.92)' },
+          to: { opacity: '1', transform: 'scale(1)' },
         },
-        'fade-in-top': {
-          '0%': {
-            transform: 'translateY(-25px)',
-            opacity: '0',
-          },
-          to: {
-            transform: 'translateY(0)',
-            opacity: '1',
-          },
-        },
-        'fade-in-bottom': {
-          '0%': {
-            transform: 'translateY(25px)',
-            opacity: '0',
-          },
-          to: {
-            transform: 'translateY(0)',
-            opacity: '1',
-          },
-        },
-        'fade-in-left': {
-          '0%': {
-            transform: 'translateX(-25px)',
-            opacity: '0',
-          },
-          to: {
-            transform: 'translateX(0)',
-            opacity: '1',
-          },
-        },
-        'fade-in-right': {
-          '0%': {
-            transform: 'translateX(25px)',
-            opacity: '0',
-          },
-          to: {
-            transform: 'translateX(0)',
-            opacity: '1',
-          },
+        /* A block opening downward: put it on a `grid` wrapper whose only
+         * child is `min-h-0 overflow-hidden`. Mount-only, so closing is still
+         * an immediate removal. */
+        'expand-in': {
+          from: { gridTemplateRows: '0fr', opacity: '0' },
+          to: { gridTemplateRows: '1fr', opacity: '1' },
         },
         spinner: {
           '0%': { opacity: '1' },
@@ -176,10 +132,6 @@ const config: Config = {
           '50%': { opacity: '0.1' },
           '75%': { opacity: '0.05' },
           '100%': { opacity: '0' },
-        },
-        'glow-pulse': {
-          '0%, 100%': { boxShadow: '0 0 12px var(--vessel-glow-soft)' },
-          '50%': { boxShadow: '0 0 24px var(--vessel-glow)' },
         },
       },
     },

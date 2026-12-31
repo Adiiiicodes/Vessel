@@ -155,6 +155,33 @@ describe('rendering', () => {
     expect(screen.getByTestId('search-status').textContent).toContain('42 ms');
   });
 
+  it('marks the stretch a literal query matched, and guesses at nothing else', () => {
+    const { socket } = mount();
+    type(socket, 'Default');
+    act(() =>
+      socket.dispatch(
+        'file:search:results',
+        results('Default', [
+          match('app/page.tsx', 5, 8, 'export default function Page() {'),
+          // A column that does not hold the query: the row is shown unmarked.
+          match('app/layout.tsx', 12, 3, 'export default function RootLayout() {'),
+        ]),
+      ),
+    );
+
+    // Case-insensitive unless the toggle says otherwise, and the mark is the
+    // line's own text rather than the query's spelling of it.
+    const hit = screen.getByTestId('search-match-app/page.tsx:5:8');
+    expect(hit.querySelector('mark')?.textContent).toBe('default');
+    expect(hit.textContent).toContain('export default function Page() {');
+    expect(screen.getByTestId('search-match-app/layout.tsx:12:3').querySelector('mark')).toBeNull();
+
+    // The wire carries where a match starts and not how long it is, so a
+    // regular expression's match is not marked at all.
+    fireEvent.click(screen.getByTestId('search-regex'));
+    expect(screen.getByTestId('search-match-app/page.tsx:5:8').querySelector('mark')).toBeNull();
+  });
+
   it('says when the answer was clipped', () => {
     const { socket } = mount();
     type(socket, 'e');

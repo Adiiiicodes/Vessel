@@ -45,7 +45,6 @@ import { ClientEvents } from '@vessel/contract';
 
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -53,6 +52,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { cn } from '@/lib/utils';
 import {
@@ -62,7 +62,7 @@ import {
   useWorkspaceStore,
 } from '@/stores/workspace';
 
-import { FileTreeItem, InlineEditor } from './file-tree-item';
+import { FileTreeItem, InlineEditor, TreeSkeleton } from './file-tree-item';
 import {
   keyAction,
   rangeBetween,
@@ -343,40 +343,38 @@ const FileTree = memo(function FileTree({
 
   return (
     <div className="flex h-full flex-col bg-vessel-surface">
-      <div className="ide-panel-header flex items-center justify-between px-3 py-2.5">
-        <span className="flex items-center gap-x-1.5 text-[11px] font-semibold uppercase tracking-widest text-vessel-muted">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-vessel-accent/70">
-            <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/>
-          </svg>
-          Explorer
-        </span>
+      <div className="view-header pr-1.5">
+        <span>Explorer</span>
         <div className="flex items-center gap-0.5">
           <button
+            type="button"
             onClick={() => startCreate('file', focused)}
             data-testid="tree-new-file"
-            className="rounded-md p-1.5 text-vessel-muted transition-all hover:bg-white/[0.06] hover:text-vessel-text"
+            className="icon-btn"
             aria-label="New file"
-            title="New File"
+            title="New file"
           >
-            <FilePlus className="size-3.5" />
+            <FilePlus className="size-4" />
           </button>
           <button
+            type="button"
             onClick={() => startCreate('directory', focused)}
             data-testid="tree-new-folder"
-            className="rounded-md p-1.5 text-vessel-muted transition-all hover:bg-white/[0.06] hover:text-vessel-text"
+            className="icon-btn"
             aria-label="New folder"
-            title="New Folder"
+            title="New folder"
           >
-            <FolderPlus className="size-3.5" />
+            <FolderPlus className="size-4" />
           </button>
           <button
+            type="button"
             onClick={refresh}
             data-testid="tree-refresh"
-            className="rounded-md p-1.5 text-vessel-muted transition-all hover:bg-white/[0.06] hover:text-vessel-text"
+            className="icon-btn"
             aria-label="Refresh file tree"
             title="Re-read the whole tree (for changes made outside the editor)"
           >
-            <RefreshCw className={cn('size-3.5', !loaded && 'animate-spin')} />
+            <RefreshCw className="size-4" />
           </button>
         </div>
       </div>
@@ -384,13 +382,19 @@ const FileTree = memo(function FileTree({
       {truncated && (
         <p
           data-testid="tree-truncated"
-          className="border-b border-amber-500/20 bg-amber-500/[0.06] px-3 py-1.5 text-[11px] text-amber-300/80"
+          className="bg-vessel-warn/15 px-3 py-1.5 text-xs text-vessel-warn"
         >
-          This listing hit the workspace’s entry cap — some files are not shown.
+          This listing hit the workspace’s entry cap, so some files are not shown.
         </p>
       )}
 
       <ScrollArea className="flex-1">
+        {/*
+          `w-0 min-w-full`: the scroll area lays its content out as a table,
+          which grows to fit its widest row instead of clipping it. Zero
+          intrinsic width is what lets a long file name end in an ellipsis and
+          keeps a lock badge on screen.
+        */}
         <div
           ref={containerRef}
           role="tree"
@@ -405,41 +409,32 @@ const FileTree = memo(function FileTree({
             event.preventDefault();
             setMenu({ x: event.clientX, y: event.clientY, path: null });
           }}
-          className="min-h-[200px] py-1 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-vessel-accent/40"
+          className={cn(
+            'group/tree min-h-[200px] w-0 min-w-full rounded-lg px-1.5 py-1 outline-none',
+            // The ring belongs to the row the keyboard is on (see the item).
+            // Until there is one, the tree itself has to show it has the focus.
+            !focused &&
+              'focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vessel-accent',
+          )}
         >
           {!loaded ? (
-            <div className="px-3 py-4 text-xs text-vessel-muted/60">
-              <div className="flex items-center gap-2">
-                <div className="size-3 animate-spin rounded-full border border-vessel-accent/30 border-t-vessel-accent" />
-                Loading files...
-              </div>
-            </div>
+            <TreeSkeleton />
           ) : rows.length === 0 && !editor ? (
-            <div className="flex flex-col items-center justify-center px-3 py-8 text-center">
-              <div className="mb-3 rounded-xl bg-white/[0.03] p-3">
-                <FilePlus className="size-6 text-vessel-muted/40" />
-              </div>
-              <p className="mb-1 text-xs font-medium text-vessel-muted/80">No files yet</p>
-              <p className="mb-4 text-[11px] text-vessel-muted/50">Create a file to get started</p>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => startCreate('file', null)}
-                  className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] px-3 py-1.5 text-[11px] text-vessel-text transition-all hover:border-vessel-accent/20 hover:bg-vessel-accent/10 hover:text-vessel-accent"
-                >
-                  <FilePlus className="size-3" />
-                  New File
-                </button>
-                <button
-                  onClick={() => startCreate('directory', null)}
-                  className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] px-3 py-1.5 text-[11px] text-vessel-text transition-all hover:border-vessel-accent/20 hover:bg-vessel-accent/10 hover:text-vessel-accent"
-                >
-                  <FolderPlus className="size-3" />
-                  New Folder
-                </button>
+            <div className="flex flex-col items-start gap-3 px-1.5 py-3">
+              <p className="text-[0.8125rem] leading-relaxed text-vessel-dim">
+                This workspace has no files yet. Create one to get started.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="secondary" onClick={() => startCreate('file', null)}>
+                  New file
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => startCreate('directory', null)}>
+                  New folder
+                </Button>
               </div>
             </div>
           ) : (
-            <>
+            <div className="animate-fade-in">
               {editor?.mode === 'create' && editor.parent === '' && (
                 <InlineEditor
                   depth={0}
@@ -495,27 +490,28 @@ const FileTree = memo(function FileTree({
                   </div>
                 );
               })}
-            </>
+            </div>
           )}
         </div>
       </ScrollArea>
 
+      {/* It opens at the pointer, so it grows out of that corner. */}
       {menu && (
         <div
           ref={menuRef}
           role="menu"
           data-testid="tree-context-menu"
           style={{ left: menu.x, top: menu.y }}
-          className="fixed z-50 min-w-[170px] rounded-md border border-white/[0.08] bg-vessel-elevated py-1 text-[12px] shadow-xl"
+          className="menu-surface fixed z-50 min-w-[170px] origin-top-left animate-pop-in"
         >
           {[
             {
-              label: 'New File',
+              label: 'New file',
               testid: 'tree-menu-new-file',
               run: () => startCreate('file', menuTarget),
             },
             {
-              label: 'New Folder',
+              label: 'New folder',
               testid: 'tree-menu-new-folder',
               run: () => startCreate('directory', menuTarget),
             },
@@ -550,7 +546,7 @@ const FileTree = memo(function FileTree({
                 item.run();
                 setMenu(null);
               }}
-              className="block w-full px-3 py-1.5 text-left text-vessel-text hover:bg-white/[0.06]"
+              className="menu-item"
             >
               {item.label}
             </button>
@@ -566,22 +562,26 @@ const FileTree = memo(function FileTree({
           <AlertDialogHeader>
             <AlertDialogTitle>
               {pendingDelete && pendingDelete.length > 1
-                ? `Delete ${pendingDelete.length} items?`
-                : `Delete ${pendingDelete?.[0]?.split('/').pop() ?? ''}?`}
+                ? `Delete ${pendingDelete.length} items`
+                : `Delete ${pendingDelete?.[0]?.split('/').pop() ?? ''}`}
             </AlertDialogTitle>
             <AlertDialogDescription>
               This cannot be undone. Directories are deleted with everything in them.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
+            <AlertDialogCancel className="h-8 px-3.5 text-[0.8125rem]">Cancel</AlertDialogCancel>
+            {/* A plain `Button`, not `AlertDialogAction`: that wrapper brings the
+                default variant's classes along, and `confirmDelete` closes the
+                dialog itself by clearing `pendingDelete`. */}
+            <Button
+              variant="destructive"
+              size="sm"
               data-testid="tree-delete-confirm"
               onClick={confirmDelete}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               Delete
-            </AlertDialogAction>
+            </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

@@ -19,11 +19,11 @@ const spinnerVariants = cva(
   {
     variants: {
       variant: {
-        default: '[&>div]:bg-foreground',
-        primary: '[&>div]:bg-primary',
-        secondary: '[&>div]:bg-secondary',
-        destructive: '[&>div]:bg-destructive',
-        muted: '[&>div]:bg-muted-foreground',
+        default: '[&>div]:bg-vessel-text',
+        primary: '[&>div]:bg-vessel-accent',
+        secondary: '[&>div]:bg-vessel-dim',
+        destructive: '[&>div]:bg-vessel-danger',
+        muted: '[&>div]:bg-vessel-muted',
       },
       size: {
         sm: 'size-4',

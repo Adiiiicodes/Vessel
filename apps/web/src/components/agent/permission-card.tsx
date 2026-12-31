@@ -50,6 +50,7 @@ import { useEffect, useMemo, useState } from 'react';
 
 import { ShieldAlert, ShieldCheck } from 'lucide-react';
 
+import { Button } from '@/components/ui/button';
 import type { PermissionReply } from '@/lib/agent-api';
 import { cn } from '@/lib/utils';
 import { useAgentStore, type PermissionAsk } from '@/stores/agent';
@@ -87,7 +88,7 @@ export function askSubject(ask: PermissionAsk): string {
 const DECISION_WORD: Record<string, string> = {
   allowed: 'Allowed',
   denied: 'Refused',
-  timeout: 'Timed out — nobody answered',
+  timeout: 'Timed out, nobody answered',
 };
 
 export function PermissionCard({ runId, ask }: { runId: string; ask: PermissionAsk }) {
@@ -120,25 +121,23 @@ export function PermissionCard({ runId, ask }: { runId: string; ask: PermissionA
       data-state={pending ? (busy ? 'sending' : 'pending') : 'resolved'}
       data-decision={ask.decision ?? ''}
       data-action={ask.action}
-      className={cn(
-        'rounded-lg border px-2 py-1.5',
-        pending
-          ? 'border-vessel-warn/40 bg-vessel-warn/[0.08]'
-          : 'border-white/[0.06] bg-white/[0.02]',
-      )}
+      // THE ONE BOX THAT IS OUTLINED, and only while it is waiting: a turn is
+      // parked on this card, so it is the thing on the panel to look at. Once
+      // it settles it is a record like the rows around it.
+      className={cn('rounded-xl bg-vessel-raised p-3', pending && 'ring-1 ring-vessel-accent/60')}
     >
-      <div className="flex items-center gap-1.5 text-[11px]">
+      <div className="flex items-center gap-2 text-xs">
         {pending ? (
-          <ShieldAlert className="size-3.5 shrink-0 text-vessel-warn" aria-hidden="true" />
+          <ShieldAlert className="size-4 shrink-0 text-vessel-warn" aria-hidden="true" />
         ) : (
-          <ShieldCheck className="size-3.5 shrink-0 text-vessel-muted" aria-hidden="true" />
+          <ShieldCheck className="size-4 shrink-0 text-vessel-muted" aria-hidden="true" />
         )}
-        <span className="shrink-0 font-medium text-vessel-text">{ask.action}</span>
+        <span className="min-w-0 truncate font-semibold text-vessel-text">{ask.action}</span>
         {left !== null && pending && (
           <span
             data-testid="agent-permission-countdown"
             title="When the turn is reaped if nobody answers"
-            className="ml-auto shrink-0 tabular-nums text-vessel-warn/80"
+            className="ml-auto shrink-0 tabular-nums text-vessel-warn"
           >
             {left}
           </span>
@@ -148,7 +147,7 @@ export function PermissionCard({ runId, ask }: { runId: string; ask: PermissionA
       <p
         data-testid="agent-permission-subject"
         title={subject}
-        className="mt-0.5 truncate font-mono text-[10px] text-vessel-muted"
+        className="mt-1.5 truncate font-mono text-xs text-vessel-dim"
       >
         {subject}
       </p>
@@ -156,59 +155,64 @@ export function PermissionCard({ runId, ask }: { runId: string; ask: PermissionA
       {/* WHAT "ALWAYS" WOULD APPROVE, in the frame's own words. A user cannot
           consent to a session-wide rule they have not been shown. */}
       {pending && ask.always.length > 0 && (
-        <p data-testid="agent-permission-always-scope" className="mt-0.5 text-[10px] text-vessel-muted/70">
+        <p data-testid="agent-permission-always-scope" className="mt-1 text-xs text-vessel-muted">
           Always approves <span className="font-mono">{ask.always.join(' ')}</span> for this session.
         </p>
       )}
 
       {ask.error && (
-        <p data-testid="agent-permission-error" className="mt-0.5 text-[10px] text-vessel-danger">
+        <p data-testid="agent-permission-error" className="mt-1 text-xs text-vessel-danger">
           {ask.error}
         </p>
       )}
 
       {pending ? (
-        <div className="mt-1.5 flex flex-wrap items-center gap-1">
-          <button
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+          <Button
             type="button"
+            size="sm"
             data-testid="agent-permission-once"
             disabled={busy}
+            busy={ask.sending === 'once'}
             onClick={() => reply('once')}
             title="Allow this one call (Enter)"
-            className="rounded bg-vessel-accent/20 px-2 py-0.5 text-[11px] font-medium text-vessel-accent hover:bg-vessel-accent/30 disabled:opacity-50"
           >
             Once
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
             data-testid="agent-permission-always"
             disabled={busy}
+            busy={ask.sending === 'always'}
             onClick={() => reply('always')}
             title="Allow this for the rest of the session"
-            className="rounded bg-white/[0.06] px-2 py-0.5 text-[11px] text-vessel-text hover:bg-white/[0.1] disabled:opacity-50"
           >
             Always
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
             data-testid="agent-permission-reject"
             disabled={busy}
+            busy={ask.sending === 'reject'}
             onClick={() => reply('reject')}
-            title="Refuse — the turn carries on without it (Esc)"
-            className="rounded bg-vessel-danger/15 px-2 py-0.5 text-[11px] text-vessel-danger hover:bg-vessel-danger/25 disabled:opacity-50"
+            title="Refuse this call. The turn carries on without it (Esc)"
           >
             Reject
-          </button>
-          <span className="ml-auto text-[10px] text-vessel-muted/60">
-            {busy ? 'sending…' : 'Enter · Esc'}
+          </Button>
+          <span className="text-[0.6875rem] text-vessel-muted">
+            {busy ? 'Sending…' : 'Enter allows once, Esc rejects'}
           </span>
         </div>
       ) : (
-        <p data-testid="agent-permission-outcome" className="mt-0.5 text-[10px] text-vessel-muted">
+        <p data-testid="agent-permission-outcome" className="mt-1.5 text-xs text-vessel-muted">
           {DECISION_WORD[ask.decision ?? ''] ?? ask.decision}
           {ask.reply ? ` (${ask.reply})` : ''}
-          {ask.decidedBy === 'host' ? ' — answered by the host' : ''}
-          {ask.decidedBy === 'user' ? ' — answered by a person' : ''}
+          {ask.decidedBy === 'host' ? ', answered by the host' : ''}
+          {ask.decidedBy === 'user' ? ', answered by a person' : ''}
         </p>
       )}
     </div>

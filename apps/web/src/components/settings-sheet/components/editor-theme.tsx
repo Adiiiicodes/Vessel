@@ -63,7 +63,7 @@ const EditorThemeSettings = ({ monaco }: EditorThemeSettingsProps) => {
   };
 
   const label =
-    CHOICES.find(([key]) => key === editorTheme)?.[1] ?? 'Dark (Visual Studio)';
+    CHOICES.find(([key]) => key === editorTheme)?.[1] ?? 'Vessel Dark';
 
   return (
     <div className="flex flex-col gap-y-2">

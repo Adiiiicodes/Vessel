@@ -71,10 +71,10 @@ export function revertedContent(
   for (let i = change.patches.length - 1; i >= 0; i -= 1) {
     const patch = change.patches[i];
     if (patch.truncated) {
-      return { refused: 'the patch was truncated, so the original is incomplete' };
+      return { refused: 'The patch was truncated, so the original is incomplete' };
     }
     if (patch.newContent === null) {
-      return { refused: 'the patch did not carry the text it wrote' };
+      return { refused: 'The patch did not carry the text it wrote' };
     }
     const before = patch.oldContent ?? '';
     // The whole-file case: the patch's "after" IS the file. This is the case the
@@ -85,10 +85,10 @@ export function revertedContent(
     }
     const at = text.indexOf(patch.newContent);
     if (at === -1) {
-      return { refused: 'the file no longer contains what the agent wrote' };
+      return { refused: 'The file no longer contains what the agent wrote' };
     }
     if (text.indexOf(patch.newContent, at + patch.newContent.length) !== -1) {
-      return { refused: 'what the agent wrote appears twice — reverting it is ambiguous' };
+      return { refused: 'What the agent wrote appears twice, so reverting it is ambiguous' };
     }
     text = text.slice(0, at) + before + text.slice(at + patch.newContent.length);
   }
@@ -142,7 +142,7 @@ export function rejectFileChange(runId: string, path: string): void {
   if (!socket?.connected) {
     useAgentStore
       .getState()
-      .reviewChange(runId, path, 'pending', 'not connected to the workspace');
+      .reviewChange(runId, path, 'pending', 'Not connected to the workspace');
     return;
   }
 
@@ -182,7 +182,7 @@ export function rejectFileChange(runId: string, path: string): void {
     socket.off(ServerEvents.FileContent, onContent);
     useAgentStore
       .getState()
-      .reviewChange(runId, path, 'pending', 'the workspace did not answer with the file');
+      .reviewChange(runId, path, 'pending', 'The workspace did not answer with the file');
   }, READ_TIMEOUT_MS);
 
   socket.on(ServerEvents.FileContent, onContent);
@@ -207,7 +207,7 @@ function writeBack(runId: string, change: FileChange, current: string): void {
   const store = useWorkspaceStore.getState();
   const socket = store.socket;
   if (!socket?.connected) {
-    useAgentStore.getState().reviewChange(runId, change.path, 'pending', 'not connected');
+    useAgentStore.getState().reviewChange(runId, change.path, 'pending', 'Not connected to the workspace');
     return;
   }
 

@@ -28,11 +28,11 @@ let state: E2eState;
 let context: BrowserContext;
 let page: Page;
 
-/** The banner the form paints for a rejected sign-in. Selected by the Tailwind
- *  utility that colours it because that is what the component actually renders
- *  — there is no test id on it, and adding one to assert an error whose whole
+/** The banner the form paints for a rejected sign-in. Selected by its role:
+ *  the forms render a refusal as `role="alert"` so it is announced, and that
+ *  handle does not depend on a colour. There is no test id on it, and adding one to assert an error whose whole
  *  point is that it never varies would be adding a handle for one caller. */
-const errorBanner = (target: Page) => target.locator('form .text-red-400');
+const errorBanner = (target: Page) => target.locator('form [role="alert"]');
 
 test.beforeAll(async ({ browser }) => {
   state = readState();

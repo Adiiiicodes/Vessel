@@ -10,9 +10,10 @@
  * costs a stale card, never a bad workspace: a template id this file invented
  * would be refused by the route with `unknown_template`.
  *
- * The sentences are the templates' own — each is the stack line from the
- * opening paragraph of that template's `AGENTS.md`, which is the description
- * the build agent is given of the workspace it is working in.
+ * The sentences say what the templates say of themselves — each restates the
+ * stack line from the opening paragraph of that template's `AGENTS.md`, which
+ * is the description the build agent is given of the workspace it is working
+ * in. They name the same parts and claim nothing that line does not.
  */
 
 export const TEMPLATE_IDS = [
@@ -45,42 +46,42 @@ export const TEMPLATE_CARDS: readonly TemplateCard[] = [
     id: 'web-blank',
     label: 'Blank web app',
     description:
-      'Next.js 14 (App Router) + TypeScript + Tailwind + shadcn/ui — a clean start for any web app.',
+      'A clean start for any web app, on Next.js 14 (App Router) with TypeScript, Tailwind and shadcn/ui.',
     targets: ['web'],
   },
   {
     id: 'web-dashboard',
     label: 'Dashboard',
     description:
-      'The same Next.js app pre-wired for data dashboards — recharts, date-fns, tables and stat cards.',
+      'The same Next.js app, pre-wired for data dashboards with recharts, date-fns, tables and stat cards.',
     targets: ['web'],
   },
   {
     id: 'web-crud-db',
     label: 'Web app with a database',
     description:
-      'Next.js with a Postgres data layer wired up (Drizzle ORM + Neon) for real persistent CRUD.',
+      'Next.js with a Postgres data layer wired up (Drizzle ORM + Neon) for persistent CRUD.',
     targets: ['web'],
   },
   {
     id: 'web-experience',
     label: 'Motion & 3D experience',
     description:
-      'Next.js shipping a frozen motion, 3D and media library — for an art-directed site that moves.',
+      'Next.js with a frozen motion, 3D and media library, for an art-directed site that moves.',
     targets: ['web'],
   },
   {
     id: 'mobile-expo',
     label: 'Mobile app',
     description:
-      'Expo SDK 54 + expo-router + React Native — iOS, Android, and the web preview you see here.',
+      'Expo SDK 54 with expo-router and React Native, for iOS, Android and the web preview you see here.',
     targets: ['mobile'],
   },
   {
     id: 'mobile-backend',
     label: 'Mobile API backend',
     description:
-      'Fastify + TypeScript + Drizzle + Neon — the companion API server a React Native app calls.',
+      'The companion API server a React Native app calls, on Fastify with TypeScript, Drizzle and Neon.',
     targets: ['mobile'],
   },
 ];

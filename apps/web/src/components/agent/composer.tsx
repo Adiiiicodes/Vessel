@@ -17,9 +17,11 @@
 
 import { useEffect, useRef } from 'react';
 
-import { Loader2, Send, Square } from 'lucide-react';
+import { Send, Square } from 'lucide-react';
 
 import { AgentAttachments } from '@/components/agent/attachments';
+import { Button } from '@/components/ui/button';
+import { PillHighlight } from '@/components/ui/pill-tabs';
 import { TURN_INTENTS, type TurnIntent } from '@/lib/agent-api';
 import { cn } from '@/lib/utils';
 import {
@@ -72,16 +74,10 @@ export function Composer() {
 
   return (
     <div
-      className="shrink-0 border-t border-white/[0.06] bg-vessel-surface p-2"
+      className="shrink-0 border-t border-vessel-line bg-vessel-surface p-2"
       data-testid="agent-composer"
     >
-      {/* The images attached to the message being typed. It reads and writes
-          them itself — an upload is bound to the thread server-side and the
-          turn route adopts the thread's pending uploads — so nothing about
-          sending changes here. */}
-      <AgentAttachments />
-
-      <div className="mb-1.5 flex gap-1" role="group" aria-label="Turn intent">
+      <div className="mb-1.5 flex gap-0.5" role="group" aria-label="Turn intent">
         {TURN_INTENTS.map((value) => (
           <button
             key={value}
@@ -91,18 +87,20 @@ export function Composer() {
             title={INTENT_HINT[value]}
             onClick={() => setIntent(value)}
             className={cn(
-              'rounded px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide transition-colors',
-              intent === value
-                ? 'bg-vessel-accent/20 text-vessel-text'
-                : 'text-vessel-muted hover:bg-white/[0.05] hover:text-vessel-text',
+              'relative h-6 rounded-full px-3 text-xs font-medium capitalize transition-colors',
+              intent === value ? 'text-vessel-text' : 'text-vessel-muted hover:text-vessel-text',
             )}
           >
-            {value}
+            {intent === value && <PillHighlight group="agent-mode" />}
+            <span className="relative z-10">{value}</span>
           </button>
         ))}
       </div>
 
-      <div className="flex items-end gap-1.5">
+      {/* ONE BOX. The prompt, what is attached to it and the button that sends
+          it are a single field, so the box is what takes the focus border and
+          the textarea inside it draws none of its own. */}
+      <div className="rounded-2xl border border-vessel-line-strong bg-vessel-bg p-2 transition-colors focus-within:border-vessel-accent">
         <textarea
           ref={box}
           data-testid="agent-prompt"
@@ -119,53 +117,50 @@ export function Composer() {
             }
           }}
           className={cn(
-            `max-h-[180px] min-h-[46px] flex-1 resize-none rounded-lg border border-white/[0.08]
-             bg-vessel-bg px-2 py-1.5 text-[12px] leading-relaxed text-vessel-text
-             placeholder:text-vessel-muted/60 focus:border-vessel-accent/50 focus:outline-none`,
+            `block max-h-[180px] min-h-[46px] w-full resize-none bg-transparent px-1 py-0.5
+             text-[0.8125rem] leading-relaxed text-vessel-text outline-none
+             placeholder:text-vessel-muted`,
             !threadId && 'opacity-50',
           )}
         />
 
-        {running ? (
-          <button
-            type="button"
-            data-testid="agent-stop"
-            aria-label="Stop the run"
-            title="Stop the run"
-            disabled={stopping}
-            onClick={() => void stop()}
-            className={cn(
-              `flex size-9 shrink-0 items-center justify-center rounded-lg border
-               border-vessel-danger/40 bg-vessel-danger/15 text-vessel-danger
-               transition-colors hover:bg-vessel-danger/25`,
-              stopping && 'opacity-60',
-            )}
-          >
-            {stopping ? (
-              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-            ) : (
+        <div className="mt-1 flex items-end gap-2">
+          {/* The images attached to the message being typed. It reads and
+              writes them itself — an upload is bound to the thread server-side
+              and the turn route adopts the thread's pending uploads — so
+              nothing about sending changes here. */}
+          <AgentAttachments />
+
+          {running ? (
+            <Button
+              type="button"
+              variant="destructive"
+              size="icon"
+              data-testid="agent-stop"
+              aria-label="Stop the run"
+              title="Stop the run"
+              busy={stopping}
+              onClick={() => void stop()}
+              className="ml-auto size-8"
+            >
               <Square className="size-3.5 fill-current" aria-hidden="true" />
-            )}
-          </button>
-        ) : (
-          <button
-            type="button"
-            data-testid="agent-send"
-            aria-label="Send"
-            title="Send (Enter)"
-            disabled={!threadId || sending || !draft.trim()}
-            onClick={() => void send()}
-            className={`flex size-9 shrink-0 items-center justify-center rounded-lg
-                        bg-vessel-accent/20 text-vessel-accent transition-colors
-                        hover:bg-vessel-accent/30 disabled:opacity-40`}
-          >
-            {sending ? (
-              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-            ) : (
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              size="icon"
+              data-testid="agent-send"
+              aria-label="Send"
+              title="Send (Enter)"
+              busy={sending}
+              disabled={!threadId || !draft.trim()}
+              onClick={() => void send()}
+              className="ml-auto size-8 disabled:opacity-40"
+            >
               <Send className="size-4" aria-hidden="true" />
-            )}
-          </button>
-        )}
+            </Button>
+          )}
+        </div>
       </div>
     </div>
   );

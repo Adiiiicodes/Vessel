@@ -20,6 +20,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { Search } from 'lucide-react';
+
 import { useDefaultCommands } from '@/commands/defaults';
 import { useKeybindings } from '@/commands/keybindings';
 import {
@@ -28,6 +30,7 @@ import {
   getEnabledCommands,
   type Command,
 } from '@/commands/registry';
+import { cn } from '@/lib/utils';
 
 export function CommandPalette() {
   const [open, setOpen] = useState(false);
@@ -106,7 +109,7 @@ export function CommandPalette() {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-center bg-black/40 pt-[10vh]"
+      className="fixed inset-0 z-50 flex justify-center bg-vessel-bg-deep/75 pt-[10vh]"
       role="presentation"
       onMouseDown={() => setOpen(false)}
     >
@@ -114,21 +117,27 @@ export function CommandPalette() {
         role="dialog"
         aria-label="Command Palette"
         data-testid="command-palette"
-        className="h-fit w-[min(600px,90vw)] overflow-hidden rounded-lg border border-vessel-border bg-vessel-surface shadow-2xl"
+        className="h-fit w-[min(600px,90vw)] origin-top animate-pop-in overflow-hidden rounded-2xl border border-vessel-line-strong bg-vessel-elevated shadow-float"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <input
-          ref={inputRef}
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          onKeyDown={onKeyDown}
-          placeholder="Type a command name…"
-          aria-label="Command"
-          className="w-full border-b border-vessel-border bg-transparent px-4 py-3 text-sm text-vessel-text outline-none placeholder:text-vessel-muted"
-        />
-        <ul ref={listRef} className="max-h-[50vh] overflow-y-auto py-1" role="listbox">
+        {/* No ring on the input: it is the only thing here that takes typing,
+            it holds focus for as long as the palette is open, and its caret
+            says so. */}
+        <div className="flex h-12 items-center gap-2.5 border-b border-vessel-line px-4">
+          <Search className="size-4 shrink-0 text-vessel-muted" aria-hidden="true" />
+          <input
+            ref={inputRef}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={onKeyDown}
+            placeholder="Type a command name…"
+            aria-label="Command"
+            className="h-full w-full bg-transparent text-sm text-vessel-text caret-vessel-accent outline-none placeholder:text-vessel-muted"
+          />
+        </div>
+        <ul ref={listRef} className="max-h-[50vh] overflow-y-auto p-1.5" role="listbox">
           {matches.length === 0 && (
-            <li className="px-4 py-3 text-sm text-vessel-muted">No matching commands</li>
+            <li className="px-2.5 py-3 text-[0.8125rem] text-vessel-muted">No matching commands</li>
           )}
           {matches.map((command, i) => (
             <li key={command.id} role="option" aria-selected={i === selected}>
@@ -138,16 +147,19 @@ export function CommandPalette() {
                 data-command-id={command.id}
                 onMouseEnter={() => setIndex(i)}
                 onClick={() => run(command)}
-                className={`flex w-full items-center justify-between gap-4 px-4 py-2 text-left text-sm ${
-                  i === selected ? 'bg-vessel-accent/15 text-vessel-text' : 'text-vessel-muted'
-                }`}
+                className={cn(
+                  'flex w-full items-center justify-between gap-4 rounded-lg px-2.5 py-2 text-left text-[0.8125rem]',
+                  i === selected && 'bg-vessel-text/[0.09]',
+                )}
               >
                 <span className="truncate">
-                  <span className="text-vessel-muted">{command.category}: </span>
+                  <span className={i === selected ? 'text-vessel-dim' : 'text-vessel-muted'}>
+                    {command.category}:{' '}
+                  </span>
                   <span className="text-vessel-text">{command.title}</span>
                 </span>
                 {command.keybinding && (
-                  <kbd className="shrink-0 rounded border border-vessel-border px-1.5 py-0.5 font-mono text-[11px] text-vessel-muted">
+                  <kbd className="shrink-0 rounded-md bg-vessel-text/[0.09] px-1.5 py-0.5 font-mono text-[0.6875rem] text-vessel-dim">
                     {formatChord(command.keybinding)}
                   </kbd>
                 )}

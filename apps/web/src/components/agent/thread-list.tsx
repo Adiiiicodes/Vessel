@@ -12,7 +12,6 @@
 
 import { MessageSquare, Plus } from 'lucide-react';
 
-import { cn } from '@/lib/utils';
 import {
   selectActiveThreadId,
   selectThreads,
@@ -29,7 +28,7 @@ export function ThreadList({ onPicked }: { onPicked(): void }) {
   return (
     <div
       data-testid="agent-thread-list"
-      className="max-h-56 shrink-0 overflow-auto border-b border-white/[0.06] bg-vessel-bg-deep/40 p-1"
+      className="max-h-56 shrink-0 overflow-auto border-b border-vessel-line p-1.5"
     >
       <button
         type="button"
@@ -38,17 +37,19 @@ export function ThreadList({ onPicked }: { onPicked(): void }) {
           void newThread();
           onPicked();
         }}
-        className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-[11px] text-vessel-muted hover:bg-white/[0.05] hover:text-vessel-text"
+        className="list-row"
       >
-        <Plus className="size-3" aria-hidden="true" />
+        <Plus className="size-3.5 shrink-0" aria-hidden="true" />
         New thread
       </button>
 
       {state === 'loading' && threads.length === 0 && (
-        <p className="px-1.5 py-1 text-[11px] text-vessel-muted/60">Loading threads…</p>
+        <p className="px-2 py-1 text-xs text-vessel-muted">Loading threads…</p>
       )}
       {state === 'ready' && threads.length === 0 && (
-        <p className="px-1.5 py-1 text-[11px] text-vessel-muted/60">No threads yet.</p>
+        <p className="px-2 py-1 text-xs text-vessel-muted">
+          No threads yet. Start one with New thread.
+        </p>
       )}
 
       {threads.map((thread) => (
@@ -62,14 +63,10 @@ export function ThreadList({ onPicked }: { onPicked(): void }) {
             void selectThread(thread.id);
             onPicked();
           }}
-          className={cn(
-            'flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-[11px]',
-            thread.id === activeId
-              ? 'bg-vessel-accent/15 text-vessel-text'
-              : 'text-vessel-muted hover:bg-white/[0.05] hover:text-vessel-text',
-          )}
+          // The selected look comes from `aria-current`, which `.list-row` reads.
+          className="list-row"
         >
-          <MessageSquare className="size-3 shrink-0" aria-hidden="true" />
+          <MessageSquare className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="truncate" title={thread.title}>
             {thread.title}
           </span>

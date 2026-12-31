@@ -20,13 +20,16 @@ const TooltipContent = React.forwardRef<
     <TooltipPrimitive.Content
       ref={ref}
       sideOffset={sideOffset}
+      // The last class styles the WRAPPER Radix positions and measures:
+      // `globals.css` makes every `body > div` full height, which a portalled
+      // wrapper is, and a tooltip that opens upward would be placed as though
+      // it were as tall as the window.
       className={cn(
-        `bg-popover text-popover-foreground animate-in fade-in-0 zoom-in-95
-        data-[state=closed]:animate-out data-[state=closed]:fade-out-0
-        data-[state=closed]:zoom-out-95 data-[side=bottom]:slide-in-from-top-2
-        data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2
-        data-[side=top]:slide-in-from-bottom-2 z-50 overflow-hidden rounded-md border
-        px-3 py-1.5 text-sm shadow-md`,
+        `z-50 origin-[var(--radix-tooltip-content-transform-origin)] animate-pop-in
+        overflow-hidden rounded-lg bg-vessel-text px-2.5 py-1 text-xs font-medium
+        text-vessel-bg data-[state=closed]:animate-out data-[state=closed]:fade-out-0
+        data-[state=closed]:zoom-out-95 data-[state=closed]:ease-out
+        [[data-radix-popper-content-wrapper]:has(>&)]:h-auto`,
         className,
       )}
       {...props}

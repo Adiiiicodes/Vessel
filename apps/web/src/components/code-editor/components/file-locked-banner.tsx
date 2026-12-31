@@ -30,14 +30,13 @@ export function FileLockedBanner({ path, lockedByUsername }: FileLockedBannerPro
       data-testid="file-locked-banner"
       role="status"
       aria-live="polite"
-      className="flex shrink-0 items-center gap-x-2 border-b border-amber-500/20
-        bg-amber-500/[0.07] px-3 py-1.5 text-[12px] text-amber-200/90"
+      className="flex h-8 shrink-0 items-center gap-x-2 bg-vessel-warn/15 px-3 text-xs text-vessel-warn"
     >
-      <Lock className="size-3.5 shrink-0 text-amber-400/80" aria-hidden="true" />
+      <Lock className="size-3.5 shrink-0" aria-hidden="true" />
       <span className="truncate">
-        <span className="font-mono text-amber-100">{basename(path)}</span> is locked by{' '}
-        <span className="font-semibold text-amber-300">{lockedByUsername}</span> — read-only
-        until they close it.
+        <span className="font-mono">{basename(path)}</span> is locked by{' '}
+        <span className="font-semibold">{lockedByUsername}</span>. It is read-only until they
+        close it.
       </span>
     </div>
   );

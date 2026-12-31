@@ -1,36 +1,28 @@
 /**
- * Loading skeleton component for the code editor.
- * Features:
- * - Simulated toolbar interface
- * - Animated content placeholders
- * - Responsive layout matching editor
+ * What the Notes view shows while the Markdown editor's chunk is loading.
  *
- * 
+ * It is drawn from the editor's own boxes: the toolbar's wrapped rows of 28px
+ * controls with a hairline under them, then a heading and a few lines of text
+ * at the note's padding. The editor fades in over it in the same place.
  */
 
 import { Skeleton } from '@/components/ui/skeleton';
 
 const EditorSkeleton = () => (
   <div className="flex size-full flex-col bg-vessel-surface">
-    {/* Top toolbar skeleton */}
-    <div className="ide-panel-header flex items-center justify-between p-2">
-      <div className="flex items-center gap-2">
-        <Skeleton className="size-7 rounded-md bg-white/[0.04]" />
-        <Skeleton className="h-7 w-28 rounded-md bg-white/[0.04]" />
-      </div>
-      <div className="flex items-center gap-2">
-        <Skeleton className="size-7 rounded-md bg-white/[0.04]" />
-        <Skeleton className="size-7 rounded-md bg-white/[0.04]" />
-      </div>
+    <span className="sr-only">Loading notes…</span>
+
+    <div className="flex flex-wrap gap-0.5 border-b border-vessel-line px-2 py-1">
+      {Array.from({ length: 22 }, (_, i) => (
+        <Skeleton key={i} className="size-7" />
+      ))}
     </div>
 
-    {/* Editor content skeleton */}
     <div className="flex-1 space-y-3 p-4">
-      <Skeleton className="h-3.5 w-3/4 rounded bg-white/[0.03]" />
-      <Skeleton className="h-3.5 w-full rounded bg-white/[0.03]" />
-      <Skeleton className="h-3.5 w-2/3 rounded bg-white/[0.03]" />
-      <Skeleton className="h-3.5 w-5/6 rounded bg-white/[0.03]" />
-      <Skeleton className="h-3.5 w-4/5 rounded bg-white/[0.03]" />
+      <Skeleton className="h-8 w-2/3" />
+      <Skeleton className="h-4 w-full" />
+      <Skeleton className="h-4 w-5/6" />
+      <Skeleton className="h-4 w-3/4" />
     </div>
   </div>
 );

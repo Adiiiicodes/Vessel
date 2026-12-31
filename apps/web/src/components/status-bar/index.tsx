@@ -47,40 +47,29 @@ function formatCursorPosition({ line, column, selected }: CursorPosition): strin
 /**
  * The container's lifecycle colours. `paused` is gone from the contract: it
  * split into `hibernating`/`hibernated` (container kept, resumable) and
- * `stopping`/`stopped` (a real teardown), which is the distinction the old
+ * `stopping`/`stopped` (an actual teardown), which is the distinction the old
  * single string could not carry.
+ *
+ * THE `field-*` STATE COLOURS, here and for the connection. The bar is painted
+ * in the bottle green, which is the same green in both themes, so a state on it
+ * cannot borrow the theme's own: the light theme's are dark enough to vanish.
+ * The colour goes on the dot or the icon and the word beside it stays chalk, so
+ * the state is never carried by colour alone.
  */
 function containerColor(status?: string): string {
   switch (status) {
     case 'running':
-      return 'text-emerald-400';
+      return 'text-vessel-field-ok';
     case 'starting':
     case 'hibernating':
     case 'hibernated':
     case 'stopping':
-      return 'text-amber-400';
+      return 'text-vessel-field-warn';
     case 'stopped':
     case 'error':
-      return 'text-red-400';
+      return 'text-vessel-field-danger';
     default:
-      return 'text-vessel-muted';
-  }
-}
-
-function containerGlow(status?: string): string {
-  switch (status) {
-    case 'running':
-      return 'shadow-[0_0_6px_rgba(52,211,153,0.5)]';
-    case 'starting':
-    case 'hibernating':
-    case 'hibernated':
-    case 'stopping':
-      return 'shadow-[0_0_6px_rgba(251,191,36,0.4)]';
-    case 'stopped':
-    case 'error':
-      return 'shadow-[0_0_6px_rgba(248,113,113,0.4)]';
-    default:
-      return '';
+      return 'text-vessel-on-field/70';
   }
 }
 
@@ -100,12 +89,12 @@ const CONNECTION_LABEL: Record<ConnectionState, string> = {
 function connectionColor(state: ConnectionState): string {
   switch (state) {
     case 'connected':
-      return 'text-vessel-accent';
+      return 'text-vessel-field-ok';
     case 'connecting':
     case 'reconnecting':
-      return 'text-amber-400';
+      return 'text-vessel-field-warn';
     default:
-      return 'text-red-400';
+      return 'text-vessel-field-danger';
   }
 }
 
@@ -122,14 +111,13 @@ const StatusBar = memo(function StatusBar({
   return (
     <section
       className={cn(
-        `flex h-7 shrink-0 items-center border-t border-white/[0.06]
-         bg-vessel-surface/95 backdrop-blur-md`,
+        'flex h-6 shrink-0 items-center bg-vessel-field text-[0.6875rem] text-vessel-on-field/85',
         className,
       )}
       role="status"
       aria-label="Editor status bar"
     >
-      <div className="flex h-full w-full items-center justify-between gap-x-2 px-3 font-mono text-[11px] text-vessel-muted">
+      <div className="flex h-full w-full items-center justify-between gap-x-2 px-3">
         {/* Left: the two things that can be down. */}
         <div className="flex items-center gap-x-3">
           <div
@@ -141,12 +129,10 @@ const StatusBar = memo(function StatusBar({
               className={cn('size-3', connectionColor(connection))}
               aria-hidden="true"
             />
-            <span className={cn('text-[11px]', connectionColor(connection))}>
-              {CONNECTION_LABEL[connection]}
-            </span>
+            <span className="text-vessel-on-field">{CONNECTION_LABEL[connection]}</span>
           </div>
 
-          <div className="h-3 w-px bg-white/[0.08]" />
+          <div className="h-3 w-px bg-vessel-on-field/20" />
 
           <div
             className="flex items-center gap-x-1.5"
@@ -154,26 +140,18 @@ const StatusBar = memo(function StatusBar({
             aria-label={`Container status: ${titleCase(containerStatus)}`}
           >
             <Circle
-              className={cn(
-                'size-2 rounded-full fill-current',
-                containerColor(containerStatus),
-                containerGlow(containerStatus),
-              )}
+              className={cn('size-2 fill-current', containerColor(containerStatus))}
               aria-hidden="true"
             />
-            <span className={cn('text-[11px]', containerColor(containerStatus))}>
-              {titleCase(containerStatus)}
-            </span>
+            <span className="text-vessel-on-field">{titleCase(containerStatus)}</span>
           </div>
 
           {currentFile && (
             <>
-              <div className="h-3 w-px bg-white/[0.08]" />
+              <div className="h-3 w-px bg-vessel-on-field/20" />
               <div className="flex items-center gap-x-1.5" data-testid="status-file">
-                <FileCode className="size-3 text-vessel-accent/60" aria-hidden="true" />
-                <span className="max-w-[280px] truncate text-vessel-muted/80">
-                  {currentFile}
-                </span>
+                <FileCode className="size-3" aria-hidden="true" />
+                <span className="max-w-[17.5rem] truncate">{currentFile}</span>
               </div>
             </>
           )}
@@ -181,17 +159,14 @@ const StatusBar = memo(function StatusBar({
 
         {/* Right: the language, WITH ITS VALUE, and the caret. */}
         <div className="flex items-center gap-x-3">
-          <div
-            className="flex items-center gap-x-1 text-vessel-muted/70"
-            data-testid="status-language"
-          >
+          <div className="flex items-center gap-x-1" data-testid="status-language">
             <Languages className="size-3.5" aria-hidden="true" />
             <span className="sr-only">Current language:</span>
             <span>{language}</span>
           </div>
-          <div className="h-3 w-px bg-white/[0.08]" />
+          <div className="h-3 w-px bg-vessel-on-field/20" />
           <div
-            className="flex items-center text-vessel-muted/70"
+            className="flex items-center tabular-nums"
             data-testid="status-cursor"
             aria-live="polite"
             aria-atomic="true"

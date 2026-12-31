@@ -25,6 +25,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Download, Plus, Trash2, X } from 'lucide-react';
+import { motion } from 'motion/react';
 import { toast } from 'sonner';
 
 import { ClientEvents } from '@vessel/contract';
@@ -33,6 +34,7 @@ import { AIErrorDetective, type TerminalError } from '@/components/ai/AIErrorDet
 import { screenText } from '@/components/terminal/registry';
 import { downloadText } from '@/components/terminal/utils';
 import { XtermView } from '@/components/terminal/xterm-view';
+import { PillHighlight } from '@/components/ui/pill-tabs';
 import { closeTerminal, createTerminal } from '@/hooks/use-terminal-stream';
 import { useRenderCount } from '@/hooks/use-render-count';
 import type { ErrorDetectiveRequest } from '@/lib/error-detective';
@@ -106,7 +108,7 @@ function TerminalTab({
           if (event.key === 'Enter') event.currentTarget.blur();
           if (event.key === 'Escape') setRenaming(false);
         }}
-        className="my-1 w-28 rounded border border-vessel-accent/40 bg-vessel-surface px-2 text-[11px] text-vessel-text outline-none"
+        className="chrome-input h-6 w-28 shrink-0 rounded-full px-2.5 text-xs"
       />
     );
   }
@@ -134,13 +136,14 @@ function TerminalTab({
         }
       }}
       className={cn(
-        'group flex shrink-0 cursor-pointer items-center gap-x-2 border-b-2 px-3 py-1.5 text-[11px] transition-colors',
+        'group relative flex h-6 shrink-0 cursor-pointer items-center gap-x-1 rounded-full pl-2.5 pr-1 text-xs transition-colors',
         active
-          ? 'border-vessel-accent text-vessel-text'
-          : 'border-transparent text-vessel-muted hover:text-vessel-text',
+          ? 'text-vessel-text'
+          : 'text-vessel-muted hover:bg-vessel-text/[0.06] hover:text-vessel-text',
       )}
     >
-      <span className="max-w-[140px] truncate">{name}</span>
+      {active && <PillHighlight group="terminal-tabs" />}
+      <span className="relative z-10 max-w-[140px] truncate">{name}</span>
       <button
         type="button"
         aria-label={`Close ${name}`}
@@ -149,7 +152,11 @@ function TerminalTab({
           event.stopPropagation();
           onClose(id);
         }}
-        className="rounded p-0.5 text-vessel-muted opacity-0 transition-opacity hover:bg-white/[0.08] hover:text-vessel-text group-hover:opacity-100"
+        className={cn(
+          'relative z-10 rounded-full p-0.5 text-vessel-muted transition-[opacity,background-color,color] hover:bg-vessel-text/[0.13] hover:text-vessel-text',
+          // The selected tab always shows its ×; the others on hover or focus.
+          !active && 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100',
+        )}
       >
         <X className="size-3" aria-hidden="true" />
       </button>
@@ -237,11 +244,16 @@ export function TerminalPanel({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-vessel-surface">
-      <div className="ide-panel-header flex items-center justify-between pr-1">
-        <div
+      <div className="flex h-8 shrink-0 items-center justify-between gap-x-2 bg-vessel-surface px-1">
+        {/* `layoutScroll`: the selected tab's highlight glides between tabs,
+            and it has to measure them inside a strip that can be scrolled.
+            The strip is as tall as its row and padded at the sides so that a
+            focused tab's outline is not clipped by the scroller. */}
+        <motion.div
+          layoutScroll
           role="tablist"
           aria-label="Terminals"
-          className="flex min-w-0 items-stretch overflow-x-auto"
+          className="flex h-full min-w-0 items-center gap-x-1 overflow-x-auto px-1"
         >
           {order.map((id) => (
             <TerminalTab
@@ -252,7 +264,7 @@ export function TerminalPanel({
               onClose={close}
             />
           ))}
-        </div>
+        </motion.div>
         <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
@@ -260,9 +272,9 @@ export function TerminalPanel({
             title="New terminal"
             data-testid="terminal-new"
             onClick={addTerminal}
-            className="rounded p-1 text-vessel-muted transition-colors hover:bg-white/[0.06] hover:text-vessel-text"
+            className="icon-btn"
           >
-            <Plus className="size-3.5" aria-hidden="true" />
+            <Plus className="size-4" aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -270,9 +282,9 @@ export function TerminalPanel({
             title="Download output"
             data-testid="terminal-download"
             onClick={download}
-            className="rounded p-1 text-vessel-muted transition-colors hover:bg-white/[0.06] hover:text-vessel-text"
+            className="icon-btn"
           >
-            <Download className="size-3.5" aria-hidden="true" />
+            <Download className="size-4" aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -280,9 +292,9 @@ export function TerminalPanel({
             title="Clear"
             data-testid="terminal-clear"
             onClick={clear}
-            className="rounded p-1 text-vessel-muted transition-colors hover:bg-white/[0.06] hover:text-vessel-text"
+            className="icon-btn"
           >
-            <Trash2 className="size-3.5" aria-hidden="true" />
+            <Trash2 className="size-4" aria-hidden="true" />
           </button>
         </div>
       </div>

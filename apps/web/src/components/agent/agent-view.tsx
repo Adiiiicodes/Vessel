@@ -56,7 +56,7 @@
 
 import { useEffect, useState } from 'react';
 
-import { Bot, List, Plus, RefreshCw } from 'lucide-react';
+import { List, Plus, RefreshCw } from 'lucide-react';
 
 import { AIDocPanel } from '@/components/ai/AIDocPanel';
 import { useRenderCount } from '@/hooks/use-render-count';
@@ -88,11 +88,11 @@ function UserMessage({ entry }: { entry: TranscriptEntry }) {
       data-testid="agent-message"
       data-role="user"
       className={cn(
-        'rounded-lg border border-white/[0.06] bg-white/[0.04] px-2 py-1.5 text-[12px] leading-relaxed text-vessel-text',
-        entry.pending && 'opacity-60',
+        'ml-auto w-fit max-w-[92%] rounded-2xl bg-vessel-text/[0.09] px-3 py-2 text-[0.8125rem] leading-relaxed text-vessel-text',
+        entry.pending && 'opacity-70',
       )}
     >
-      <p className="whitespace-pre-wrap">{entry.content}</p>
+      <p className="whitespace-pre-wrap break-words">{entry.content}</p>
     </div>
   );
 }
@@ -104,7 +104,7 @@ function AssistantMessage({ entry }: { entry: TranscriptEntry }) {
   const run = useAgentStore((s) => (entry.runId ? (s.runs[entry.runId] ?? null) : null));
 
   return (
-    <div data-testid="agent-message" data-role="assistant" className="space-y-1.5">
+    <div data-testid="agent-message" data-role="assistant" className="space-y-2">
       {run && <RunDetail run={run} live={false} />}
       <Markdown text={entry.content} />
     </div>
@@ -124,14 +124,14 @@ function StreamNotice() {
       data-testid="agent-stream-status"
       data-status={stream.status}
       className={cn(
-        'rounded-md px-2 py-1 text-[11px]',
+        'rounded-xl px-3 py-2 text-xs',
         stream.status === 'error'
           ? 'bg-vessel-danger/10 text-vessel-danger'
           : 'bg-vessel-warn/10 text-vessel-warn',
       )}
     >
       {stream.status === 'error'
-        ? 'Lost the run stream. The run is still going — reload to rejoin it.'
+        ? 'Lost the run stream. The run is still going, so reload to rejoin it.'
         : `Reconnecting to the run (attempt ${stream.failures})…`}
     </p>
   );
@@ -158,21 +158,18 @@ function Transcript() {
   return (
     <div
       data-testid="agent-transcript"
-      className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2"
+      className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2"
     >
       {state === 'loading' && messages.length === 0 && (
-        <p className="text-[11px] text-vessel-muted/60">Loading the thread…</p>
+        <p className="p-1 text-xs text-vessel-muted">Loading the thread…</p>
       )}
 
       {state === 'ready' && messages.length === 0 && !liveRun && (
-        <div className="flex flex-col items-center gap-2 px-4 py-8 text-center">
-          <Bot className="size-6 text-vessel-muted/30" aria-hidden="true" />
-          <p className="text-[11px] leading-relaxed text-vessel-muted/70">
-            Ask the agent to build, change or explain something in this
-            workspace. It works in the container, and a turn keeps going if you
-            close the tab.
-          </p>
-        </div>
+        <p className="p-1 text-[0.8125rem] leading-relaxed text-vessel-muted">
+          Ask the agent to build, change or explain something in this
+          workspace. It works in the container, and a turn keeps going if you
+          close the tab.
+        </p>
       )}
 
       {messages.map((entry) =>
@@ -185,14 +182,14 @@ function Transcript() {
 
       {liveRun && <RunDetail run={liveRun} live />}
       {elsewhere && (
-        <p data-testid="agent-run-elsewhere" className="text-[11px] text-vessel-muted/70">
+        <p data-testid="agent-run-elsewhere" className="text-xs text-vessel-muted">
           A turn is still running in another thread. Stop still applies to it.
         </p>
       )}
       <StreamNotice />
 
       {error && (
-        <p data-testid="agent-error" className="text-[11px] text-vessel-danger">
+        <p data-testid="agent-error" className="text-xs text-vessel-danger">
           {error}
         </p>
       )}
@@ -247,7 +244,7 @@ export function AgentView({ workspaceId }: { workspaceId: string }) {
   return (
     <div className="flex h-full flex-col" data-testid="agent-view">
       {selection && (
-        <div className="h-1/2 shrink-0 overflow-hidden border-b border-white/[0.06]">
+        <div className="h-1/2 shrink-0 overflow-hidden border-b border-vessel-line">
           <AIDocPanel
             socket={socket}
             selection={selection}
@@ -258,41 +255,41 @@ export function AgentView({ workspaceId }: { workspaceId: string }) {
         </div>
       )}
 
-      <header className="ide-panel-header flex shrink-0 items-center gap-x-1 px-2 py-2 text-[11px] font-semibold uppercase tracking-widest text-vessel-muted">
-        <span className="min-w-0 flex-1 truncate normal-case tracking-normal">
-          {threadTitle ?? 'Agent'}
-        </span>
-        <button
-          type="button"
-          data-testid="agent-threads-toggle"
-          aria-label="Threads"
-          aria-pressed={showThreads}
-          title="Threads"
-          onClick={() => setShowThreads((value) => !value)}
-          className="rounded p-1 hover:bg-white/[0.06] hover:text-vessel-text"
-        >
-          <List className="size-3.5" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          data-testid="agent-new-thread-header"
-          aria-label="New thread"
-          title="New thread"
-          onClick={() => void newThread()}
-          className="rounded p-1 hover:bg-white/[0.06] hover:text-vessel-text"
-        >
-          <Plus className="size-3.5" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          data-testid="agent-refresh"
-          aria-label="Refresh threads"
-          title="Refresh threads"
-          onClick={() => void refreshThreads()}
-          className="rounded p-1 hover:bg-white/[0.06] hover:text-vessel-text"
-        >
-          <RefreshCw className="size-3.5" aria-hidden="true" />
-        </button>
+      <header className="view-header pr-1.5">
+        <span className="min-w-0 flex-1 truncate text-vessel-text">{threadTitle ?? 'Agent'}</span>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            data-testid="agent-threads-toggle"
+            aria-label="Threads"
+            aria-pressed={showThreads}
+            title="Threads"
+            onClick={() => setShowThreads((value) => !value)}
+            className="icon-btn"
+          >
+            <List className="size-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            data-testid="agent-new-thread-header"
+            aria-label="New thread"
+            title="New thread"
+            onClick={() => void newThread()}
+            className="icon-btn"
+          >
+            <Plus className="size-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            data-testid="agent-refresh"
+            aria-label="Refresh threads"
+            title="Refresh threads"
+            onClick={() => void refreshThreads()}
+            className="icon-btn"
+          >
+            <RefreshCw className="size-4" aria-hidden="true" />
+          </button>
+        </div>
       </header>
 
       {showThreads && <ThreadList onPicked={() => setShowThreads(false)} />}

@@ -27,7 +27,7 @@ export default function ProjectLayout({
 
   if (isLoading) {
     return (
-      <div className="flex h-full items-center justify-center">
+      <div className="flex h-full items-center justify-center bg-vessel-bg">
         <Spinner className="size-8" />
       </div>
     );

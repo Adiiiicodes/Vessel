@@ -4,6 +4,11 @@
  * - Error reporting
  * - Recovery options
  * - Development error details
+ *
+ * It takes the whole page, in the same frame as the sign-in pages: the
+ * wordmark, a headline, the one sentence the error gave us, and what can be
+ * done about it. No box around it, because there is nothing else on the page
+ * for a box to set it apart from.
  */
 
 'use client';
@@ -11,9 +16,9 @@
 import type { Route } from 'next';
 import Link from 'next/link';
 
-import { Bug, Home, RefreshCcw } from 'lucide-react';
-
 import { CONTACT_URL, IS_DEV_ENV } from '@/lib/constants';
+import { VesselWordmark } from '@/components/brand/wordmark';
+import { Button, buttonVariants } from '@/components/ui/button';
 
 export default function Error({
   error,
@@ -38,99 +43,36 @@ Stack: ${error.stack || 'No stack trace available'}`;
     return `${CONTACT_URL}?type=other&message=${encodeURIComponent(errorMessage)}`;
   };
 
-  const outlineBtn = {
-    background: 'transparent',
-    border: '1px solid rgba(255,255,255,0.07)',
-    color: 'var(--vessel-text)',
-    fontFamily: 'var(--font-syne)',
-  };
-
   return (
-    <div
-      className="flex min-h-screen flex-col items-center justify-center p-4"
-      style={{ background: 'var(--vessel-bg)' }}
-    >
-      {/* Subtle grid */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0"
-        style={{
-          backgroundImage:
-            'linear-gradient(rgba(0,229,255,0.03) 1px, transparent 1px), linear-gradient(90deg, rgba(0,229,255,0.03) 1px, transparent 1px)',
-          backgroundSize: '60px 60px',
-        }}
-      />
-      <div
-        className="relative w-full max-w-lg rounded-2xl p-8"
-        style={{
-          background: 'var(--vessel-raised)',
-          border: '1px solid rgba(239,68,68,0.2)',
-          boxShadow: '0 0 60px rgba(0,0,0,0.5)',
-        }}
-      >
-        <p
-          className="mb-2 text-sm tracking-widest uppercase text-red-400"
-          style={{ fontFamily: 'var(--font-dm-mono)' }}
-        >
-          Runtime Error
+    <div className="flex min-h-dvh flex-col overflow-y-auto bg-vessel-bg px-6 py-6 text-vessel-text sm:px-12 sm:py-8">
+      <Link href="/" aria-label="Vessel, home" className="self-start rounded-lg">
+        <VesselWordmark />
+      </Link>
+
+      <div className="my-auto w-full max-w-3xl py-12">
+        <h1 className="display text-6xl sm:text-8xl">Something went wrong</h1>
+        <p className="mt-7 max-w-xl break-words text-lg leading-relaxed text-vessel-dim">
+          {error.message || 'An unexpected error stopped this page from loading.'}
         </p>
-        <h1
-          className="mb-3 text-3xl font-bold text-vessel-text"
-          style={{ fontFamily: 'var(--font-syne)' }}
-        >
-          Something went wrong!
-        </h1>
-        <div
-          className="mb-6 text-sm text-vessel-muted"
-          style={{ fontFamily: 'var(--font-dm-sans)' }}
-        >
-          <p>
-            {error.message ||
-              'An unexpected error occurred. Please try again later.'}
+        {error.digest && (
+          <p className="mt-3 text-sm text-vessel-muted">
+            Error ID <span className="font-mono text-vessel-dim">{error.digest}</span>
           </p>
-          {error.digest && (
-            <p
-              className="mt-2 text-xs"
-              style={{ fontFamily: 'var(--font-dm-mono)' }}
-            >
-              Error ID:{' '}
-              <span className="text-vessel-accent">{error.digest}</span>
-            </p>
-          )}
-        </div>
-        <div className="flex flex-col justify-end gap-3 sm:flex-row">
-          <button
-            onClick={() => reset()}
-            className="inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5
-              text-sm font-semibold transition-all hover:-translate-y-0.5 hover:brightness-110"
-            style={outlineBtn}
-          >
-            <RefreshCcw className="size-4" />
-            Try Again
-          </button>
+        )}
+
+        <div className="mt-9 flex flex-wrap gap-3">
+          <Button size="lg" onClick={() => reset()}>
+            Try again
+          </Button>
+          <Link href="/" className={buttonVariants({ size: 'lg', variant: 'outline' })}>
+            Return home
+          </Link>
           <Link
             href={generateErrorReport() as Route}
             target="_blank"
-            className="inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5
-              text-sm font-semibold transition-all hover:-translate-y-0.5 hover:brightness-110"
-            style={outlineBtn}
+            className={buttonVariants({ size: 'lg', variant: 'ghost' })}
           >
-            <Bug className="size-4" />
-            Report Issue
-          </Link>
-          <Link
-            href="/"
-            className="inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5
-              text-sm font-bold transition-all hover:brightness-110 hover:-translate-y-0.5"
-            style={{
-              background: 'var(--vessel-accent)',
-              color: 'var(--vessel-bg)',
-              fontFamily: 'var(--font-syne)',
-              boxShadow: '0 0 20px rgba(0,229,255,0.2)',
-            }}
-          >
-            <Home className="size-4" />
-            Return Home
+            Report issue
           </Link>
         </div>
       </div>

@@ -10,65 +10,26 @@
 
 import Link from 'next/link';
 
-import { Home } from 'lucide-react';
+import { VesselWordmark } from '@/components/brand/wordmark';
+import { buttonVariants } from '@/components/ui/button';
 
 export default function NotFound() {
   return (
-    <div
-      className="flex min-h-screen flex-col items-center justify-center p-4"
-      style={{ background: 'var(--vessel-bg)' }}
-    >
-      {/* Subtle grid */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0"
-        style={{
-          backgroundImage:
-            'linear-gradient(rgba(0,229,255,0.03) 1px, transparent 1px), linear-gradient(90deg, rgba(0,229,255,0.03) 1px, transparent 1px)',
-          backgroundSize: '60px 60px',
-        }}
-      />
-      <div
-        className="relative w-full max-w-lg rounded-2xl p-8"
-        style={{
-          background: 'var(--vessel-raised)',
-          border: '1px solid rgba(255,255,255,0.07)',
-          boxShadow: '0 0 60px rgba(0,0,0,0.5)',
-        }}
-      >
-        <p
-          className="mb-2 text-sm tracking-widest uppercase text-vessel-accent"
-          style={{ fontFamily: 'var(--font-dm-mono)' }}
-        >
-          Error 404
+    <div className="flex min-h-dvh flex-col overflow-y-auto bg-vessel-bg px-6 py-6 text-vessel-text sm:px-12 sm:py-8">
+      <Link href="/" aria-label="Vessel, home" className="self-start rounded-lg">
+        <VesselWordmark />
+      </Link>
+
+      <div className="my-auto w-full max-w-3xl py-12">
+        <h1 className="display text-6xl sm:text-8xl">Page not found</h1>
+        <p className="mt-7 max-w-xl text-lg leading-relaxed text-vessel-dim">
+          There is nothing at this address, so check it for a typo or return to the
+          home page.
         </p>
-        <h1
-          className="mb-3 text-3xl font-bold text-vessel-text"
-          style={{ fontFamily: 'var(--font-syne)' }}
-        >
-          Page Not Found
-        </h1>
-        <p
-          className="mb-6 text-sm text-vessel-muted"
-          style={{ fontFamily: 'var(--font-dm-sans)' }}
-        >
-          Sorry, we couldn&apos;t find the page you&apos;re looking for. Please
-          check the URL or navigate back to the homepage.
-        </p>
-        <div className="flex justify-end">
-          <Link
-            href="/"
-            className="inline-flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-bold
-              transition-all hover:brightness-110 hover:-translate-y-0.5"
-            style={{
-              background: 'var(--vessel-accent)',
-              color: 'var(--vessel-bg)',
-              fontFamily: 'var(--font-syne)',
-              boxShadow: '0 0 20px rgba(0,229,255,0.2)',
-            }}
-          >
-            <Home className="size-4" />
-            Return Home
+
+        <div className="mt-9">
+          <Link href="/" className={buttonVariants({ size: 'lg' })}>
+            Return home
           </Link>
         </div>
       </div>

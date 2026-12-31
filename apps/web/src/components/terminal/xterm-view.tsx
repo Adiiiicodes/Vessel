@@ -53,7 +53,13 @@ import { useWorkspaceStore, type TerminalLine } from '@/stores/workspace';
 
 import { registerTerminal, screenText, unregisterTerminal } from './registry';
 
-import { BRAND_COLORS } from '@/lib/brand';
+import { BRAND_COLORS, TERMINAL_ANSI } from '@/lib/brand';
+import {
+  CODE_FONT_FALLBACK,
+  codeFontActive,
+  codeFontFamily,
+  whenCodeFontReady,
+} from '@/lib/code-font';
 
 /** How long to wait after the last resize before telling the pty. */
 const RESIZE_DEBOUNCE_MS = 120;
@@ -72,6 +78,55 @@ interface XtermViewProps {
   /** Context the assistant needs about the workspace, not about the terminal. */
   diagnoseContext?: { path: string | null; language: string };
 }
+
+/**
+ * The terminal's colours, read off the page.
+ *
+ * xterm parses this object into colours of its own and paints with those; it
+ * cannot resolve `var(--vessel-surface)`. So the tokens are read as the browser
+ * COMPUTED them, which is what makes the terminal follow whatever painted
+ * them: the designed dark palette, the light one, or an editor theme the user
+ * picked and `lib/workbench-theme.ts` turned into tokens. It used to be four
+ * literals for the dark palette, and so stayed a dark rectangle inside a light
+ * workbench.
+ *
+ * The ANSI sixteen are not tokens (nothing else in the product is "bright
+ * magenta"), so they come from `lib/brand.ts`, in the set that suits the mode.
+ * Where there is no stylesheet to read, which is jsdom, the literals in
+ * `BRAND_COLORS` stand in.
+ */
+function terminalTheme(): NonNullable<ConstructorParameters<typeof Terminal>[0]>['theme'] {
+  const root = document.documentElement;
+  const computed = getComputedStyle(root);
+
+  /** `--vessel-<name>-rgb` is three channels; xterm wants a colour. */
+  const token = (name: string, fallback: string, alpha?: number): string => {
+    const channels = computed.getPropertyValue(`--vessel-${name}-rgb`).trim().split(/\s+/);
+    if (channels.length !== 3 || channels.some((c) => !/^\d+$/.test(c))) {
+      return alpha === undefined ? fallback : `${fallback}${alphaHex(alpha)}`;
+    }
+    return alpha === undefined
+      ? `rgb(${channels.join(', ')})`
+      : `rgba(${channels.join(', ')}, ${alpha})`;
+  };
+
+  return {
+    background: token('surface', BRAND_COLORS.surface),
+    foreground: token('text', BRAND_COLORS.text),
+    cursor: token('accent', BRAND_COLORS.accent),
+    cursorAccent: token('surface', BRAND_COLORS.surface),
+    // The accent at 30%: the same selection the rest of the application draws
+    // from `--vessel-selection`.
+    selectionBackground: token('accent', BRAND_COLORS.accent, 0.3),
+    ...TERMINAL_ANSI[root.classList.contains('light') ? 'light' : 'dark'],
+  };
+}
+
+/** An alpha as the two hex digits that follow `#rrggbb`. */
+const alphaHex = (alpha: number): string =>
+  Math.round(alpha * 255)
+    .toString(16)
+    .padStart(2, '0');
 
 export function XtermView({
   terminalId,
@@ -132,26 +187,23 @@ export function XtermView({
     const host = hostRef.current;
     if (!host) return;
 
+    // xterm lays its grid out from one measurement of the font, taken at
+    // `open()`. If the code face is still loading, start on the fallback (which
+    // IS measurable) and switch below, rather than measure a font that is not
+    // there yet and draw every cell at the wrong width.
+    const family = codeFontFamily();
+    const faceReady = codeFontActive();
+
     const term = new Terminal({
       convertEol: false,
       cursorBlink: true,
       // 10k lines is roughly a `pnpm install`. The store holds the same bytes,
       // so this only bounds what can be scrolled back to on screen.
       scrollback: 10_000,
-      fontFamily: "GeistMono, Consolas, 'Courier New', monospace",
+      fontFamily: faceReady ? family : CODE_FONT_FALLBACK,
       fontSize: 13,
       lineHeight: 1.2,
-      // LITERALS, AND THEY HAVE TO BE. xterm parses this object and paints a
-      // canvas with the result; it does not resolve `var(--vessel-surface)`.
-      // `lib/brand.ts` is the one module that holds the palette's raw values and
-      // says why — everything else in this application uses a token.
-      theme: {
-        background: BRAND_COLORS.surface,
-        foreground: BRAND_COLORS.text,
-        cursor: BRAND_COLORS.accent,
-        cursorAccent: BRAND_COLORS.surface,
-        selectionBackground: 'rgba(0, 229, 255, 0.25)',
-      },
+      theme: terminalTheme(),
     });
 
     const fit = new FitAddon();
@@ -193,7 +245,38 @@ export function XtermView({
 
     registerTerminal(terminalId, term);
 
+    // FOLLOW THE THEME. The workbench changes palette by putting a class and a
+    // dozen custom properties on the root element (`lib/workbench-theme.ts`),
+    // and a stylesheet follows that for free. xterm holds resolved colours, so
+    // it has to be told: every change to the root's class or inline style is
+    // read back and handed over. One callback per change, however many
+    // properties moved, because mutations are delivered in a batch.
+    const repaint =
+      typeof MutationObserver === 'undefined'
+        ? null
+        : new MutationObserver(() => {
+            if (termRef.current === term) term.options.theme = terminalTheme();
+          });
+    repaint?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'style'],
+    });
+
+    if (!faceReady) {
+      void whenCodeFontReady().then(() => {
+        // Gone, or replaced by a remount, while the font was loading.
+        if (termRef.current !== term) return;
+        // Assigning the option is what makes xterm measure again; the fit
+        // then turns the new cell size into columns and rows, and `onResize`
+        // tells the pty, the same path a window resize takes.
+        term.options.fontFamily = family;
+        const box = hostRef.current;
+        if (box && box.clientWidth > 0 && box.clientHeight > 0) fit.fit();
+      });
+    }
+
     return () => {
+      repaint?.disconnect();
       unsubscribe();
       onData.dispose();
       onResize.dispose();
@@ -278,7 +361,7 @@ export function XtermView({
       {empty && (
         <p
           data-testid={`xterm-waiting-${terminalId}`}
-          className="pointer-events-none absolute left-3 top-2 font-mono text-[12px] text-vessel-muted/60"
+          className="pointer-events-none absolute left-3 top-2 font-mono text-xs text-vessel-muted"
         >
           Waiting for the shell…
         </p>
@@ -288,17 +371,17 @@ export function XtermView({
         <footer
           data-testid={`terminal-exit-${terminalId}`}
           className={cn(
-            'flex shrink-0 items-center gap-x-3 border-t border-white/[0.06] px-3 py-1.5 font-mono text-[11px]',
-            failed ? 'text-red-400' : 'text-vessel-muted',
+            'flex shrink-0 items-center gap-x-3 border-t border-vessel-line px-3 py-1.5 text-[0.6875rem]',
+            failed ? 'text-vessel-danger' : 'text-vessel-muted',
           )}
         >
-          <span data-testid={`terminal-exit-code-${terminalId}`}>exit {exitCode}</span>
+          <span data-testid={`terminal-exit-code-${terminalId}`} className="font-mono">exit {exitCode}</span>
           {failed && onDiagnose && (
             <button
               type="button"
               data-testid={`terminal-diagnose-${terminalId}`}
               onClick={diagnose}
-              className="flex items-center gap-x-1.5 rounded border border-red-400/30 px-2 py-0.5 text-red-300 transition-colors hover:bg-red-400/10"
+              className="flex h-6 items-center gap-x-1.5 rounded-full px-2.5 font-medium text-vessel-danger transition-colors hover:bg-vessel-danger/10"
             >
               <Bug className="size-3" aria-hidden="true" />
               Explain this failure

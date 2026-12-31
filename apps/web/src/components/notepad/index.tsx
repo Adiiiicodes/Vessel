@@ -1,7 +1,7 @@
 /**
  * Main notepad component that provides collaborative Markdown editing.
  * Features:
- * - Real-time collaborative editing
+ * - Collaborative editing: every change is sent to the workspace as it is made
  * - Rich text formatting tools
  * - Markdown syntax support
  * - Image and table insertion

@@ -210,7 +210,7 @@ function buildHandlers(): Registration[] {
         // A file we were holding open read-only just became ours to edit.
         if (s.openFiles[data.path]?.lockedBy) {
           s.setFileLockedBy(data.path, null);
-          toast.info(`${data.path} is available — reopen it to take the lock.`);
+          toast.info(`${data.path} is available. Reopen it to take the lock.`);
         }
       },
     ],
@@ -602,7 +602,7 @@ export function useWorkspaceSocket(workspaceId: string): void {
         console.error('Failed to initialise workspace:', err);
         if (retries < MAX_JOIN_RETRIES) {
           retries += 1;
-          toast.error(`Connection failed. Retrying… (${retries}/${MAX_JOIN_RETRIES})`);
+          toast.error(`The connection failed. Retrying… (${retries}/${MAX_JOIN_RETRIES})`);
           retryTimer = setTimeout(() => void connect(true), RETRY_DELAY_MS);
         } else {
           store().setConnection('error', 'Failed to load the workspace.');

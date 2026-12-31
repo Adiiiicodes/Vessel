@@ -29,16 +29,7 @@
 
 import { useState } from 'react';
 
-import {
-  AlertTriangle,
-  Brain,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  FileText,
-  Loader2,
-  Wrench,
-} from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, ChevronRight, FileText, Loader2 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import { useAgentStore, workspacePath, type RunView, type TimelineEntry } from '@/stores/agent';
@@ -55,46 +46,36 @@ function lastLine(text: string): string {
   return lines[lines.length - 1] ?? '';
 }
 
-export function ThinkingStrip({ text, live }: { text: string; live: boolean }) {
+export function ThinkingStrip({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
   if (!text) return null;
 
   return (
-    <div
-      data-testid="agent-thinking"
-      data-open={open}
-      className="rounded-lg border border-white/[0.06] bg-white/[0.02]"
-    >
+    <div data-testid="agent-thinking" data-open={open} className="rounded-xl bg-vessel-raised">
       <button
         type="button"
         data-testid="agent-thinking-toggle"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
-        className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-[11px] text-vessel-muted hover:text-vessel-text"
+        className="flex w-full items-center gap-2 rounded-xl p-3 text-left text-xs text-vessel-muted transition-colors hover:text-vessel-text"
       >
         {open ? (
-          <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
+          <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
         ) : (
-          <ChevronRight className="size-3 shrink-0" aria-hidden="true" />
+          <ChevronRight className="size-3.5 shrink-0" aria-hidden="true" />
         )}
-        <Brain
-          className={cn('size-3 shrink-0 text-vessel-accent/70', live && 'animate-pulse')}
-          aria-hidden="true"
-        />
-        <span className="shrink-0 font-medium">Thinking</span>
+        <span className="shrink-0 font-semibold text-vessel-text">Thinking</span>
         {!open && (
           // The last line, live. Truncated rather than wrapped: the strip is a
           // sign of life, and one that changes height on every frame makes the
           // transcript under it jump.
-          <span className="min-w-0 flex-1 truncate text-vessel-muted/60">
-            {lastLine(text)}
-          </span>
+          <span className="min-w-0 flex-1 truncate">{lastLine(text)}</span>
         )}
       </button>
       {open && (
         <p
           data-testid="agent-thinking-body"
-          className="max-h-52 overflow-auto whitespace-pre-wrap border-t border-white/[0.06] px-2 py-1.5 font-mono text-[11px] leading-relaxed text-vessel-muted"
+          className="max-h-52 overflow-auto whitespace-pre-wrap px-3 pb-3 text-[0.8125rem] leading-relaxed text-vessel-dim"
         >
           {text}
         </p>
@@ -105,12 +86,12 @@ export function ThinkingStrip({ text, live }: { text: string; live: boolean }) {
 
 function ToolIcon({ status }: { status: string }) {
   if (status === 'completed') {
-    return <Check className="size-3 shrink-0 text-vessel-ok" aria-hidden="true" />;
+    return <Check className="size-3.5 shrink-0 text-vessel-ok" aria-hidden="true" />;
   }
   if (status === 'error') {
-    return <AlertTriangle className="size-3 shrink-0 text-vessel-danger" aria-hidden="true" />;
+    return <AlertTriangle className="size-3.5 shrink-0 text-vessel-danger" aria-hidden="true" />;
   }
-  return <Loader2 className="size-3 shrink-0 animate-spin text-vessel-accent" aria-hidden="true" />;
+  return <Loader2 className="size-3.5 shrink-0 animate-spin text-vessel-dim" aria-hidden="true" />;
 }
 
 /** The one thing a tool's arguments are worth on a 260-pixel panel: a path. */
@@ -169,12 +150,14 @@ function Row({ runId, entry }: { runId: string; entry: TimelineEntry }) {
 
   if (entry.kind === 'file') {
     return (
+      // `flex w-fit`, over the chip's own `inline-flex`: one chip to a line, as
+      // wide as its path and no wider than the panel.
       <div
         data-testid="agent-file-chip"
         data-path={entry.path}
-        className="flex items-center gap-1.5 rounded-md bg-vessel-accent/10 px-1.5 py-1 text-[11px] text-vessel-text"
+        className="chip flex w-fit max-w-full"
       >
-        <FileText className="size-3 shrink-0 text-vessel-accent" aria-hidden="true" />
+        <FileText className="size-3 shrink-0" aria-hidden="true" />
         <span className="truncate font-mono" title={entry.path}>
           {entry.path}
         </span>
@@ -188,7 +171,7 @@ function Row({ runId, entry }: { runId: string; entry: TimelineEntry }) {
         data-testid="agent-note"
         data-tone={entry.tone}
         className={cn(
-          'px-1.5 py-1 text-[11px]',
+          'text-xs leading-relaxed',
           entry.tone === 'error' ? 'text-vessel-danger' : 'text-vessel-muted',
         )}
       >
@@ -214,10 +197,9 @@ function Row({ runId, entry }: { runId: string; entry: TimelineEntry }) {
       data-testid="agent-tool-row"
       data-call-id={entry.key}
       data-status={entry.status}
-      className="flex items-center gap-1.5 px-1.5 py-1 text-[11px]"
+      className="flex items-center gap-1.5 text-xs"
     >
       <ToolIcon status={entry.status} />
-      <Wrench className="size-3 shrink-0 text-vessel-muted/50" aria-hidden="true" />
       <span className="shrink-0 font-medium text-vessel-text">{entry.name}</span>
       {subject && (
         <span className="min-w-0 flex-1 truncate font-mono text-vessel-muted" title={subject}>
@@ -225,7 +207,7 @@ function Row({ runId, entry }: { runId: string; entry: TimelineEntry }) {
         </span>
       )}
       {entry.durationMs !== null && (
-        <span className="ml-auto shrink-0 tabular-nums text-vessel-muted/60">
+        <span className="ml-auto shrink-0 tabular-nums text-vessel-muted">
           {entry.durationMs < 1000
             ? `${entry.durationMs} ms`
             : `${(entry.durationMs / 1000).toFixed(1)} s`}
@@ -243,10 +225,11 @@ function Row({ runId, entry }: { runId: string; entry: TimelineEntry }) {
 export function Timeline({ runId, entries }: { runId: string; entries: TimelineEntry[] }) {
   if (!entries.length) return null;
   return (
-    <div
-      data-testid="agent-timeline"
-      className="space-y-0.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-1"
-    >
+    // ROWS ON THE PANEL, NOT A BOX. The timeline is a list, and the two things
+    // in it that are boxes — a permission ask and a question — are the ones a
+    // person has to answer; a box around the whole list would put those inside
+    // a second one and make every `read` look as important as they are.
+    <div data-testid="agent-timeline" className="space-y-1.5">
       {entries.map((entry) => (
         <Row key={`${entry.kind}-${entry.key}-${entry.seq}`} runId={runId} entry={entry} />
       ))}
@@ -280,17 +263,17 @@ export function RunDetail({ run, live }: { run: RunView; live: boolean }) {
       data-run-id={run.runId}
       data-terminal={run.terminal}
       data-frames={run.frames}
-      className="space-y-1.5"
+      className="space-y-2"
     >
       {run.resumed && (
-        <p data-testid="agent-replayed" className="text-[10px] text-vessel-muted/70">
+        <p data-testid="agent-replayed" className="text-[0.6875rem] tabular-nums text-vessel-muted">
           {run.replayedFrom > 0
-            ? `resumed from event ${run.replayedFrom}`
-            : 'resumed — the turn was replayed from the start'}
+            ? `Resumed from event ${run.replayedFrom}`
+            : 'Resumed, with the turn replayed from the start'}
         </p>
       )}
 
-      <ThinkingStrip text={run.thinking} live={live} />
+      <ThinkingStrip text={run.thinking} />
 
       {/* ABOVE THE TIMELINE, ALWAYS. `plan_ready` arrives before the build
           turn's tool calls do, and the card is the last moment at which a
@@ -309,13 +292,10 @@ export function RunDetail({ run, live }: { run: RunView; live: boolean }) {
       {live && run.prose && <Markdown text={run.prose} />}
 
       {live && (
-        <div className="flex items-center gap-1.5 px-0.5 text-[10px] text-vessel-muted/70">
-          <Loader2
-            className="size-3 shrink-0 animate-spin text-vessel-accent"
-            aria-hidden="true"
-          />
+        <div className="flex items-center gap-1.5 text-xs text-vessel-muted">
+          <Loader2 className="size-3.5 shrink-0 animate-spin text-vessel-dim" aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate" data-testid="agent-phase">
-            {run.phase ?? 'working'}
+            {run.phase ?? 'Working'}
           </span>
         </div>
       )}

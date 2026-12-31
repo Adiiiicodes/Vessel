@@ -33,9 +33,9 @@ const SaveNoteBtn = ({ markdownEditorRef }: MarkdownEditorProps) => (
       a.click();
       URL.revokeObjectURL(url);
     }}
-    className="!ml-0 !flex !size-7 !items-center !justify-center [&>span]:flex [&>span]:w-fit"
+    className="icon-btn [&>span]:flex"
   >
-    <Download className="size-[18px]" />
+    <Download className="size-4" />
   </ButtonWithTooltip>
 );
 

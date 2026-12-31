@@ -18,7 +18,7 @@
  * A DIRTY TAB CANNOT BE CLOSED BY ACCIDENT is deliberately NOT implemented here.
  * There is no "you have unsaved changes" dialog because there is nowhere for
  * unsaved changes to go: the model is disposed with the last tab showing it.
- * That is a real gap and it is written down in the log rather than papered over
+ * That is a known gap and it is written down in the log rather than papered over
  * with a confirm().
  */
 
@@ -27,7 +27,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Columns2, X } from 'lucide-react';
+import { motion } from 'motion/react';
 
+import { PillHighlight } from '@/components/ui/pill-tabs';
 import { basename } from '@/lib/language';
 import { cn } from '@/lib/utils';
 import { useFileLocks } from '@/hooks/use-file-locks';
@@ -174,11 +176,11 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
       <div
         data-testid="editor-tabs"
         data-group={groupId}
-        className="flex h-9 shrink-0 items-center border-b border-white/[0.06] bg-vessel-bg-deep px-3 text-[11px] text-vessel-muted"
+        className="flex h-10 shrink-0 items-center border-b border-vessel-line bg-vessel-bg-deep px-3 text-xs text-vessel-muted"
         onDragOver={(event) => event.preventDefault()}
         onDrop={(event) => drop(event)}
       >
-        No file open — pick one from the Explorer.
+        No file open. Pick one from the Explorer.
       </div>
     );
   }
@@ -190,11 +192,19 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
       data-group-active={activeGroupId === groupId ? 'true' : 'false'}
       role="tablist"
       aria-label={`Open editors (${groupId} group)`}
-      className="flex h-9 shrink-0 items-stretch border-b border-white/[0.06] bg-vessel-bg-deep"
+      className="flex h-10 shrink-0 items-center gap-1 border-b border-vessel-line bg-vessel-bg-deep pr-1.5"
       onDragOver={(event) => event.preventDefault()}
       onDrop={(event) => drop(event)}
     >
-      <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto">
+      {/* `layoutScroll`: the selected tab's highlight glides from where it was
+          to where it is, and both of those are measured on screen, so the strip
+          has to say how far it is scrolled. The padding is the scroller's own
+          rather than the strip's so that a focus ring and the drop marker on
+          the first tab are inside what it clips. */}
+      <motion.div
+        layoutScroll
+        className="flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto px-1.5"
+      >
         {openOrder.map((path, index) => {
           const file = openFiles[path];
           if (!file) return null;
@@ -247,19 +257,30 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
                 event.preventDefault();
                 setMenu({ path, x: event.clientX, y: event.clientY });
               }}
+              // The focus outline is drawn inside the pill: the strip scrolls, a
+              // scroller clips, and once its scrollbar is showing there is no
+              // room left above and below a tab for a ring outside it.
               className={cn(
-                `group relative flex min-w-[120px] max-w-[220px] shrink-0 cursor-pointer items-center gap-x-2
-                 border-r border-t-2 border-r-white/[0.06] px-3 text-[12px] transition-colors`,
+                `group relative flex h-7 min-w-16 max-w-[13.75rem] shrink-0 cursor-pointer items-center
+                 gap-1.5 rounded-full pl-3 pr-1.5 text-xs -outline-offset-2 transition-colors`,
                 active
-                  ? 'border-t-vessel-accent bg-vessel-surface text-vessel-text'
-                  : 'border-t-transparent text-vessel-muted hover:bg-vessel-surface/60 hover:text-vessel-text',
+                  ? 'text-vessel-text'
+                  : 'text-vessel-muted hover:bg-vessel-text/[0.06] hover:text-vessel-text',
               )}
             >
+              {/* The selected tab is the one raised pill in the strip, and it
+                  travels to the next tab. Everything else in a tab is `relative
+                  z-10` so that it is drawn over the pill and not under it. */}
+              {active && (
+                <PillHighlight group={`editor-tabs-${groupId}`} className="bg-vessel-elevated" />
+              )}
+              {/* Where a dragged tab will land: a caret in the gap in front of
+                  this one. */}
               {dropIndex === index && (
                 <span
                   aria-hidden="true"
                   data-testid={`tab-drop-marker-${groupId}`}
-                  className="absolute inset-y-0 left-0 w-0.5 bg-vessel-accent"
+                  className="absolute inset-y-0 -left-[3px] z-10 w-0.5 rounded-full bg-vessel-accent"
                 />
               )}
               {file.lockedBy && (
@@ -267,21 +288,24 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
               )}
               {/* The agent just wrote this file. Two seconds, in the corner —
                   a file that changed under a tab you are not looking at is
-                  still a thing that happened to your workspace. */}
+                  still a thing that happened to your workspace. The dot arrives
+                  and then holds still. */}
               {pulses[path] !== undefined && (
                 <span
                   data-testid={`tab-agent-pulse-${path}`}
                   data-group={groupId}
                   aria-label="Changed by the agent"
-                  className="size-1.5 shrink-0 animate-ping rounded-full bg-vessel-accent"
+                  className="relative z-10 size-1.5 shrink-0 animate-pop-in rounded-full bg-vessel-accent"
                 />
               )}
-              <span className="truncate">{basename(path)}</span>
+              <span className="relative z-10 truncate">{basename(path)}</span>
 
               {/* The dirty dot and the close button share a slot: the dot is what
                   you see until you reach for the ×, which is how every editor
-                  does it and why closing a modified tab needs a deliberate hover. */}
-              <span className="ml-auto flex size-4 shrink-0 items-center justify-center">
+                  does it and why closing a modified tab needs a deliberate hover.
+                  The selected tab keeps its × on show, because the slot is
+                  inside the pill and an empty one reads as a pill cut too wide. */}
+              <span className="relative z-10 ml-auto flex size-4 shrink-0 items-center justify-center">
                 {file.dirty && (
                   <span
                     data-testid={`tab-dirty-${path}`}
@@ -300,8 +324,10 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
                     closeFile(path, groupId);
                   }}
                   className={cn(
-                    'rounded p-0.5 text-vessel-muted hover:bg-white/[0.08] hover:text-vessel-text',
-                    file.dirty ? 'hidden group-hover:block' : 'opacity-0 group-hover:opacity-100',
+                    'rounded-full p-0.5 text-vessel-muted transition-colors hover:bg-vessel-text/[0.09] hover:text-vessel-text',
+                    file.dirty
+                      ? 'hidden group-hover:block'
+                      : !active && 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100',
                   )}
                 >
                   <X className="size-3" aria-hidden="true" />
@@ -310,7 +336,7 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
             </div>
           );
         })}
-      </div>
+      </motion.div>
 
       {splitAvailable && (
         <button
@@ -322,7 +348,7 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
             useWorkspaceStore.getState().setActiveGroup(groupId);
             split(groupActivePath ?? undefined);
           }}
-          className="shrink-0 px-2 text-vessel-muted transition-colors hover:bg-white/[0.06] hover:text-vessel-text"
+          className="icon-btn"
         >
           <Columns2 className="size-4" aria-hidden="true" />
         </button>
@@ -334,18 +360,19 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
           role="menu"
           data-testid="tab-context-menu"
           style={{ left: menu.x, top: menu.y }}
-          className="fixed z-50 min-w-[180px] rounded-md border border-white/[0.08] bg-vessel-elevated py-1 text-[12px] shadow-xl"
+          // It opens at the pointer, so its top left corner is where it grows from.
+          className="menu-surface fixed z-50 min-w-[11.25rem] origin-top-left animate-pop-in"
         >
           {[
             { label: 'Close', testid: 'tab-menu-close', run: () => closeFile(menu.path, groupId) },
             {
-              label: 'Close Others',
+              label: 'Close others',
               testid: 'tab-menu-close-others',
               run: () => closeOthers(menu.path),
             },
-            { label: 'Close All', testid: 'tab-menu-close-all', run: closeAll },
+            { label: 'Close all', testid: 'tab-menu-close-all', run: closeAll },
             {
-              label: 'Split Right',
+              label: 'Split right',
               testid: 'tab-menu-split',
               run: () => {
                 useWorkspaceStore.getState().setActiveGroup(groupId);
@@ -362,7 +389,7 @@ export function EditorTabs({ groupId = 'left' }: { groupId?: GroupId }) {
                 item.run();
                 setMenu(null);
               }}
-              className="block w-full px-3 py-1.5 text-left text-vessel-text hover:bg-white/[0.06]"
+              className="menu-item"
             >
               {item.label}
             </button>

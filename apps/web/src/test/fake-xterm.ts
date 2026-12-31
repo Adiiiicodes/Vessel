@@ -22,6 +22,8 @@ export interface FakeTerminal {
   disposed: boolean;
   opened: HTMLElement | null;
   addons: unknown[];
+  /** What the real emulator exposes as its live options: font, theme. */
+  options: Record<string, unknown>;
   clears: number;
   resets: number;
   focused: number;
@@ -52,6 +54,7 @@ export function createFakeTerminal(): FakeTerminal {
     disposed: false,
     opened: null,
     addons: [],
+    options: {},
     clears: 0,
     resets: 0,
     focused: 0,

@@ -31,7 +31,6 @@ import { ImagePlus, Loader2, X } from 'lucide-react';
 
 import { getToken } from '@/lib/api-client';
 import { API_BASE_URL } from '@/lib/constants';
-import { cn } from '@/lib/utils';
 import { useAgentStore } from '@/stores/agent';
 
 /** Mirrors ALLOWED_ATTACHMENT_CONTENT_TYPES on the API. */
@@ -167,7 +166,7 @@ export function AgentAttachments(): React.ReactElement | null {
     setBusy(true);
     setError(null);
     const message = await uploadFiles(threadId, Array.from(fileList)).catch(
-      () => 'Upload failed — check your connection.',
+      () => 'The upload failed, so check your connection.',
     );
     setError(message);
     setBusy(false);
@@ -187,7 +186,9 @@ export function AgentAttachments(): React.ReactElement | null {
   if (!threadId) return null;
 
   return (
-    <div className="mb-1.5" data-testid="agent-attachments">
+    // Laid out by the composer, in the row under the prompt: it takes the room
+    // the send button leaves.
+    <div className="min-w-0 flex-1" data-testid="agent-attachments">
       <div className="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
@@ -196,16 +197,12 @@ export function AgentAttachments(): React.ReactElement | null {
           title="Attach an image"
           disabled={busy || items.length >= MAX_PENDING}
           onClick={() => picker.current?.click()}
-          className={cn(
-            `flex size-7 shrink-0 items-center justify-center rounded border
-             border-white/[0.08] text-vessel-muted transition-colors
-             hover:bg-white/[0.05] hover:text-vessel-text disabled:opacity-40`,
-          )}
+          className="icon-btn"
         >
           {busy ? (
-            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
           ) : (
-            <ImagePlus className="size-3.5" aria-hidden="true" />
+            <ImagePlus className="size-4" aria-hidden="true" />
           )}
         </button>
 
@@ -228,7 +225,7 @@ export function AgentAttachments(): React.ReactElement | null {
           <span
             key={item.id}
             data-testid="agent-attachment"
-            className="group relative size-7 overflow-hidden rounded border border-white/[0.08]"
+            className="group relative size-7 overflow-hidden rounded-lg"
           >
             {previews[item.id] ? (
               /* An object URL from an authenticated fetch — next/image cannot
@@ -236,32 +233,38 @@ export function AgentAttachments(): React.ReactElement | null {
               // eslint-disable-next-line @next/next/no-img-element
               <img src={previews[item.id]} alt="Attached image" className="size-full object-cover" />
             ) : (
-              <span className="flex size-full items-center justify-center bg-vessel-bg">
+              <span className="flex size-full items-center justify-center bg-vessel-raised">
                 <Loader2 className="size-3 animate-spin text-vessel-muted" aria-hidden="true" />
               </span>
             )}
+            {/* A scrim over the thumbnail, in the theme's own ink so the cross
+                reads on it in both themes. Shown on hover and on focus: a
+                control only a pointer can find is not one for a keyboard. The
+                ring is inset because the thumbnail clips anything outside it. */}
             <button
               type="button"
               aria-label="Remove this image"
               title="Remove"
               onClick={() => void remove(item.id)}
-              className={`absolute inset-0 flex items-center justify-center bg-black/60
-                          opacity-0 transition-opacity group-hover:opacity-100`}
+              className={`absolute inset-0 flex items-center justify-center rounded-lg bg-vessel-bg-deep/80
+                          text-vessel-text opacity-0 outline-none transition-opacity
+                          focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset
+                          focus-visible:ring-vessel-accent group-hover:opacity-100`}
             >
-              <X className="size-3 text-white" aria-hidden="true" />
+              <X className="size-3.5" aria-hidden="true" />
             </button>
           </span>
         ))}
 
         {items.length > 0 && (
-          <span className="text-[10px] text-vessel-muted">
+          <span className="text-[0.6875rem] tabular-nums text-vessel-muted">
             {items.length === 1 ? '1 image attached' : `${items.length} images attached`}
           </span>
         )}
       </div>
 
       {error && (
-        <p role="alert" className="mt-1 text-[10px] text-vessel-danger">
+        <p role="alert" className="mt-1 text-xs text-vessel-danger">
           {error}
         </p>
       )}

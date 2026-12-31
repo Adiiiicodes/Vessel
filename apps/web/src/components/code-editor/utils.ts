@@ -41,7 +41,7 @@ export const createCursorStyle = (
     content: "${name.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}";
     background-color: ${bgColor};
     color: ${color};
-    font-family: var(--font-geist-sans);
+    font-family: var(--font-sans);
     position: absolute;
     font-weight: 500;
     ${isFirstLine ? 'top: 19px;' : 'top: -19px;'}

@@ -11,8 +11,9 @@
 
 'use client';
 
-import { ChevronDown, ListX } from 'lucide-react';
+import { ChevronDown } from 'lucide-react';
 
+import { PillHighlight } from '@/components/ui/pill-tabs';
 import { cn } from '@/lib/utils';
 import { useRenderCount } from '@/hooks/use-render-count';
 import { useWorkbenchUi, type PanelTab } from '@/stores/workbench-ui';
@@ -33,29 +34,30 @@ function PanelTabs() {
   const togglePanel = useWorkbenchUi((s) => s.togglePanel);
 
   return (
-    <div className="ide-panel-header flex items-center justify-between pr-1">
-      <div role="tablist" aria-label="Panel" className="flex items-center">
-        {TABS.map((tab) => (
-          <button
-            key={tab.id}
-            role="tab"
-            type="button"
-            id={`panel-tab-${tab.id}`}
-            data-testid={`panel-tab-${tab.id}`}
-            aria-selected={panelTab === tab.id}
-            aria-controls={`panel-view-${tab.id}`}
-            onClick={() => setPanelTab(tab.id)}
-            className={cn(
-              `border-b-2 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-widest
-               transition-colors`,
-              panelTab === tab.id
-                ? 'border-vessel-accent text-vessel-text'
-                : 'border-transparent text-vessel-muted hover:text-vessel-text',
-            )}
-          >
-            {tab.label}
-          </button>
-        ))}
+    <div className="view-header pl-2 pr-1.5">
+      <div role="tablist" aria-label="Panel" className="flex items-center gap-1">
+        {TABS.map((tab) => {
+          const selected = panelTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              role="tab"
+              type="button"
+              id={`panel-tab-${tab.id}`}
+              data-testid={`panel-tab-${tab.id}`}
+              aria-selected={selected}
+              aria-controls={`panel-view-${tab.id}`}
+              onClick={() => setPanelTab(tab.id)}
+              className={cn(
+                'relative h-6 rounded-full px-3 text-xs font-medium transition-colors',
+                selected ? 'text-vessel-text' : 'text-vessel-muted hover:text-vessel-text',
+              )}
+            >
+              {selected && <PillHighlight group="panel-tabs" />}
+              <span className="relative z-10">{tab.label}</span>
+            </button>
+          );
+        })}
       </div>
       <button
         type="button"
@@ -63,7 +65,7 @@ function PanelTabs() {
         title="Hide panel (Ctrl+J)"
         data-testid="panel-hide"
         onClick={togglePanel}
-        className="rounded p-1 text-vessel-muted transition-colors hover:bg-white/[0.06] hover:text-vessel-text"
+        className="icon-btn"
       >
         <ChevronDown className="size-4" aria-hidden="true" />
       </button>
@@ -80,7 +82,7 @@ export function Panel() {
     <section
       aria-label="Panel"
       data-testid="panel"
-      className="flex h-full min-h-0 flex-col border-t border-white/[0.06] bg-vessel-surface"
+      className="flex h-full min-h-0 flex-col border-t border-vessel-line bg-vessel-surface"
     >
       <PanelTabs />
 
@@ -102,7 +104,7 @@ export function Panel() {
           hidden={panelTab !== 'problems'}
           className={cn('h-full', panelTab !== 'problems' && 'hidden')}
         >
-          <PlaceholderView title="Problems" Icon={ListX}>
+          <PlaceholderView title="Problems">
             Diagnostics come from a language server running beside the files it
             is checking. Monaco’s own TypeScript worker only sees the open
             buffer, so nothing here would be true of the workspace.

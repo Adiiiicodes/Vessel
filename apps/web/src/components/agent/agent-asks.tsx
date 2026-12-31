@@ -11,9 +11,10 @@
  *
  * TWO SIGNALS, ONE FOR EACH CASE.
  *
- *   THE ACTIVITY ICON always pulses while an ask is pending, whichever view is
- *   showing. It is the ambient one: it says "the agent is waiting on you"
- *   without taking the screen.
+ *   THE ACTIVITY ICON always carries a dot while an ask is pending, whichever
+ *   view is showing. It is the ambient one: it says "the agent is waiting on
+ *   you" without taking the screen, and it does not move, because nothing in
+ *   this interface moves unless somebody has just done something.
  *
  *   THE TOAST appears ONLY when the panel is hidden, and it carries the three
  *   actions, because a notification that can only say "go and look" is a second
@@ -35,8 +36,8 @@ import { useEffect, useRef } from 'react';
 
 import { toast } from 'sonner';
 
+import { Button } from '@/components/ui/button';
 import type { PermissionReply } from '@/lib/agent-api';
-import { cn } from '@/lib/utils';
 import { selectPendingAsk, useAgentStore } from '@/stores/agent';
 import { useWorkbenchUi } from '@/stores/workbench-ui';
 
@@ -62,10 +63,9 @@ export function AgentAskDot() {
       data-testid="agent-ask-dot"
       data-kind={ask ? 'permission' : 'question'}
       aria-hidden="true"
-      className={cn(
-        'absolute right-2.5 top-2.5 size-2 animate-pulse rounded-full',
-        ask ? 'bg-vessel-warn' : 'bg-vessel-accent',
-      )}
+      // The ring is the activity bar's own colour, so the dot reads as cut out
+      // of the icon it sits on. Which kind of ask it is stays in `data-kind`.
+      className="absolute right-2.5 top-2.5 size-2 rounded-full bg-vessel-accent ring-2 ring-vessel-bg-deep"
     />
   );
 }
@@ -87,50 +87,56 @@ function askToast(
     <div
       data-testid="agent-permission-toast"
       data-permission-id={permissionId}
-      className="flex w-[320px] max-w-full flex-col gap-1.5 rounded-lg border border-vessel-warn/40 bg-vessel-surface p-3 shadow-lg"
+      // A floating layer of its own: `toast.custom` gets no surface from the
+      // toaster, so this draws the one every other toast has, at their width.
+      className="flex w-[356px] max-w-full flex-col gap-2 rounded-xl border border-vessel-line-strong bg-vessel-elevated p-3 shadow-float"
     >
-      <p className="text-[12px] font-medium text-vessel-text">
-        The agent is waiting: <span className="font-mono">{action}</span>
+      <p className="text-[0.8125rem] font-semibold text-vessel-text">
+        The agent is waiting: <span className="font-mono font-normal">{action}</span>
       </p>
-      <p className="truncate font-mono text-[11px] text-vessel-muted" title={subject}>
+      <p className="truncate font-mono text-xs text-vessel-dim" title={subject}>
         {subject}
       </p>
-      <div className="flex items-center gap-1">
-        <button
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Button
           type="button"
+          size="sm"
           data-testid="agent-permission-toast-once"
           onClick={() => answer('once')}
-          className="rounded bg-vessel-accent/20 px-2 py-0.5 text-[11px] font-medium text-vessel-accent hover:bg-vessel-accent/30"
         >
           Once
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
+          variant="secondary"
+          size="sm"
           data-testid="agent-permission-toast-always"
           onClick={() => answer('always')}
-          className="rounded bg-white/[0.06] px-2 py-0.5 text-[11px] text-vessel-text hover:bg-white/[0.1]"
         >
           Always
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
+          variant="secondary"
+          size="sm"
           data-testid="agent-permission-toast-reject"
           onClick={() => answer('reject')}
-          className="rounded bg-vessel-danger/15 px-2 py-0.5 text-[11px] text-vessel-danger hover:bg-vessel-danger/25"
         >
           Reject
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
+          variant="link"
+          size="sm"
           data-testid="agent-permission-toast-open"
           onClick={() => {
             toast.dismiss(toastId);
             useWorkbenchUi.getState().revealView('agent');
           }}
-          className="ml-auto text-[10px] text-vessel-muted hover:text-vessel-text"
+          className="ml-auto px-1"
         >
           Open the panel
-        </button>
+        </Button>
       </div>
     </div>
   );

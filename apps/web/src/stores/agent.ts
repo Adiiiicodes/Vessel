@@ -1530,7 +1530,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => {
         runs: patchRun(state.runs, runId, {
           revertState: 'idle',
           revertError:
-            'The agent had no snapshot of this turn — nothing was put back.',
+            'The agent had no snapshot of this turn, so nothing was put back.',
           reverted: null,
         }),
       });

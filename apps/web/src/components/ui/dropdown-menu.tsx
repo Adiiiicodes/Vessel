@@ -7,6 +7,20 @@ import { Check, ChevronRight, Circle } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 
+/*
+ * TWO THINGS A MENU HERE CARRIES BESIDES ITS LOOK.
+ *
+ * `fill-mode-backwards`: the pop-in must not hold its last frame. A menu left
+ * holding a transform becomes the containing block of the submenu inside it,
+ * and its own `overflow-hidden` then clips that submenu away.
+ *
+ * `[[data-radix-popper-content-wrapper]:has(>&)]:h-auto` styles the WRAPPER
+ * Radix puts round the menu, which is what it positions and measures.
+ * `globals.css` gives every `body > div` the full height and a portalled
+ * wrapper is one, so without this a menu that opens upward is placed, and
+ * scaled, as though it were as tall as the window.
+ */
+
 const DropdownMenu = DropdownMenuPrimitive.Root;
 
 const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger;
@@ -28,16 +42,17 @@ const DropdownMenuSubTrigger = React.forwardRef<
   <DropdownMenuPrimitive.SubTrigger
     ref={ref}
     className={cn(
-      `focus:bg-accent data-[state=open]:bg-accent flex cursor-default select-none
-      items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none
-      [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0`,
+      `flex cursor-default select-none items-center gap-2 rounded-lg px-2.5 py-1.5
+      text-[0.8125rem] outline-none focus:bg-vessel-text/[0.09] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vessel-accent
+      data-[state=open]:bg-vessel-text/[0.09] [&_svg]:pointer-events-none
+      [&_svg]:size-4 [&_svg]:shrink-0`,
       inset && 'pl-8',
       className,
     )}
     {...props}
   >
     {children}
-    <ChevronRight className="ml-auto" />
+    <ChevronRight className="ml-auto text-vessel-muted" />
   </DropdownMenuPrimitive.SubTrigger>
 ));
 DropdownMenuSubTrigger.displayName =
@@ -50,13 +65,11 @@ const DropdownMenuSubContent = React.forwardRef<
   <DropdownMenuPrimitive.SubContent
     ref={ref}
     className={cn(
-      `bg-popover text-popover-foreground data-[state=open]:animate-in
+      `z-50 min-w-[8rem] origin-[var(--radix-dropdown-menu-content-transform-origin)]
+      animate-pop-in overflow-hidden rounded-xl border border-vessel-line-strong
+      bg-popover p-1.5 text-popover-foreground shadow-float fill-mode-backwards
       data-[state=closed]:animate-out data-[state=closed]:fade-out-0
-      data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95
-      data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2
-      data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2
-      data-[side=top]:slide-in-from-bottom-2 z-50 min-w-[8rem] overflow-hidden
-      rounded-md border p-1 shadow-lg`,
+      data-[state=closed]:zoom-out-95 data-[state=closed]:ease-out`,
       className,
     )}
     {...props}
@@ -74,13 +87,12 @@ const DropdownMenuContent = React.forwardRef<
       ref={ref}
       sideOffset={sideOffset}
       className={cn(
-        `bg-popover text-popover-foreground data-[state=open]:animate-in
+        `z-50 min-w-[8rem] origin-[var(--radix-dropdown-menu-content-transform-origin)]
+        animate-pop-in overflow-hidden rounded-xl border border-vessel-line-strong
+        bg-popover p-1.5 text-popover-foreground shadow-float fill-mode-backwards
         data-[state=closed]:animate-out data-[state=closed]:fade-out-0
-        data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95
-        data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2
-        data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2
-        data-[side=top]:slide-in-from-bottom-2 z-50 min-w-[8rem] overflow-hidden
-        rounded-md border p-1 shadow-md`,
+        data-[state=closed]:zoom-out-95 data-[state=closed]:ease-out
+        [[data-radix-popper-content-wrapper]:has(>&)]:h-auto`,
         className,
       )}
       {...props}
@@ -98,10 +110,11 @@ const DropdownMenuItem = React.forwardRef<
   <DropdownMenuPrimitive.Item
     ref={ref}
     className={cn(
-      `focus:bg-accent focus:text-accent-foreground relative flex cursor-default
-      select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none
-      transition-colors data-[disabled]:pointer-events-none data-[disabled]:opacity-50
-      [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0`,
+      `relative flex cursor-default select-none items-center gap-2 rounded-lg px-2.5
+      py-1.5 text-[0.8125rem] outline-none transition-colors
+      focus:bg-vessel-text/[0.09] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vessel-accent data-[disabled]:pointer-events-none
+      data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4
+      [&_svg]:shrink-0`,
       inset && 'pl-8',
       className,
     )}
@@ -117,15 +130,16 @@ const DropdownMenuCheckboxItem = React.forwardRef<
   <DropdownMenuPrimitive.CheckboxItem
     ref={ref}
     className={cn(
-      `focus:bg-accent focus:text-accent-foreground relative flex cursor-default
-      select-none items-center rounded-sm py-1.5 pl-8 pr-2 text-sm outline-none
-      transition-colors data-[disabled]:pointer-events-none data-[disabled]:opacity-50`,
+      `relative flex cursor-default select-none items-center rounded-lg py-1.5 pl-8
+      pr-2.5 text-[0.8125rem] outline-none transition-colors
+      focus:bg-vessel-text/[0.09] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vessel-accent data-[disabled]:pointer-events-none
+      data-[disabled]:opacity-50`,
       className,
     )}
     checked={checked}
     {...props}
   >
-    <span className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center">
+    <span className="absolute left-2.5 flex h-3.5 w-3.5 items-center justify-center">
       <DropdownMenuPrimitive.ItemIndicator>
         <Check className="h-4 w-4" />
       </DropdownMenuPrimitive.ItemIndicator>
@@ -143,14 +157,15 @@ const DropdownMenuRadioItem = React.forwardRef<
   <DropdownMenuPrimitive.RadioItem
     ref={ref}
     className={cn(
-      `focus:bg-accent focus:text-accent-foreground relative flex cursor-default
-      select-none items-center rounded-sm py-1.5 pl-8 pr-2 text-sm outline-none
-      transition-colors data-[disabled]:pointer-events-none data-[disabled]:opacity-50`,
+      `relative flex cursor-default select-none items-center rounded-lg py-1.5 pl-8
+      pr-2.5 text-[0.8125rem] outline-none transition-colors
+      focus:bg-vessel-text/[0.09] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vessel-accent data-[disabled]:pointer-events-none
+      data-[disabled]:opacity-50`,
       className,
     )}
     {...props}
   >
-    <span className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center">
+    <span className="absolute left-2.5 flex h-3.5 w-3.5 items-center justify-center">
       <DropdownMenuPrimitive.ItemIndicator>
         <Circle className="size-2 fill-current" />
       </DropdownMenuPrimitive.ItemIndicator>
@@ -169,7 +184,7 @@ const DropdownMenuLabel = React.forwardRef<
   <DropdownMenuPrimitive.Label
     ref={ref}
     className={cn(
-      'px-2 py-1.5 text-sm font-semibold',
+      'px-2.5 py-1.5 text-xs font-semibold text-vessel-muted',
       inset && 'pl-8',
       className,
     )}
@@ -184,18 +199,23 @@ const DropdownMenuSeparator = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DropdownMenuPrimitive.Separator
     ref={ref}
-    className={cn('bg-muted -mx-1 my-1 h-px', className)}
+    className={cn('-mx-1.5 my-1.5 h-px bg-vessel-line', className)}
     {...props}
   />
 ));
 DropdownMenuSeparator.displayName = DropdownMenuPrimitive.Separator.displayName;
 
+/** A key chord beside an item. On the highlighted row it takes the secondary
+ *  ink: the tertiary one drops under AA against the highlight's tint. */
 const DropdownMenuShortcut = ({
   className,
   ...props
 }: React.HTMLAttributes<HTMLSpanElement>) => (
   <span
-    className={cn('ml-auto text-xs tracking-widest opacity-60', className)}
+    className={cn(
+      'ml-auto text-xs text-vessel-muted [[data-highlighted]_&]:text-vessel-dim',
+      className,
+    )}
     {...props}
   />
 );

@@ -12,9 +12,12 @@
 import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 
+import { motion } from 'motion/react';
+
 import { useAuth } from '@/contexts/AuthContext';
 import { VesselWordmark } from '@/components/brand/wordmark';
 import { Spinner } from '@/components/spinner';
+import { Button } from '@/components/ui/button';
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isLoading, user, logout } = useAuth();
@@ -38,27 +41,26 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   return (
     <div className="flex h-dvh flex-col bg-vessel-bg">
-      <header className="flex shrink-0 items-center justify-between gap-4 border-b border-vessel-line bg-vessel-raised px-6 py-3">
-        <VesselWordmark gradientId="vessel-dashboard-hull" />
+      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-vessel-line px-6">
+        <VesselWordmark />
 
-        <div className="flex items-center gap-4">
-          <div className="text-right">
-            <p className="font-dm-sans text-sm font-medium text-vessel-text">
-              {user?.username}
-            </p>
-            <p className="font-dm-mono text-xs text-vessel-muted">{user?.email}</p>
+        <div className="flex min-w-0 items-center gap-4">
+          <div className="min-w-0 text-right">
+            <p className="truncate text-sm font-medium text-vessel-text">{user?.username}</p>
+            <p className="truncate text-xs text-vessel-muted">{user?.email}</p>
           </div>
-          <button
-            type="button"
-            onClick={logout}
-            className="rounded-lg border border-vessel-line bg-vessel-elevated px-3 py-1.5 font-dm-sans text-sm font-medium text-vessel-muted transition-colors hover:text-vessel-text"
-          >
+          <Button variant="ghost" size="sm" onClick={logout}>
             Sign out
-          </button>
+          </Button>
         </div>
       </header>
 
-      <main className="flex-1 overflow-y-auto">{children}</main>
+      {/* `layoutScroll`: the scope pill on the page glides between rows, and a
+          switch can shorten the page and so move this scroller. Telling `motion`
+          about the scroll offset keeps the glide starting from the right row. */}
+      <motion.main layoutScroll className="flex-1 overflow-y-auto">
+        {children}
+      </motion.main>
     </div>
   );
 }

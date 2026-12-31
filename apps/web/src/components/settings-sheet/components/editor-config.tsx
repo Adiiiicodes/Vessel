@@ -3,7 +3,7 @@
  * Features:
  * - Settings search and filtering
  * - Import/export settings
- * - Real-time setting updates
+ * - Settings applied to the editor as they change
  * - Settings persistence
  *
  * 
@@ -17,8 +17,6 @@ import type * as monaco from 'monaco-editor';
 
 import { EDITOR_SETTINGS_KEY } from '@/lib/constants';
 import { cn } from '@/lib/utils';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
   Select,
@@ -245,80 +243,72 @@ export function EditorConfig({ monaco, editor, className }: EditorConfigProps) {
 
       const value = getValue();
 
+      // One ruled row per setting: its name on the left, its control on the
+      // right. Every row is the same height whichever control it carries.
+      const row = (control: React.ReactNode) => (
+        <div
+          className="flex min-h-14 items-center justify-between gap-x-4 py-2"
+          key={key}
+        >
+          <Label htmlFor={id} className="min-w-0 text-sm leading-snug text-vessel-text">
+            {option.title}
+          </Label>
+          {control}
+        </div>
+      );
+
       switch (option.type) {
         case 'boolean':
-          return (
-            <div
-              className="flex items-center justify-between space-x-4 pb-3 pt-4"
-              key={key}
-            >
-              <Label htmlFor={id} className="text-sm font-medium">
-                {option.title}
-              </Label>
-              <Switch
-                id={id}
-                checked={!!value}
-                onCheckedChange={(checked) => updateSetting(key, checked)}
-                aria-label={option.title}
-              />
-            </div>
+          return row(
+            <Switch
+              id={id}
+              checked={!!value}
+              onCheckedChange={(checked) => updateSetting(key, checked)}
+              aria-label={option.title}
+            />,
           );
 
         case 'select':
-          return (
-            <div className="space-y-2 py-4" key={key}>
-              <Label htmlFor={id} className="text-sm font-medium">
-                {option.title}
-              </Label>
-              <Select
-                value={String(value || '')} // Ensure string value with fallback
-                onValueChange={(value) => updateSetting(key, value)}
-              >
-                <SelectTrigger id={id} className="w-full">
-                  <SelectValue placeholder={`Select ${option.title}`} />
-                </SelectTrigger>
-                <SelectContent>
-                  {option.options?.map((opt) => (
-                    <SelectItem key={opt} value={opt}>
-                      {opt}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+          return row(
+            <Select
+              value={String(value || '')} // Ensure string value with fallback
+              onValueChange={(value) => updateSetting(key, value)}
+            >
+              <SelectTrigger id={id} className="w-52 shrink-0">
+                <SelectValue placeholder={`Select ${option.title}`} />
+              </SelectTrigger>
+              <SelectContent>
+                {option.options?.map((opt) => (
+                  <SelectItem key={opt} value={opt}>
+                    {opt}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>,
           );
 
         case 'number':
-          return (
-            <div className="space-y-2 py-4" key={key}>
-              <Label htmlFor={id} className="text-sm font-medium">
-                {option.title}
-              </Label>
-              <Input
-                id={id}
-                type="number"
-                value={value ?? ''} // Provide fallback for undefined
-                onChange={(e) => updateSetting(key, Number(e.target.value))}
-                className="max-w-[calc(100%-50%)]"
-                aria-label={option.title}
-              />
-            </div>
+          return row(
+            <input
+              id={id}
+              type="number"
+              value={value ?? ''} // Provide fallback for undefined
+              onChange={(e) => updateSetting(key, Number(e.target.value))}
+              className="chrome-input w-24 shrink-0 tabular-nums"
+              aria-label={option.title}
+            />,
           );
 
         default:
-          return (
-            <div className="space-y-2 py-4" key={key}>
-              <Label htmlFor={id} className="text-sm font-medium">
-                {option.title}
-              </Label>
-              <Input
-                id={id}
-                type="text"
-                value={String(value ?? '')} // Convert to string and provide fallback
-                onChange={(e) => updateSetting(key, e.target.value)}
-                aria-label={option.title}
-              />
-            </div>
+          return row(
+            <input
+              id={id}
+              type="text"
+              value={String(value ?? '')} // Convert to string and provide fallback
+              onChange={(e) => updateSetting(key, e.target.value)}
+              className="chrome-input w-52 shrink-0"
+              aria-label={option.title}
+            />,
           );
       }
     },
@@ -331,46 +321,47 @@ export function EditorConfig({ monaco, editor, className }: EditorConfigProps) {
       role="group"
       aria-label="Editor Configuration"
     >
-      <div className="flex items-center gap-2">
-        <div className="relative flex-1">
+      <div className="flex items-center gap-1">
+        <div className="relative mr-1 flex-1">
           <Search
-            className="text-muted-foreground absolute left-2.5 top-3 size-4"
+            className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-vessel-muted"
             aria-hidden="true"
           />
-          <Input
+          <input
             type="search"
-            placeholder="Search settings..."
+            placeholder="Search settings"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="pl-8"
+            // The browser's own clear button is drawn in its own blue.
+            className="chrome-input pl-8 [&::-webkit-search-cancel-button]:hidden"
             aria-label="Search editor settings"
           />
         </div>
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button
-              variant="outline"
-              size="icon"
+            <button
+              type="button"
               onClick={handleImportClick}
+              className="icon-btn size-8"
               aria-label="Import settings"
             >
-              <Folder className="size-4" />
-            </Button>
+              <Folder className="size-4" aria-hidden="true" />
+            </button>
           </TooltipTrigger>
-          <TooltipContent>Import Settings</TooltipContent>
+          <TooltipContent>Import settings</TooltipContent>
         </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button
-              variant="outline"
-              size="icon"
+            <button
+              type="button"
               onClick={() => exportSettings(settings)}
+              className="icon-btn size-8"
               aria-label="Export settings"
             >
-              <Download className="size-4" />
-            </Button>
+              <Download className="size-4" aria-hidden="true" />
+            </button>
           </TooltipTrigger>
-          <TooltipContent className="mr-1">Export Settings</TooltipContent>
+          <TooltipContent className="mr-1">Export settings</TooltipContent>
         </Tooltip>
         <input
           ref={fileInputRef}
@@ -382,17 +373,15 @@ export function EditorConfig({ monaco, editor, className }: EditorConfigProps) {
         />
       </div>
 
-      <div className="space-y-1 divide-y">
+      <div className="divide-y divide-vessel-line">
         {filteredSettings.length > 0 ? (
           filteredSettings.map(renderSetting)
         ) : (
-          <div
-            className="flex items-center justify-center py-8 text-center"
-            role="status"
-            aria-live="polite"
-          >
-            <p className="text-muted-foreground text-sm">
-              {search ? `No settings found.` : 'No settings available.'}
+          <div className="py-8" role="status" aria-live="polite">
+            <p className="text-sm text-vessel-muted">
+              {search
+                ? `No setting has “${search}” in its name. Try a shorter word.`
+                : 'The editor reported no settings.'}
             </p>
           </div>
         )}

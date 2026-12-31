@@ -22,7 +22,7 @@
 
 import { useCallback, useState } from 'react';
 
-import { Loader2, Plus, UserMinus } from 'lucide-react';
+import { Plus, UserMinus } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { api, isApiError } from '@/lib/api-client';
@@ -37,6 +37,8 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
+import { HoldButton } from '@/components/ui/hold-button';
+import { Skeleton } from '@/components/ui/skeleton';
 
 import type {
   InviteResponse,
@@ -57,6 +59,9 @@ interface TeamMembersProps {
 
 const messageOf = (err: unknown, fallback: string): string =>
   isApiError(err) ? err.error : fallback;
+
+/** A member's row, and the placeholder row that stands in for one. */
+const MEMBER_ROW = 'flex min-h-[3.75rem] items-center justify-between gap-3 py-3';
 
 /** Email, handle, name — whichever the join actually produced. */
 function labelFor(member: TeamMember): string {
@@ -124,44 +129,36 @@ export function TeamMembers({
   );
 
   return (
-    <section className="rounded-xl border border-border bg-card p-5">
-      <div className="mb-4 flex items-center justify-between">
-        <h3 className="font-syne text-base font-semibold text-foreground">
-          Members
+    <section>
+      <div className="mb-3 flex items-center justify-between">
+        <div className="flex items-baseline gap-2.5">
+          <h3 className="display text-2xl">Members</h3>
           {team && (
-            <span className="ml-2 font-dm-mono text-xs font-normal text-muted-foreground">
-              {team.members.length}
-            </span>
+            <span className="text-sm tabular-nums text-vessel-muted">{team.members.length}</span>
           )}
-        </h3>
+        </div>
 
         {canManage && (
           <Dialog open={inviteOpen} onOpenChange={setInviteOpen}>
             <DialogTrigger asChild>
-              <button
-                type="button"
-                className="flex items-center gap-1 rounded-lg px-2 py-1 font-dm-sans text-xs font-medium text-primary transition-colors hover:bg-secondary"
-              >
+              <Button variant="ghost" size="sm">
                 <Plus className="size-3.5" aria-hidden="true" />
                 Invite
-              </button>
+              </Button>
             </DialogTrigger>
             <DialogContent>
               <DialogHeader>
-                <DialogTitle className="font-syne">Invite by email</DialogTitle>
+                <DialogTitle>Invite by email</DialogTitle>
                 <DialogDescription>
                   The reply is the same whether or not that address has an account
-                  here — that is deliberate, so this page cannot be used to find
+                  here. That is deliberate, so this page cannot be used to find
                   out who is registered.
                 </DialogDescription>
               </DialogHeader>
 
-              <div className="space-y-4">
+              <div className="space-y-5 py-2">
                 <div className="space-y-1.5">
-                  <label
-                    htmlFor="invite-email"
-                    className="block font-dm-mono text-xs uppercase tracking-widest text-muted-foreground"
-                  >
+                  <label htmlFor="invite-email" className="field-label">
                     Email address
                   </label>
                   <input
@@ -171,7 +168,7 @@ export function TeamMembers({
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="them@example.com"
                     disabled={inviting}
-                    className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 font-dm-sans text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-primary/50 disabled:opacity-50"
+                    className="field"
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') void handleInvite();
                     }}
@@ -179,10 +176,7 @@ export function TeamMembers({
                 </div>
 
                 <div className="space-y-1.5">
-                  <label
-                    htmlFor="invite-role"
-                    className="block font-dm-mono text-xs uppercase tracking-widest text-muted-foreground"
-                  >
+                  <label htmlFor="invite-role" className="field-label">
                     Role
                   </label>
                   <select
@@ -190,10 +184,10 @@ export function TeamMembers({
                     value={role}
                     onChange={(e) => setRole(e.target.value as InviteRole)}
                     disabled={inviting}
-                    className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 font-dm-sans text-sm text-foreground outline-none transition-colors focus:border-primary/50 disabled:opacity-50"
+                    className="field"
                   >
-                    <option value="member">Member — can open the workspaces</option>
-                    <option value="admin">Admin — can also invite and rename</option>
+                    <option value="member">Member, who can open the workspaces</option>
+                    <option value="admin">Admin, who can also invite and rename</option>
                   </select>
                   {/* 'owner' is absent on purpose: a team has exactly one owner,
                       recorded on teams.owner_id, and it is the row the removal
@@ -203,12 +197,12 @@ export function TeamMembers({
 
               <DialogFooter>
                 <DialogClose asChild>
-                  <Button variant="secondary">Cancel</Button>
+                  <Button variant="ghost">Cancel</Button>
                 </DialogClose>
                 <Button
                   onClick={() => void handleInvite()}
-                  disabled={inviting || !email.trim()}
-                  className="font-syne font-bold"
+                  busy={inviting}
+                  disabled={!email.trim()}
                 >
                   {inviting ? 'Sending…' : 'Send invitation'}
                 </Button>
@@ -218,63 +212,69 @@ export function TeamMembers({
         )}
       </div>
 
+      {/* The placeholder rows are the height of a member's row, so the list
+          does not move when the team arrives and fades in over them. */}
       {!team ? (
-        <div className="space-y-2" aria-hidden="true">
+        <ul className="divide-y divide-vessel-line border-y border-vessel-line" aria-hidden="true">
           {[0, 1].map((i) => (
-            <div key={i} className="h-10 animate-pulse rounded-lg bg-secondary" />
+            <li key={i} className={MEMBER_ROW}>
+              <Skeleton className="h-4 w-40" />
+              <Skeleton className="mr-[6.5rem] h-5 w-16 rounded-full" />
+            </li>
           ))}
-        </div>
+        </ul>
       ) : (
-        <ul className="divide-y divide-border">
+        <ul className="animate-fade-in divide-y divide-vessel-line border-y border-vessel-line">
           {team.members.map((member) => {
             const isSelf = member.userId === currentUserId;
             const isOwner = member.role === 'owner';
             const removable = !isOwner && (canManage || isSelf);
 
             return (
-              <li
-                key={member.userId}
-                className="flex items-center justify-between gap-3 py-2.5"
-              >
+              <li key={member.userId} className={MEMBER_ROW}>
                 <div className="min-w-0">
-                  <p className="truncate font-dm-sans text-sm text-foreground">
-                    {labelFor(member)}
-                    {isSelf && (
-                      <span className="ml-2 font-dm-mono text-xs text-muted-foreground">
-                        you
-                      </span>
-                    )}
+                  <p className="flex items-center gap-2 text-sm text-vessel-text">
+                    <span className="truncate">{labelFor(member)}</span>
+                    {isSelf && <span className="chip capitalize">you</span>}
                   </p>
                   {member.email && member.email !== labelFor(member) && (
-                    <p className="truncate font-dm-mono text-xs text-muted-foreground">
-                      {member.email}
-                    </p>
+                    <p className="truncate text-xs text-vessel-muted">{member.email}</p>
                   )}
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">
-                  <span className="rounded-md bg-secondary px-2 py-0.5 font-dm-mono text-xs text-muted-foreground">
-                    {member.role}
-                  </span>
-                  {removable && (
-                    <button
-                      type="button"
-                      onClick={() => void handleRemove(member.userId)}
-                      disabled={removing === member.userId}
-                      aria-label={
-                        isSelf
-                          ? 'Leave this team'
-                          : `Remove ${labelFor(member)} from this team`
-                      }
-                      className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
-                    >
-                      {removing === member.userId ? (
-                        <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                      ) : (
+                  <span className="chip capitalize">{member.role}</span>
+                  {/* The slot keeps its width when it is empty, so the roles
+                      line up down the list.
+
+                      HELD, NOT CLICKED. This deletes a membership and nothing
+                      asks twice, so one stray click must not be enough. A press
+                      that is let go early says what the button wants. */}
+                  <div className="flex w-24 justify-end">
+                    {removable && (
+                      <HoldButton
+                        onConfirm={() => void handleRemove(member.userId)}
+                        onReleaseEarly={() =>
+                          toast(
+                            isSelf
+                              ? 'Press and hold to leave this team'
+                              : `Press and hold to remove ${labelFor(member)}`,
+                          )
+                        }
+                        disabled={removing === member.userId}
+                        aria-label={
+                          isSelf
+                            ? 'Leave this team'
+                            : `Remove ${labelFor(member)} from this team`
+                        }
+                        title="Hold to confirm"
+                        className="inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-vessel-danger transition-colors hover:bg-vessel-danger/10 disabled:opacity-50 data-[holding=true]:text-vessel-text"
+                      >
                         <UserMinus className="size-3.5" aria-hidden="true" />
-                      )}
-                    </button>
-                  )}
+                        {isSelf ? 'Leave' : 'Remove'}
+                      </HoldButton>
+                    )}
+                  </div>
                 </div>
               </li>
             );

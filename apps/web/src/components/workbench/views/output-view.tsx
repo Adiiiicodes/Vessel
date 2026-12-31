@@ -31,25 +31,28 @@ export function OutputView() {
     <div className="flex h-full flex-col bg-vessel-surface">
       <div
         data-testid="output-view"
-        className="flex-1 overflow-y-auto px-3 py-2 font-mono text-[12px] leading-relaxed"
+        className="flex-1 overflow-y-auto px-3 py-2 font-mono text-xs leading-relaxed"
       >
         {lines.length === 0 ? (
-          <p className="text-vessel-muted">No output yet.</p>
+          <p className="font-sans text-[0.8125rem] text-vessel-muted">
+            No output yet. Run a command in the terminal and what it prints is listed here,
+            frame by frame.
+          </p>
         ) : (
           lines.map((line) => (
             <div key={`${line.stream}-${line.seq}`} className="flex gap-x-3">
-              <span className="w-10 shrink-0 text-right tabular-nums text-vessel-muted/50">
+              <span className="w-10 shrink-0 text-right tabular-nums text-vessel-muted">
                 {line.seq}
               </span>
               <span
                 className={cn(
-                  'w-14 shrink-0 uppercase',
-                  line.stream === 'stderr' ? 'text-red-400/70' : 'text-vessel-muted/60',
+                  'w-14 shrink-0',
+                  line.stream === 'stderr' ? 'text-vessel-danger' : 'text-vessel-muted',
                 )}
               >
                 {line.stream}
               </span>
-              <span className="min-w-0 whitespace-pre-wrap break-all text-vessel-text/80">
+              <span className="min-w-0 whitespace-pre-wrap break-all text-vessel-text">
                 {line.data}
               </span>
             </div>
@@ -60,9 +63,9 @@ export function OutputView() {
       {exitCode !== null && (
         <footer
           data-testid="output-exit-code"
-          className="border-t border-white/[0.06] px-3 py-1.5 font-mono text-[11px] text-vessel-muted"
+          className="border-t border-vessel-line px-3 py-1.5 text-[0.6875rem] text-vessel-muted"
         >
-          last exit code: <span className="text-vessel-text">{exitCode}</span>
+          Last exit code: <span className="font-mono text-vessel-text">{exitCode}</span>
         </footer>
       )}
     </div>

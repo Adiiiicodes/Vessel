@@ -66,7 +66,7 @@ export function inline(text: string, keyPrefix: string): ReactNode[] {
       out.push(
         <code
           key={key}
-          className="rounded bg-white/[0.07] px-1 py-px font-mono text-[11px] text-vessel-text"
+          className="rounded bg-vessel-text/[0.09] px-1 py-0.5 font-mono text-[0.85em] text-vessel-text"
         >
           {token.slice(1, -1)}
         </code>,
@@ -193,7 +193,7 @@ export function Markdown({ text, className }: { text: string; className?: string
   if (!text) return null;
 
   return (
-    <div className={cn('space-y-2 text-[12px] leading-relaxed text-vessel-dim', className)}>
+    <div className={cn('space-y-2 text-[0.8125rem] leading-relaxed text-vessel-dim', className)}>
       {blocks(text).map((block, index) => {
         const key = `b-${index}`;
         switch (block.kind) {
@@ -203,7 +203,7 @@ export function Markdown({ text, className }: { text: string; className?: string
                 key={key}
                 data-testid="md-code"
                 data-language={block.language || undefined}
-                className="overflow-x-auto rounded-lg border border-white/[0.06] bg-black/30 p-2 font-mono text-[11px] leading-relaxed text-vessel-text"
+                className="overflow-x-auto rounded-lg bg-vessel-bg-deep p-3 font-mono text-xs leading-relaxed text-vessel-text"
               >
                 <code>{block.lines.join('\n')}</code>
               </pre>
@@ -214,7 +214,7 @@ export function Markdown({ text, className }: { text: string; className?: string
                 key={key}
                 className={cn(
                   'font-semibold text-vessel-text',
-                  block.level <= 2 ? 'text-[13px]' : 'text-[12px]',
+                  block.level <= 2 ? 'text-sm' : 'text-[0.8125rem]',
                 )}
               >
                 {inline(block.text, key)}
@@ -238,7 +238,7 @@ export function Markdown({ text, className }: { text: string; className?: string
             return (
               <blockquote
                 key={key}
-                className="border-l-2 border-vessel-accent/40 pl-2 text-vessel-muted"
+                className="border-l-2 border-vessel-line-strong pl-2 text-vessel-muted"
               >
                 {inline(block.lines.join('\n'), key)}
               </blockquote>

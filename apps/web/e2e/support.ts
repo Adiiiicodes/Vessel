@@ -300,7 +300,7 @@ export async function signIn(page: Page, user: E2eUser): Promise<void> {
   // A visible error banner throws with its own text, so a genuinely refused
   // sign-in reports what the server said rather than "timed out".
   await expect(async () => {
-    const banner = page.locator('form .text-red-400');
+    const banner = page.locator('form [role="alert"]');
     if (await banner.count()) {
       throw new Error(`sign-in refused: ${(await banner.first().textContent())?.trim()}`);
     }

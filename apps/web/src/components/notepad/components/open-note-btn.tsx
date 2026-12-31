@@ -38,9 +38,9 @@ const OpenNoteBtn = ({ markdownEditorRef }: MarkdownEditorProps) => {
         };
         input.click();
       }}
-      className="!flex !size-7 !items-center !justify-center [&>span]:flex [&>span]:w-fit"
+      className="icon-btn [&>span]:flex"
     >
-      <Folder className="size-[18px]" />
+      <Folder className="size-4" />
     </ButtonWithTooltip>
   );
 };

@@ -3,15 +3,18 @@
  *
  * The row is NOT focusable. A tree is one tab stop with an
  * `aria-activedescendant` (see `./index.tsx`), so the focus ring here is drawn
- * rather than owned — `data-focused` and a border, not `:focus`. Making every
- * row a tab stop puts a thousand-file workspace between the explorer and the
- * editor for anyone tabbing through the page.
+ * rather than owned — `data-focused` and a ring that shows while the TREE holds
+ * the focus (`group-focus/tree`), not `:focus` on the row. Making every row a
+ * tab stop puts a thousand-file workspace between the explorer and the editor
+ * for anyone tabbing through the page.
  *
  * SELECTION AND ACTIVE ARE DIFFERENT THINGS and the row shows both. `active` is
  * the file open in the editor; `selected` is what a Delete or a context menu
  * would act on. They are usually the same row and occasionally are not — a
  * shift-selection of six files while one of them is open in a tab is exactly
- * the case where conflating them deletes the wrong thing.
+ * the case where conflating them deletes the wrong thing. So they are two
+ * steps of the same ink: the selection is the full tint of a `.list-row`, and
+ * the open file is the lighter one with its name at full strength.
  */
 
 'use client';
@@ -30,6 +33,7 @@ import {
   Lock,
 } from 'lucide-react';
 
+import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 
 import type { TreeRow } from './rows';
@@ -40,32 +44,39 @@ function extensionOf(name: string): string {
   return dot <= 0 ? '' : name.slice(dot + 1).toLowerCase();
 }
 
+/** Every icon in the tree is the same muted ink: the SHAPE says what a file is. */
+const ICON = 'size-4 shrink-0 text-vessel-muted';
+
 function getFileIcon(name: string) {
   switch (extensionOf(name)) {
     case 'ts':
     case 'tsx':
     case 'js':
     case 'jsx':
-      return <FileCode className="size-4 text-blue-400" />;
     case 'py':
-      return <FileCode className="size-4 text-yellow-400" />;
+    case 'html':
+      return <FileCode className={ICON} />;
     case 'json':
-      return <FileJson className="size-4 text-amber-400" />;
+      return <FileJson className={ICON} />;
     case 'md':
     case 'mdx':
-      return <FileText className="size-4 text-gray-400" />;
+      return <FileText className={ICON} />;
     case 'css':
     case 'scss':
     case 'less':
-      return <FileType className="size-4 text-pink-400" />;
-    case 'html':
-      return <FileCode className="size-4 text-orange-400" />;
+      return <FileType className={ICON} />;
     default:
-      return <File className="size-4 text-muted-foreground" />;
+      return <File className={ICON} />;
   }
 }
 
-const indent = (depth: number) => 12 + depth * 12;
+/**
+ * A row's left padding. The tree is inset 6px from the side bar (`px-1.5` on
+ * the container, so a row's tint has a rounded end to sit in), which puts a
+ * root-level row's content 12px from the edge — under the view header's title —
+ * and every level 12px further in.
+ */
+const indent = (depth: number) => 6 + depth * 12;
 
 interface FileTreeItemProps {
   row: TreeRow;
@@ -113,32 +124,27 @@ export function FileTreeItem({
       onContextMenu={onContextMenu}
       style={{ paddingLeft: indent(row.depth) }}
       className={cn(
-        'group flex cursor-pointer select-none items-center gap-1.5 py-[5px] pr-2 text-[13px] transition-colors',
-        'hover:bg-white/[0.04]',
-        selected && 'bg-white/[0.06]',
-        active && 'bg-vessel-accent/[0.08] text-vessel-text',
-        !active && !selected && 'text-vessel-dim',
-        focused && 'ring-1 ring-inset ring-vessel-accent/50',
-        active && 'border-r-2 border-vessel-accent',
+        // `aria-selected` is what tints a `.list-row`, so the selection needs
+        // no class of its own here.
+        'list-row h-7 cursor-pointer select-none gap-1.5',
+        active && 'bg-vessel-text/[0.06] font-medium text-vessel-text',
+        focused &&
+          'group-focus-visible/tree:ring-2 group-focus-visible/tree:ring-inset group-focus-visible/tree:ring-vessel-accent',
       )}
     >
       {isFolder ? (
         <>
           <ChevronRight
             className={cn(
-              'size-3.5 shrink-0 text-muted-foreground transition-transform duration-150',
+              'size-3.5 shrink-0 text-vessel-muted transition-transform duration-200 ease-spring',
               expanded && 'rotate-90',
             )}
           />
-          {expanded ? (
-            <FolderOpen className="size-4 shrink-0 text-amber-400" />
-          ) : (
-            <Folder className="size-4 shrink-0 text-amber-400" />
-          )}
+          {expanded ? <FolderOpen className={ICON} /> : <Folder className={ICON} />}
         </>
       ) : (
         <>
-          <span className="size-3.5" />
+          <span className="size-3.5 shrink-0" />
           {getFileIcon(row.node.name)}
         </>
       )}
@@ -153,9 +159,9 @@ export function FileTreeItem({
       {lockedByUsername && (
         <span
           data-testid={`tree-lock-${row.node.path}`}
-          className="ml-auto flex shrink-0 items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-300/90"
+          className="chip ml-auto shrink-0 bg-vessel-warn/15 text-vessel-text [&>svg]:text-vessel-warn"
         >
-          <Lock className="size-2.5" aria-hidden="true" />
+          <Lock className="size-3" aria-hidden="true" />
           {lockedByUsername}
         </span>
       )}
@@ -201,11 +207,8 @@ export function InlineEditor({
   }, [initial]);
 
   return (
-    <div
-      style={{ paddingLeft: indent(depth) }}
-      className="flex items-center gap-1.5 py-[3px] pr-2"
-    >
-      <span className="size-3.5" />
+    <div style={{ paddingLeft: indent(depth) }} className="flex h-7 items-center gap-1.5 pr-2">
+      <span className="size-3.5 shrink-0" />
       <input
         ref={inputRef}
         data-testid={testid}
@@ -233,8 +236,34 @@ export function InlineEditor({
         }}
         spellCheck={false}
         autoComplete="off"
-        className="min-w-0 flex-1 rounded border border-vessel-accent/40 bg-vessel-surface px-1.5 py-0.5 text-[13px] text-vessel-text outline-none"
+        className="chrome-input h-7 min-w-0 flex-1 px-2"
       />
+    </div>
+  );
+}
+
+const SKELETON_NAMES = ['w-24', 'w-32', 'w-20', 'w-28', 'w-36', 'w-16', 'w-28', 'w-24'];
+
+/**
+ * What the tree shows until the first listing arrives: eight rows with the
+ * boxes of a real one (the chevron's gap, an icon, a name) at a real row's
+ * height, so nothing moves when the rows replace them.
+ */
+export function TreeSkeleton() {
+  return (
+    <div>
+      <span className="sr-only">Loading files…</span>
+      {SKELETON_NAMES.map((width, i) => (
+        <div
+          key={i}
+          style={{ paddingLeft: indent(0) }}
+          className="flex h-7 items-center gap-1.5"
+        >
+          <span className="size-3.5 shrink-0" />
+          <Skeleton className="size-4 shrink-0 rounded" />
+          <Skeleton className={cn('h-3', width)} />
+        </div>
+      ))}
     </div>
   );
 }

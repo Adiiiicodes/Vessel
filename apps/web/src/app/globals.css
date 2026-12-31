@@ -1,10 +1,6 @@
 /**
- * Global CSS styles and variables.
- * Includes:
- * - Tailwind CSS directives
- * - Selection styles
- * - Scrollbar customization
- * - Theme variables
+ * Global CSS: the Vessel palette, the base layer, and the handful of rules that
+ * have to reach into third-party markup (the notepad's MDXEditor).
  */
 
 @tailwind base;
@@ -14,9 +10,16 @@
 /* ── The Vessel palette ───────────────────────────────────────────────
  *
  * ONE definition of every colour in the product, and the only place a literal
- * is allowed to appear. Before T093 there were 423 hard-coded hexes across
- * `src/**` — `var(--vessel-accent)` alone appeared 101 times — so changing the accent meant
- * a hundred edits and a rebrand meant four hundred.
+ * is allowed to appear. `tailwind.config.ts` exposes each of these as a
+ * utility (`bg-vessel-surface`, `text-vessel-muted/60`) and maps the stock
+ * component names (`bg-background`, `text-primary`, `border-border`) onto the
+ * SAME variables, so there is no second, HSL copy of the palette to keep in
+ * step — a theme that changes `--vessel-surface-rgb` changes every button.
+ *
+ * THE LOOK. A vessel in dry dock: bottle-green hull plate for the surfaces,
+ * chalk for the lettering, and one buoy-orange for whatever you are meant to
+ * press. Every surface is a flat field. Depth is a step in the green, never a
+ * glow and never a blur.
  *
  * WHY RGB TRIPLES AND NOT `#hex`. Tailwind's opacity modifier (`text-vessel-
  * muted/60`) only works when the colour is declared with the `<alpha-value>`
@@ -24,37 +27,46 @@
  * `--vessel-*` values below exist for inline `style={{}}` and raw CSS, which
  * want a colour and not three numbers. Both spellings, one source.
  *
- * DARK FIRST. `:root` IS the dark theme — this is an IDE and the workbench has
- * never had a light mode. The `.light` block below is the counterpart T092 will
- * finish and wire to a control; it is complete enough today that nothing
- * disappears if the class is applied, and it is deliberately NOT hung off
- * `prefers-color-scheme`, because `init-editor-theme.ts` already puts `.dark` or
- * `.light` on the document from the Monaco theme the user chose and two
- * mechanisms racing over the same tokens is how a half-light workbench happens.
+ * DARK FIRST. `:root` IS the dark theme — this is an IDE. The `.light` block is
+ * its counterpart, selected by the class `lib/workbench-theme.ts` puts on the
+ * document from the editor theme the user chose. It is deliberately NOT hung
+ * off `prefers-color-scheme`: two mechanisms racing over the same tokens is how
+ * a half-light workbench happens.
  */
 
 :root {
   /* Hull — the surfaces, deepest first. */
-  --vessel-bg-rgb: 9 12 16;
-  --vessel-bg-deep-rgb: 10 13 18;
-  --vessel-surface-rgb: 13 17 23;
-  --vessel-raised-rgb: 15 19 24;
-  --vessel-elevated-rgb: 22 27 34;
+  --vessel-bg-deep-rgb: 11 19 15;
+  --vessel-bg-rgb: 16 26 21;
+  --vessel-surface-rgb: 21 33 27;
+  --vessel-raised-rgb: 27 42 35;
+  --vessel-elevated-rgb: 36 54 45;
 
-  /* Ink. */
-  --vessel-text-rgb: 230 237 243;
-  --vessel-dim-rgb: 177 186 196;
-  --vessel-muted-rgb: 125 133 144;
+  /* Chalk — the lettering. */
+  --vessel-text-rgb: 238 244 239;
+  --vessel-dim-rgb: 191 206 196;
+  --vessel-muted-rgb: 143 163 152;
 
-  /* Signal — the accent the product is recognised by, and its counterweight. */
-  --vessel-accent-rgb: 0 229 255;
-  --vessel-accent-2-rgb: 124 58 237;
-  --vessel-on-accent-rgb: 9 12 16;
+  /* Buoy — the one colour that means "press this", and its counterweight. */
+  --vessel-accent-rgb: 255 113 53;
+  --vessel-accent-2-rgb: 142 230 192;
+  --vessel-on-accent-rgb: 26 12 4;
 
-  /* State. */
-  --vessel-ok-rgb: 16 185 129;
-  --vessel-warn-rgb: 245 158 11;
-  --vessel-danger-rgb: 239 68 68;
+  /* Bottle — the brand field: the saturated green the marketing pages and the
+   * status bar are painted in. It is the same in both themes, so what sits on
+   * it has its own ink rather than borrowing the theme's. */
+  --vessel-field-rgb: 14 59 44;
+  --vessel-on-field-rgb: 238 244 239;
+  --vessel-field-ok-rgb: 110 226 158;
+  --vessel-field-warn-rgb: 244 205 86;
+  --vessel-field-danger-rgb: 255 150 164;
+
+  /* State. Danger is a rose rather than a red so it cannot be mistaken for the
+   * accent, which lives one step round the wheel. */
+  --vessel-ok-rgb: 95 217 146;
+  --vessel-warn-rgb: 242 199 68;
+  --vessel-danger-rgb: 255 107 129;
+  --vessel-on-danger-rgb: 32 6 12;
 
   /* Composed, for inline styles and plain CSS. */
   --vessel-bg: rgb(var(--vessel-bg-rgb));
@@ -68,49 +80,74 @@
   --vessel-accent: rgb(var(--vessel-accent-rgb));
   --vessel-accent-2: rgb(var(--vessel-accent-2-rgb));
   --vessel-on-accent: rgb(var(--vessel-on-accent-rgb));
+  --vessel-field: rgb(var(--vessel-field-rgb));
+  --vessel-on-field: rgb(var(--vessel-on-field-rgb));
   --vessel-ok: rgb(var(--vessel-ok-rgb));
   --vessel-warn: rgb(var(--vessel-warn-rgb));
   --vessel-danger: rgb(var(--vessel-danger-rgb));
 
-  /* Lines and light. Alpha is part of the meaning here, so these are whole
-   * colours rather than channels: a hairline is 7% white and nothing else. */
-  --vessel-border: rgb(255 255 255 / 0.07);
-  --vessel-border-strong: rgb(255 255 255 / 0.14);
-  --vessel-glow: rgb(var(--vessel-accent-rgb) / 0.15);
-  --vessel-glow-soft: rgb(var(--vessel-accent-rgb) / 0.08);
-  --vessel-selection: rgb(var(--vessel-accent-rgb) / 0.25);
+  /* Lines. The ink at low alpha, so a hairline follows the theme: chalk on the
+   * dark hull, green-black on the light one. */
+  --vessel-border: rgb(var(--vessel-text-rgb) / 0.1);
+  --vessel-border-strong: rgb(var(--vessel-text-rgb) / 0.2);
+  --vessel-selection: rgb(var(--vessel-accent-rgb) / 0.3);
+
+  /* One shadow, for the things that float over the workbench: menus, dialogs,
+   * toasts. Tight and dark — it separates a layer, it does not light it. */
+  --vessel-shadow-float: 0 1px 0 rgb(var(--vessel-text-rgb) / 0.06) inset,
+    0 12px 32px -8px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.3);
+
+  /* Shape. Things you press are pills; things that hold content take this. */
+  --radius: 0.875rem;
+
+  /* Motion. One spring, used wherever the interface answers a hand. */
+  --vessel-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --vessel-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --vessel-spring: linear(
+      0, 0.009, 0.035 2.1%, 0.141 4.4%, 0.723 12.9%, 0.938 16.7%, 1.017 19.4%,
+      1.077 22.3%, 1.107 25.3%, 1.115 27.6%, 1.11 30.3%, 1.043 41.5%,
+      1.013 47.6%, 0.999 53.3%, 0.993 62.5%, 1
+    );
+  }
 }
 
 /*
- * The light counterpart. T092 owns the control that turns it on; what it owes
- * this file is a switch, not a palette.
+ * The light counterpart: the same vessel out of the water at noon. Paper that
+ * leans green rather than yellow, green-black ink, and the orange darkened
+ * until it reads as text on white.
+ *
+ * THE STEPS RUN THE OTHER WAY. In the dark theme a surface gets LIGHTER as it
+ * comes toward you; here the page and anything that floats are white, and the
+ * chrome around them is what carries the tint. The roles are the same (`bg` is
+ * where you read and type, `surface` frames it, `bg-deep` is the outermost
+ * rail), which is why no component needs to know which theme it is in.
  */
 .light {
-  --vessel-bg-rgb: 250 251 253;
-  --vessel-bg-deep-rgb: 255 255 255;
-  --vessel-surface-rgb: 255 255 255;
-  --vessel-raised-rgb: 248 250 252;
-  --vessel-elevated-rgb: 241 245 249;
+  --vessel-bg-deep-rgb: 227 234 229;
+  --vessel-bg-rgb: 255 255 255;
+  --vessel-surface-rgb: 244 247 245;
+  --vessel-raised-rgb: 234 240 236;
+  --vessel-elevated-rgb: 255 255 255;
 
-  --vessel-text-rgb: 15 23 32;
-  --vessel-dim-rgb: 71 85 105;
-  --vessel-muted-rgb: 100 116 139;
+  --vessel-text-rgb: 15 31 24;
+  --vessel-dim-rgb: 58 77 67;
+  --vessel-muted-rgb: 80 99 88;
 
-  /* Darkened from the dark theme's cyan: var(--vessel-accent) on white is a 1.5:1 contrast
-   * ratio and unreadable as text. This is the same hue at a legible lightness. */
-  --vessel-accent-rgb: 0 122 143;
-  --vessel-accent-2-rgb: 91 33 182;
+  --vessel-accent-rgb: 181 58 9;
+  --vessel-accent-2-rgb: 14 110 80;
   --vessel-on-accent-rgb: 255 255 255;
 
-  --vessel-ok-rgb: 4 120 87;
-  --vessel-warn-rgb: 180 83 9;
-  --vessel-danger-rgb: 185 28 28;
+  --vessel-ok-rgb: 16 104 50;
+  --vessel-warn-rgb: 133 86 6;
+  --vessel-danger-rgb: 185 17 58;
+  --vessel-on-danger-rgb: 255 255 255;
 
-  --vessel-border: rgb(15 23 32 / 0.1);
-  --vessel-border-strong: rgb(15 23 32 / 0.18);
-  --vessel-glow: rgb(var(--vessel-accent-rgb) / 0.12);
-  --vessel-glow-soft: rgb(var(--vessel-accent-rgb) / 0.06);
-  --vessel-selection: rgb(var(--vessel-accent-rgb) / 0.18);
+  --vessel-shadow-float: 0 12px 32px -10px rgb(15 31 24 / 0.28),
+    0 2px 6px rgb(15 31 24 / 0.1);
 }
 
 *::selection {
@@ -119,175 +156,46 @@
 }
 
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
-/* Scrollbar track */
 ::-webkit-scrollbar-track {
   background: transparent;
 }
-/* Scrollbar handle */
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgb(var(--vessel-text-rgb) / 0.14);
+  border: 2px solid transparent;
+  background-clip: padding-box;
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.14);
+  background: rgb(var(--vessel-text-rgb) / 0.28);
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 ::-webkit-scrollbar-corner {
   background: transparent;
 }
 
 :root {
-  /* Legacy triples, kept because a handful of gradients still read them. They
-   * follow the palette now instead of being a second opinion about it. */
-  --foreground-rgb: var(--vessel-text-rgb);
-  --background-start-rgb: var(--vessel-bg-rgb);
-  --background-end-rgb: var(--vessel-bg-rgb);
-  /* Overwritten at runtime by init-editor-theme.ts from the Monaco theme the
-   * user picked — these are the values before a theme has spoken. */
-  --toolbar-bg-primary: var(--vessel-surface);
-  --toolbar-bg-secondary: rgb(var(--vessel-surface-rgb) / 0.85);
-  --toolbar-foreground: var(--vessel-text);
-  --toolbar-accent: var(--vessel-accent);
-  --panel-text-accent: var(--vessel-text);
-  --panel-background: var(--vessel-surface);
-  --status-bar-text: var(--vessel-text);
+  /* Read by the title bar, and overwritten by nothing: kept as names so the
+   * workbench chrome states its intent rather than a surface step. */
+  --toolbar-bg-secondary: var(--vessel-bg-deep);
 
-  /* The workbench's chrome, in the palette's terms. These are not a second
-   * source of colour — every one of them resolves to a --vessel-* above. */
-  --vessel-panel-bg: var(--vessel-surface);
-  --vessel-panel-bg-2: var(--vessel-elevated);
-
-  /* IDE-specific tokens */
-  --ide-panel-header: rgb(var(--vessel-raised-rgb) / 0.9);
-  --ide-panel-border: rgb(255 255 255 / 0.06);
-  --ide-glass: rgb(var(--vessel-surface-rgb) / 0.7);
-  --ide-glass-border: rgb(255 255 255 / 0.08);
-  --ide-handle: rgb(255 255 255 / 0.06);
-  --ide-handle-hover: rgb(var(--vessel-accent-rgb) / 0.3);
-  --ide-handle-active: rgb(var(--vessel-accent-rgb) / 0.5);
-  --ide-glow-sm: 0 0 12px rgb(var(--vessel-accent-rgb) / 0.08);
-  --ide-glow-md: 0 0 24px rgb(var(--vessel-accent-rgb) / 0.12);
-  --ide-glow-lg: 0 0 40px rgb(var(--vessel-accent-rgb) / 0.15);
-}
-
-@layer utilities {
-  .text-balance {
-    text-wrap: balance;
-  }
-}
-
-@layer base {
-  :root {
-    /* The Vessel dark palette, as shadcn expects it: bare HSL channels. */
-    --background: 214 28% 5%;
-    --foreground: 210 40% 92%;
-    --card: 214 24% 8%;
-    --card-foreground: 210 40% 92%;
-    --popover: 214 24% 8%;
-    --popover-foreground: 210 40% 92%;
-    --primary: 186 100% 50%;
-    --primary-foreground: 214 28% 5%;
-    --secondary: 215 20% 11%;
-    --secondary-foreground: 210 40% 92%;
-    --muted: 215 20% 11%;
-    --muted-foreground: 215 8% 52%;
-    --accent: 215 20% 11%;
-    --accent-foreground: 186 100% 50%;
-    --destructive: 0 62.8% 50%;
-    --destructive-foreground: 210 40% 92%;
-    --border: 215 15% 12%;
-    --input: 215 20% 11%;
-    --ring: 186 100% 50%;
-    --chart-1: 186 100% 50%;
-    --chart-2: 160 60% 45%;
-    --chart-3: 215 20% 55%;
-    --chart-4: 280 65% 60%;
-    --chart-5: 160 84% 39%;
-    --radius: 0.75rem;
-  }
-  .dark {
-    /* The same values under .dark, so the class is a no-op rather than a jump. */
-    --background: 214 28% 5%;
-    --foreground: 210 40% 92%;
-    --card: 214 24% 8%;
-    --card-foreground: 210 40% 92%;
-    --popover: 214 24% 8%;
-    --popover-foreground: 210 40% 92%;
-    --primary: 186 100% 50%;
-    --primary-foreground: 214 28% 5%;
-    --secondary: 215 20% 11%;
-    --secondary-foreground: 210 40% 92%;
-    --muted: 215 20% 11%;
-    --muted-foreground: 215 8% 52%;
-    --accent: 215 20% 11%;
-    --accent-foreground: 186 100% 50%;
-    --destructive: 0 62.8% 50%;
-    --destructive-foreground: 210 40% 92%;
-    --border: 215 15% 12%;
-    --input: 215 20% 11%;
-    --ring: 186 100% 50%;
-    --chart-1: 186 100% 50%;
-    --chart-2: 160 60% 45%;
-    --chart-3: 215 20% 55%;
-    --chart-4: 280 65% 60%;
-    --chart-5: 160 84% 39%;
-  }
-  .dark-editor {
-    --accentBase: #0d1520;
-    --accentBgSubtle: #111927;
-    --accentBg: #0d2847;
-    --accentBgHover: #003362;
-    --accentBgActive: #004074;
-    --accentLine: #104d87;
-    --accentBorder: #205d9e;
-    --accentBorderHover: #2870bd;
-    --accentSolid: #0090ff;
-    --accentSolidHover: #3b9eff;
-    --accentText: #70b8ff;
-    --accentTextContrast: #c2e6ff;
-
-    --baseBase: var(--vessel-surface);
-    --baseBgSubtle: #111922;
-    --baseBg: var(--vessel-elevated);
-    --baseBgHover: #1c2330;
-    --baseBgActive: #252d3a;
-    --baseLine: #2d3748;
-    --baseBorder: #3d4a5c;
-    --baseBorderHover: #4d5e74;
-    --baseSolid: var(--vessel-text);
-    --baseSolidHover: #ffffff;
-    --baseText: var(--vessel-dim);
-    --baseTextContrast: var(--vessel-text);
-
-    --admonitionTipBg: #003848;
-    --admonitionTipBorder: #11809c;
-
-    --admonitionInfoBg: #1d3a24;
-    --admonitionInfoBorder: #3e7949;
-
-    --admonitionCautionBg: #3f2700;
-    --admonitionCautionBorder: #8f6424;
-
-    --admonitionDangerBg: #500f1c;
-    --admonitionDangerBorder: #b54548;
-
-    --admonitionNoteBg: #1c2330;
-    --admonitionNoteBorder: #3d4a5c;
-
-    color: var(--vessel-text);
-    --basePageBg: var(--vessel-surface);
-    background: var(--basePageBg);
-  }
+  /* IDE-specific tokens, every one of them a --vessel-* above. */
+  --ide-panel-border: var(--vessel-border);
+  --ide-handle: var(--vessel-border);
+  --ide-handle-hover: rgb(var(--vessel-accent-rgb) / 0.45);
+  --ide-handle-active: rgb(var(--vessel-accent-rgb) / 0.8);
 }
 
 @layer base {
   * {
     @apply border-border;
   }
+
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background text-foreground font-sans;
   }
 
   /* Ensure app fills viewport and prevents outer scroll; let panels handle their own scrollbars */
@@ -301,46 +209,229 @@
   body {
     overflow: hidden;
   }
+
+  /* Code is read character by character: no ligature gets to merge two. */
+  code,
+  kbd,
+  pre,
+  samp,
+  .font-mono,
+  .xterm {
+    font-variant-ligatures: none;
+  }
+
+  /* A FOCUS RING ON EVERY CONTROL, unless a component draws its own. `:where()`
+   * keeps the specificity at zero, so `outline-none` plus a ring utility on a
+   * primitive still wins without an `!important`.
+   *
+   * CONTROLS, NOT CONTAINERS. A dialog, a menu and a tab panel also take focus
+   * (`tabindex="-1"`, so a script can move it there), and a browser treats
+   * focus that arrives after a key press as `:focus-visible`. A bare
+   * `[tabindex]` here would therefore draw an orange box round the whole
+   * dialog every time one was opened from the keyboard. So the list is the
+   * things a person operates, plus anything deliberately put in the tab order
+   * with `tabindex="0"`. */
+  :where(
+      a,
+      button,
+      input,
+      select,
+      textarea,
+      summary,
+      [tabindex='0'],
+      [role='button'],
+      [role='tab'],
+      [role='switch'],
+      [role='checkbox'],
+      [role='radio'],
+      [role='option'],
+      [role='menuitem'],
+      [role='treeitem']
+    ):focus-visible {
+    outline: 2px solid var(--vessel-accent);
+    outline-offset: 2px;
+  }
 }
 
-/* ── IDE Glass & Glow Utilities ──────────────────────────────────────── */
-@layer utilities {
-  .ide-glass {
-    background: var(--ide-glass);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    border-color: var(--ide-glass-border);
+@layer components {
+  /*
+   * THE DISPLAY VOICE. Bricolage Grotesque, narrowed and heavy: the lettering
+   * on the hull. Used for headlines and the things that name a place — a page,
+   * a dialog, a workspace — and for nothing smaller than a heading.
+   */
+  .display {
+    font-family: var(--font-display), system-ui, sans-serif;
+    font-weight: 800;
+    font-stretch: 84%;
+    letter-spacing: -0.018em;
+    line-height: 1;
+    text-wrap: balance;
   }
 
-  .ide-panel-header {
+  /* The field label: sentence case, in the text face. Replaces the tracked-out
+   * capitals every form in the old design used. */
+  .field-label {
+    @apply block text-[0.8125rem] font-medium leading-5 text-vessel-dim;
+  }
+
+  /* The field: one definition for every text input that is not the primitive. */
+  .field {
+    @apply h-11 w-full rounded-xl border border-vessel-line-strong bg-vessel-bg px-3.5 text-sm text-vessel-text outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-vessel-muted disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .field:hover {
+    border-color: rgb(var(--vessel-text-rgb) / 0.34);
+  }
+  .field:focus-visible {
+    border-color: var(--vessel-accent);
+    box-shadow: 0 0 0 3px rgb(var(--vessel-accent-rgb) / 0.28);
+    outline: none;
+  }
+  textarea.field {
+    @apply h-auto py-2.5;
+  }
+
+  /*
+   * THE WORKBENCH'S VOCABULARY. Seven shapes, defined once, so that a tree
+   * row in the explorer and a result row in the search view are the same row
+   * and a menu opened from the title bar is the same menu as one opened from a
+   * tab. Selection is a tint of the ink, never the accent and never a border:
+   * the orange is kept for the primary action, focus, and the view you are in.
+   */
+
+  /* An icon you can press: toolbars, view headers, tab strips. */
+  .icon-btn {
+    @apply inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-vessel-muted transition-colors hover:bg-vessel-text/[0.09] hover:text-vessel-text disabled:pointer-events-none disabled:opacity-40;
+  }
+  .icon-btn[aria-pressed='true'],
+  .icon-btn[data-state='open'] {
+    @apply bg-vessel-text/[0.11] text-vessel-text;
+  }
+
+  /* The header of a view in the side bar or the panel. */
+  .view-header {
+    @apply flex h-9 shrink-0 items-center justify-between gap-2 border-b border-vessel-line bg-vessel-surface px-3 text-xs font-semibold text-vessel-dim;
+  }
+
+  /* A row in a tree or a list. */
+  .list-row {
+    @apply flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[0.8125rem] text-vessel-dim transition-colors hover:bg-vessel-text/[0.06] hover:text-vessel-text;
+  }
+  .list-row[aria-selected='true'],
+  .list-row[aria-current='true'],
+  .list-row[data-active='true'] {
+    @apply bg-vessel-text/[0.11] text-vessel-text;
+  }
+
+  /* A text field at chrome density (32px). Forms use `.field` (44px). */
+  .chrome-input {
+    @apply h-8 w-full rounded-lg border border-vessel-line-strong bg-vessel-bg px-2.5 text-[0.8125rem] text-vessel-text outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-vessel-muted disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .chrome-input:focus-visible {
+    border-color: var(--vessel-accent);
+    box-shadow: 0 0 0 2px rgb(var(--vessel-accent-rgb) / 0.3);
+  }
+
+  /* Anything that floats over the workbench: a menu, a popover, a palette. */
+  .menu-surface {
+    @apply rounded-xl border border-vessel-line-strong bg-vessel-elevated p-1.5 text-[0.8125rem] text-vessel-text shadow-float;
+  }
+  .menu-item {
+    @apply flex w-full cursor-default select-none items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[0.8125rem] text-vessel-text outline-none transition-colors hover:bg-vessel-text/[0.09] focus-visible:bg-vessel-text/[0.09] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-vessel-accent disabled:pointer-events-none disabled:opacity-50;
+  }
+
+  /* A small fact about something: a role, a mode, a count. */
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full bg-vessel-text/[0.09] px-2 py-0.5 text-[0.6875rem] font-medium leading-4 text-vessel-dim;
+  }
+
+  /* HOLD TO CONFIRM: the fill that crosses a `HoldButton` while it is held.
+   * It retracts quickly when let go and takes the whole hold to arrive. */
+  .hold-fill {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: rgb(var(--vessel-danger-rgb) / 0.3);
+    transform: scaleX(0);
+    transform-origin: left;
+    transition: transform 0.18s var(--vessel-ease);
+  }
+  [data-holding='true'] > .hold-fill {
+    transform: scaleX(1);
+    transition: transform var(--hold-ms, 900ms) linear;
+  }
+
+  /* A skeleton block. It sweeps rather than pulses, and stops when asked. */
+  .skeleton {
+    border-radius: 0.5rem;
     background: linear-gradient(
-      180deg,
-      rgba(22, 27, 34, 0.95) 0%,
-      rgba(13, 17, 23, 0.9) 100%
+      100deg,
+      rgb(var(--vessel-text-rgb) / 0.06) 30%,
+      rgb(var(--vessel-text-rgb) / 0.13) 50%,
+      rgb(var(--vessel-text-rgb) / 0.06) 70%
     );
+    background-size: 220% 100%;
+    animation: vessel-sweep 1.4s linear infinite;
+  }
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+
+  /* The panel header: a step up from the surface and a hairline under it. */
+  .ide-panel-header {
+    background: var(--vessel-surface);
     border-bottom: 1px solid var(--ide-panel-border);
-  }
-
-  .ide-glow-accent {
-    box-shadow: var(--ide-glow-sm);
-  }
-
-  .ide-border-subtle {
-    border-color: var(--ide-panel-border);
   }
 
   .ide-resize-handle {
     background: var(--ide-handle);
-    transition: background 0.2s ease, box-shadow 0.2s ease;
+    transition: background 0.15s ease;
   }
 
   .ide-resize-handle:hover {
     background: var(--ide-handle-hover);
-    box-shadow: 0 0 8px var(--vessel-glow);
   }
 
   .ide-resize-handle:active {
     background: var(--ide-handle-active);
+  }
+}
+
+/* BUTTON TO PROGRESS: the band of light that travels through a busy button. */
+.button-progress {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  /* The button's own text colour, so the band shows on an orange, a tinted
+   * and an outlined button alike, in both themes. */
+  background: linear-gradient(
+      100deg,
+      transparent 15%,
+      color-mix(in srgb, currentColor 30%, transparent) 50%,
+      transparent 85%
+    )
+    no-repeat;
+  background-size: 55% 100%;
+  animation: vessel-progress 1.15s var(--vessel-ease) infinite;
+}
+
+@keyframes vessel-progress {
+  from {
+    background-position: -120% 0;
+  }
+  to {
+    background-position: 320% 0;
+  }
+}
+
+@keyframes vessel-sweep {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -120% 0;
   }
 }
 
@@ -354,17 +445,110 @@
   }
 }
 
+/*
+ * REDUCED MOTION. Everything that moves in this interface moves because a
+ * person did something, and all of it is decoration on top of a state change
+ * that has already happened — so when the system asks for less motion, every
+ * animation and transition collapses to its end state. `motion` components are
+ * covered separately by `<MotionConfig reducedMotion="user">` in the root
+ * layout, because their springs run in JavaScript and never see this rule.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  /* Three things that carry MEANING in their motion, and so cannot simply be
+   * collapsed to their end state. */
+
+  /* The spinner's bars are a rotating fade; frozen at the end of a cycle
+   * they are nearly invisible, and a loading screen would look blank. */
+  .animate-spinner {
+    animation: none !important;
+    opacity: 0.6 !important;
+  }
+
+  /* A busy button shows a still tint instead of a band that would otherwise
+   * be parked off its edge. */
+  .button-progress {
+    animation: none !important;
+    background: color-mix(in srgb, currentColor 14%, transparent) !important;
+  }
+
+  /* Hold to confirm: the fill is the only picture of how long is left. It is
+   * a bar growing, not movement across the screen, so it keeps its time. */
+  [data-holding='true'] > .hold-fill {
+    transition-duration: var(--hold-ms, 900ms) !important;
+  }
+}
+
+@layer base {
+  /* The notepad's MDXEditor reads a scale of its own. This is that scale, in
+   * the palette's terms, so the editor follows the theme with everything else. */
+  .dark-editor {
+    --accentBase: var(--vessel-surface);
+    --accentBgSubtle: rgb(var(--vessel-accent-rgb) / 0.08);
+    --accentBg: rgb(var(--vessel-accent-rgb) / 0.14);
+    --accentBgHover: rgb(var(--vessel-accent-rgb) / 0.2);
+    --accentBgActive: rgb(var(--vessel-accent-rgb) / 0.26);
+    --accentLine: rgb(var(--vessel-accent-rgb) / 0.4);
+    --accentBorder: rgb(var(--vessel-accent-rgb) / 0.55);
+    --accentBorderHover: rgb(var(--vessel-accent-rgb) / 0.7);
+    --accentSolid: var(--vessel-accent);
+    --accentSolidHover: var(--vessel-accent);
+    --accentText: var(--vessel-accent);
+    --accentTextContrast: var(--vessel-text);
+
+    --baseBase: var(--vessel-surface);
+    --baseBgSubtle: var(--vessel-raised);
+    --baseBg: var(--vessel-elevated);
+    --baseBgHover: rgb(var(--vessel-text-rgb) / 0.1);
+    --baseBgActive: rgb(var(--vessel-text-rgb) / 0.14);
+    --baseLine: var(--vessel-border);
+    --baseBorder: var(--vessel-border-strong);
+    --baseBorderHover: rgb(var(--vessel-text-rgb) / 0.32);
+    --baseSolid: var(--vessel-text);
+    --baseSolidHover: var(--vessel-text);
+    --baseText: var(--vessel-dim);
+    --baseTextContrast: var(--vessel-text);
+
+    --admonitionTipBg: rgb(var(--vessel-accent-2-rgb) / 0.12);
+    --admonitionTipBorder: rgb(var(--vessel-accent-2-rgb) / 0.5);
+
+    --admonitionInfoBg: rgb(var(--vessel-ok-rgb) / 0.12);
+    --admonitionInfoBorder: rgb(var(--vessel-ok-rgb) / 0.5);
+
+    --admonitionCautionBg: rgb(var(--vessel-warn-rgb) / 0.12);
+    --admonitionCautionBorder: rgb(var(--vessel-warn-rgb) / 0.5);
+
+    --admonitionDangerBg: rgb(var(--vessel-danger-rgb) / 0.12);
+    --admonitionDangerBorder: rgb(var(--vessel-danger-rgb) / 0.5);
+
+    --admonitionNoteBg: var(--vessel-raised);
+    --admonitionNoteBorder: var(--vessel-border-strong);
+
+    color: var(--vessel-text);
+    --basePageBg: var(--vessel-surface);
+    background: var(--basePageBg);
+  }
+}
+
 .mdxeditor-diff-source-wrapper > div._markdownParseError_uazmk_1211 {
   @apply !h-fit;
 }
 
 ._dialogOverlay_uazmk_871 {
-  @apply bg-black/60;
+  @apply bg-vessel-bg-deep/75;
 }
 
-/* ── MDXEditor Notepad – Force bright text & icons ─────────────────── */
+/* ── MDXEditor Notepad – the palette, imposed ─────────────────── */
 
-/* Content area: force white text so notes are readable */
+/* Content area: the palette's ink, so notes are readable */
 .dark-editor [contenteditable="true"],
 .dark-editor [contenteditable="true"] * {
   color: var(--vessel-text) !important;
@@ -376,7 +560,7 @@
 .dark-editor [contenteditable="true"] h4,
 .dark-editor [contenteditable="true"] h5,
 .dark-editor [contenteditable="true"] h6 {
-  color: #ffffff !important;
+  color: var(--vessel-text) !important;
 }
 
 .dark-editor [contenteditable="true"] a {
@@ -385,15 +569,15 @@
 
 .dark-editor [contenteditable="true"] code {
   color: var(--vessel-accent-2) !important;
-  background: rgba(255, 255, 255, 0.06) !important;
-  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  background: rgb(var(--vessel-text-rgb) / 0.06) !important;
+  border: 1px solid rgb(var(--vessel-text-rgb) / 0.1) !important;
   border-radius: 4px !important;
   padding: 1px 5px !important;
 }
 
 .dark-editor [contenteditable="true"] blockquote {
   color: var(--vessel-muted) !important;
-  border-left-color: rgba(255, 255, 255, 0.15) !important;
+  border-left-color: rgb(var(--vessel-text-rgb) / 0.15) !important;
 }
 
 .dark-editor [contenteditable="true"] [data-placeholder]::before {
@@ -403,7 +587,7 @@
 /* Toolbar: force all buttons and icons to be bright */
 .dark-editor [role="toolbar"] {
   background: var(--vessel-surface) !important;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+  border-bottom: 1px solid rgb(var(--vessel-text-rgb) / 0.06) !important;
   opacity: 1 !important;
   mix-blend-mode: normal !important;
   filter: none !important;
@@ -428,7 +612,7 @@
 .dark-editor [role="toolbar"] button:hover,
 .dark-editor [role="toolbar"] [role="button"]:hover {
   color: var(--vessel-text) !important;
-  background: rgba(255, 255, 255, 0.08) !important;
+  background: rgb(var(--vessel-text-rgb) / 0.08) !important;
 }
 
 .dark-editor [role="toolbar"] button svg,
@@ -482,7 +666,7 @@
 
 .dark-editor [role="toolbar"] button[data-state="on"],
 .dark-editor [role="toolbar"] [role="button"][data-state="on"] {
-  background: rgba(0, 229, 255, 0.12) !important;
+  background: rgb(var(--vessel-accent-rgb) / 0.16) !important;
   color: var(--vessel-accent) !important;
 }
 
@@ -494,7 +678,7 @@
 
 /* Toolbar separator */
 .dark-editor [role="toolbar"] [role="separator"] {
-  background: rgba(255, 255, 255, 0.08) !important;
+  background: rgb(var(--vessel-text-rgb) / 0.08) !important;
 }
 
 /* Toolbar select/dropdown */
@@ -503,7 +687,7 @@
 .dark-editor [role="toolbar"] button[aria-haspopup] {
   color: var(--vessel-dim) !important;
   background: var(--vessel-elevated) !important;
-  border-color: rgba(255, 255, 255, 0.1) !important;
+  border-color: rgb(var(--vessel-text-rgb) / 0.1) !important;
   opacity: 1 !important;
 }
 
@@ -521,7 +705,7 @@
 .dark-editor [class*="toolbarRoot"],
 .dark-editor [class*="toolbar-root"] {
   background: var(--vessel-surface) !important;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+  border-bottom: 1px solid rgb(var(--vessel-text-rgb) / 0.06) !important;
 }
 
 .dark-editor [class*="toolbarButton"],
@@ -535,7 +719,7 @@
   stroke: currentColor !important;
   opacity: 1 !important;
   background: transparent !important;
-  border-color: rgba(255, 255, 255, 0.1) !important;
+  border-color: rgb(var(--vessel-text-rgb) / 0.1) !important;
 }
 
 /* Nuke any dimming/opacity on toolbar SVGs and paths */
@@ -557,7 +741,7 @@
 .dark-editor [class*="toolbarToggle"]:hover,
 .dark-editor [class*="toolbarButtonSelectTrigger"]:hover,
 .dark-editor [class*="selectTrigger"]:hover {
-  background: rgba(255, 255, 255, 0.08) !important;
+  background: rgb(var(--vessel-text-rgb) / 0.08) !important;
   color: var(--vessel-text) !important;
 }
 
@@ -574,8 +758,8 @@
 /* Popups and dialogs */
 .mdxeditor-popup-container > div {
   background: var(--vessel-elevated) !important;
-  border: 1px solid rgba(255, 255, 255, 0.1) !important;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4) !important;
+  border: 1px solid rgb(var(--vessel-text-rgb) / 0.1) !important;
+  box-shadow: var(--vessel-shadow-float) !important;
 }
 
 .mdxeditor-popup-container div {
@@ -589,7 +773,7 @@
 .mdxeditor-popup-container textarea {
   background: var(--vessel-surface) !important;
   color: var(--vessel-text) !important;
-  border-color: rgba(255, 255, 255, 0.1) !important;
+  border-color: rgb(var(--vessel-text-rgb) / 0.1) !important;
 }
 
 ._primaryButton_uazmk_506 {
@@ -597,7 +781,7 @@
 }
 
 ._secondaryButton_uazmk_507 {
-  @apply !bg-vessel-elevated !text-vessel-text !cursor-pointer !border-0 !border !border-white/10 !transition-all hover:brightness-110;
+  @apply !bg-vessel-elevated !text-vessel-text !cursor-pointer !border-0 !border !border-vessel-line !transition-all hover:brightness-110;
 }
 
 ._imageWrapper_uazmk_922 ._editImageToolbar_uazmk_935 {
@@ -605,7 +789,7 @@
 }
 
 ._toolbarButton_uazmk_237 {
-  @apply hover:!bg-white/10 !cursor-pointer !transition-all !text-vessel-text;
+  @apply hover:!bg-vessel-text/10 !cursor-pointer !transition-all !text-vessel-text;
 }
 
 ._toolbarButton_uazmk_237 svg {
@@ -613,7 +797,7 @@
 }
 
 ._toolbarToggleItem_uazmk_206 {
-  @apply hover:!bg-white/10 !cursor-pointer !transition-all !text-vessel-text;
+  @apply hover:!bg-vessel-text/10 !cursor-pointer !transition-all !text-vessel-text;
 }
 
 ._toolbarToggleItem_uazmk_206 svg {
@@ -649,7 +833,7 @@
 }
 
 ._selectTrigger_uazmk_307 {
-  @apply !rounded-md !bg-vessel-elevated !text-vessel-dim !border-white/10;
+  @apply !rounded-md !bg-vessel-elevated !text-vessel-dim !border-vessel-line;
 }
 
 ._toolbarButtonSelectTrigger_uazmk_306 {
@@ -657,7 +841,7 @@
 }
 
 .mdxeditor-popup-container > div {
-  @apply !shadow-lg !bg-vessel-elevated !border !border-white/10;
+  @apply !shadow-float !bg-vessel-elevated !border !border-vessel-line;
 }
 
 .mdxeditor-popup-container div {
@@ -681,7 +865,7 @@
 }
 
 ._codeMirrorToolbar_uazmk_408 > button {
-  @apply hover:bg-white/10 rounded p-1 hover:transition-all;
+  @apply hover:bg-vessel-text/10 rounded p-1 hover:transition-all;
 }
 
 ._codeMirrorToolbar_uazmk_408
@@ -707,11 +891,7 @@
 }
 
 .cm-activeLineGutter {
-  @apply !bg-white/5;
-}
-
-.mdxeditor-source-editor > .cm-editor {
-  @apply bg-white;
+  @apply !bg-vessel-text/5;
 }
 
 .mdxeditor-source-editor .cm-gutterElement {
@@ -719,11 +899,11 @@
 }
 
 .mdxeditor-source-editor .cm-activeLineGutter {
-  @apply !bg-black/10;
+  @apply !bg-vessel-text/5;
 }
 
 ._tableColumnEditorTrigger_uazmk_743 {
-  @apply hover:!bg-white/10 !cursor-pointer !p-0 align-middle !transition-all;
+  @apply hover:!bg-vessel-text/10 !cursor-pointer !p-0 align-middle !transition-all;
 }
 
 ._tableToolsColumn_uazmk_821 {
@@ -763,7 +943,7 @@
 }
 
 ._linkDialogPopoverContent_uazmk_600 > button {
-  @apply hover:!bg-white/10 !transition-all;
+  @apply hover:!bg-vessel-text/10 !transition-all;
 }
 
 ._linkDialogPreviewAnchor_uazmk_653 {
@@ -771,7 +951,7 @@
 }
 
 ._tableColumnEditorToolbar_uazmk_789 button:not([data-state='on']) {
-  @apply hover:!bg-white/10 !transition-all;
+  @apply hover:!bg-vessel-text/10 !transition-all;
 }
 
 ._linkDialogPreviewAnchor_uazmk_653 {
