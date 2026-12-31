@@ -74,3 +74,13 @@ export function verificationStatus(ev: AstraEvent): { phase: string; text: strin
         : `Checking its work — ${what} failed, fixing it`;
   return { phase: VERIFY_STATUS_PHASE, text };
 }
+
+/**
+ * The gate STARTING, so the panel is not silent for the length of a build.
+ * Check names only, as above; anything else on the event stays here.
+ */
+export function verifyStartedStatus(ev: AstraEvent): { phase: string; text: string } {
+  const raw = ev.properties['checks'];
+  const names = Array.isArray(raw) ? raw.filter((c): c is string => typeof c === 'string').map((c) => c.slice(0, 60)) : [];
+  return { phase: VERIFY_STATUS_PHASE, text: `Checking its work — running ${names.length > 0 ? names.join(', ') : 'its checks'}` };
+}

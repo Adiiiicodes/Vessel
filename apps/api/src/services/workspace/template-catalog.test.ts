@@ -120,6 +120,13 @@ describe('routeBrief', () => {
     expect(routeBrief('lots of animation, please').reason).toBe('motion-words');
   });
 
+  it('keeps a data brief on web-blank when the deployment has no database', () => {
+    expect(routeBrief('a CRUD app for tracking inventory', undefined, { databaseAvailable: false })).toEqual({
+      template: 'web-blank',
+      reason: 'data-words-no-db',
+    });
+  });
+
   it('sends data, CRUD and admin language to web-crud-db', () => {
     expect(pickTemplateForBrief('a CRUD app for tracking inventory')).toBe('web-crud-db');
     expect(pickTemplateForBrief('an admin panel for our orders')).toBe('web-crud-db');

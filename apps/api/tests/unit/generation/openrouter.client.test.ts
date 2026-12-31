@@ -429,7 +429,7 @@ function lastRequestBody(): Record<string, unknown> {
 }
 
 describe('chatCompletions — OpenRouter provider pinning', () => {
-  it('pins a deepseek side call to deepseek->streamlake with fallbacks OFF', async () => {
+  it('pins a deepseek side call (v4-pro) to SiliconFlow then DeepInfra with fallbacks OFF', async () => {
     mockFetchReturning({
       status: 200,
       _json: { choices: [{ message: { content: 'ok' } }] },
@@ -437,7 +437,7 @@ describe('chatCompletions — OpenRouter provider pinning', () => {
     await chatCompletions(baseChatRequest({ model: 'deepseek/deepseek-v4-pro' }));
 
     expect(lastRequestBody()['provider']).toEqual({
-      order: ['deepseek', 'streamlake'],
+      order: ['siliconflow/fp8', 'deepinfra/fp8'],
       allow_fallbacks: false,
     });
   });

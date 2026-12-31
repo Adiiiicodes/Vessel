@@ -163,6 +163,8 @@ export interface WorkspaceServiceDeps {
   redis: CreateLimiterRedis;
   log: Logger;
   pipeline: WorkspaceProvisioner;
+  /** False when Neon is not configured, so a brief is not routed to a template that needs a database. Absent ⇒ true. */
+  databaseAvailable?: boolean | undefined;
 }
 
 export interface CreateWorkspaceInput {
@@ -567,7 +569,7 @@ export class WorkspaceService {
         }
         template = input.template;
       } else {
-        const routed = routeBrief(brief, input.target);
+        const routed = routeBrief(brief, input.target, { databaseAvailable: this.deps.databaseAvailable !== false });
         this.deps.log.info(
           { reason: routed.reason, template: routed.template, target: input.target ?? null },
           'workspace_brief_routed',

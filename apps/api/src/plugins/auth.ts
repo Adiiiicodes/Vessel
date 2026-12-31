@@ -11,10 +11,13 @@ import fp from 'fastify-plugin';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { UnauthorizedError, createUserId } from '@vessel/shared';
 import { verifyAccessToken } from '../utils/access-token.util.js';
+import { INJECT_HEADER, INJECT_USER_HEADER, isInjectCredential } from '../utils/inject-auth.util.js';
 import {
   isTokenIssuedBeforeEpoch,
   userEpochKey,
 } from '../utils/token-epoch.util.js';
+
+export { injectAsUser } from '../utils/inject-auth.util.js';
 
 async function authPlugin(fastify: FastifyInstance): Promise<void> {
   /**
@@ -22,6 +25,12 @@ async function authPlugin(fastify: FastifyInstance): Promise<void> {
    * Verifies JWT and decorates request.userId
    */
   const authenticate = async (request: FastifyRequest, _reply: FastifyReply): Promise<void> => {
+    const injectedUser = request.headers[INJECT_USER_HEADER];
+    if (isInjectCredential(request.headers[INJECT_HEADER]) && typeof injectedUser === 'string' && injectedUser) {
+      request.userId = createUserId(injectedUser);
+      return;
+    }
+
     const authHeader = request.headers.authorization;
 
     if (!authHeader || !authHeader.startsWith('Bearer ')) {

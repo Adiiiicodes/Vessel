@@ -2,8 +2,9 @@
 // socket, with a scripted provider. This is the swap's contract test: if the API and the harness stop agreeing about a
 // route, an event or a credential, it fails here rather than in a container.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildOpencodeConfig } from '../../../apps/api/src/services/controller/opencode-config.js';
 import { OpencodeClient } from '../../../apps/api/src/services/controller/opencode-client.js';
 import { runAstraOverHttp } from '../../../apps/api/src/services/controller/session.js';
@@ -11,6 +12,18 @@ import { WRITE_PROGRESS_TOOLS } from '../../../apps/api/src/services/controller/
 import { agentPassword, configureAgentAuth } from '../../../apps/api/src/utils/agent-auth.util.js';
 import { buildServer } from '../src/server/index.js';
 import { chatSse, makeRig, sseResponse, tempDir, until, type ChatSpec, type Rig } from '../src/session/__fixtures__/rig.js';
+
+// The API client hands its long-turn calls an Agent from the `undici` PACKAGE (6.x) as `dispatcher`. Node's built-in fetch
+// only accepts that while it bundles undici 6 too (Node 20/22, what the API image runs); from Node 24 it rejects the old
+// handler API ("invalid onError method") before a byte is sent. Route those calls through the package's own fetch so this
+// test runs on any local Node. ponytail: drop once apps/api moves to undici >= 7 or stops passing a package dispatcher.
+const undiciFetch = (createRequire(path.join(import.meta.dirname, '../../../apps/api/package.json'))('undici') as { fetch: typeof fetch }).fetch;
+const nativeFetch = globalThis.fetch;
+beforeAll(() => {
+  vi.stubGlobal('fetch', ((input: Parameters<typeof fetch>[0], init?: RequestInit & { dispatcher?: unknown }) =>
+    (init?.dispatcher ? undiciFetch : nativeFetch)(input, init)) as typeof fetch);
+});
+afterAll(() => vi.unstubAllGlobals());
 
 let rig: Rig | undefined;
 afterEach(async () => {
@@ -128,10 +141,13 @@ describe("Vessel's turn driver on this harness", { timeout: 60_000 }, () => {
     expect(readFileSync(path.join(work, 'a.ts'), 'utf8')).toBe('fine\n');
     expect(result.verification.verify).toMatchObject({ runs: 2, passed: 1, failed: 1, giveUps: 0, failedChecks: ['typecheck'] });
     const statuses = stream.filter((e) => e.name === 'status').map((e) => e.data);
-    expect(statuses).toHaveLength(2);
-    expect(statuses[0]).toMatchObject({ phase: 'verifying' });
-    expect(String(statuses[0]?.['text'])).toContain('typecheck failed');
-    expect(String(statuses[1]?.['text'])).toContain('no problems found');
+    // each round shows its start (so the panel is not silent for a build) and then its verdict
+    expect(statuses).toHaveLength(4);
+    for (const s of statuses) expect(s).toMatchObject({ phase: 'verifying' });
+    expect(String(statuses[0]?.['text'])).toContain('running typecheck');
+    expect(String(statuses[1]?.['text'])).toContain('typecheck failed');
+    expect(String(statuses[2]?.['text'])).toContain('running typecheck');
+    expect(String(statuses[3]?.['text'])).toContain('no problems found');
     // the compiler output went to the model, not to the panel
     expect(JSON.stringify(stream.filter((e) => e.name === 'status' || e.name === 'log'))).not.toContain('TS9999');
   });

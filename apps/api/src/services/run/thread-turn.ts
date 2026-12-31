@@ -83,6 +83,9 @@ export type {
   TurnFrameWriter,
 } from './thread-turn.types.js';
 
+/** Narrows a write turn's in-turn verify gate to typecheck; see the push in `runThreadTurn`. */
+export const THREAD_VERIFY_PLAN = '<astra_verify_plan>{"v":1,"only":["typecheck"]}</astra_verify_plan>';
+
 /**
  * Drive one turn of a thread.
  *
@@ -487,6 +490,15 @@ export async function runThreadTurn(
         contextBlocks.push(brief);
       }
     }
+
+    // ponytail: thread turns narrow the in-turn verify gate to typecheck; the
+    // post-turn phase sweeps every page on live next dev instead of paying for
+    // a ~140-300 s `next build` per edit. Prod-only failures (Suspense,
+    // prerender) surface at the next full build. The tag and shape are
+    // `VERIFY_PLAN_TAG` / `parseVerifyPlan` in packages/astra/src/guard/acceptance.ts
+    // (the api does not depend on astra). It rides only in the rendered prompt:
+    // the thread's stored user message is the route's raw `prompt`.
+    if (arms.postTurnChecks) contextBlocks.push(THREAD_VERIFY_PLAN);
 
     // The pages the workspace declares NOW, for the no-regression check after
     // the turn. Only for a turn that can change files, and before it does.

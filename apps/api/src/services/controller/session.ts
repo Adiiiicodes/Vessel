@@ -54,11 +54,11 @@ import {
   isAbortMessage,
 } from './event-map.js';
 import { mapAgentEventToStream, STREAM_COST_UPDATE, STREAM_ENGINE, STREAM_STATUS } from './stream-map.js';
-import { emptyVerification, foldVerificationEvent, isVerificationEvent, verificationStatus } from './verification.js';
+import { emptyVerification, foldVerificationEvent, isVerificationEvent, verificationStatus, verifyStartedStatus } from './verification.js';
 import { contextTokensFromCalls } from './context-size.js';
 import { renderRequestAnchor } from './request-anchor.js';
 import { classifyProviderFailure, providerFailure, type ProviderFailureKind } from './provider-failure.js';
-import { TurnLiveness, isVerifyLivenessEvent } from './turn-liveness.js';
+import { TurnLiveness, isVerifyLivenessEvent, VERIFY_STARTED } from './turn-liveness.js';
 import { SpendWatchdog, priceTokens, rateFor, DEFAULT_PERMISSION_ASK_MS } from './spend-watchdog.js';
 import {
   parsePermissionAsk,
@@ -1158,8 +1158,19 @@ export async function runAstraOverHttp(spec: AstraRunSpec, deps: RunAstraDeps = 
         typeof evSid !== 'string' || turnSessions.has(evSid),
       );
     // A re-delivery is metered and relayed NOWHERE; the gate's liveness events
-    // are consumed above and are not a frame any map translates.
-    if (redelivered || isVerifyLivenessEvent(ev)) return;
+    // are consumed above and are not a frame any map translates — except the
+    // driven session's `started`, which says what the panel is waiting on.
+    if (redelivered) return;
+    if (isVerifyLivenessEvent(ev)) {
+      if (ev.type === VERIFY_STARTED && evSid === sessionId) {
+        try {
+          spec.onStream?.(STREAM_STATUS, verifyStartedStatus(ev));
+        } catch (err) {
+          log?.warn?.({ err }, 'agent: event relay error (non-fatal)');
+        }
+      }
+      return;
+    }
     // The verify gate's verdict on a round, consumed either way: it is not a
     // frame any map translates. Folded for the DRIVEN session only — not its
     // subagents, though their gates count as liveness above. A subagent that

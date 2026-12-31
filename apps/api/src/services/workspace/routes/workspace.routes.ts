@@ -25,6 +25,8 @@
 // workspace.service.ts (`begin`) for the argument, and the route below for the
 // two things that had to move to make it safe.
 
+import { injectAsUser } from '../../../utils/inject-auth.util.js';
+import { neonConfigured } from '../template-catalog.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { hasWorkspaceAccess } from '../../team/membership.js';
 import { WorkspaceRepository } from '../workspace.repository.js';
@@ -59,6 +61,9 @@ export async function workspaceRoutes(fastify: FastifyInstance): Promise<void> {
     redis: fastify.redis,
     log: fastify.log,
     pipeline: fastify.sandboxPipeline,
+    // Mirrors NeonClient.provisionForApp: without a key and a project or org, it hands back a stub DSN.
+    databaseAvailable:
+      neonConfigured(fastify.config?.neon),
   });
 
   /**
@@ -66,14 +71,14 @@ export async function workspaceRoutes(fastify: FastifyInstance): Promise<void> {
    *
    * `inject` and not `fetch`: the turn has to run as the user who asked for the
    * workspace — that is what `hasWorkspaceAccess` inside the turns handler
-   * checks — and the only credential this process holds for them is the Bearer
-   * on the request in hand. Forwarding it through the real routing stack means
+   * checks. It carries `injectAsUser(userId)`, an in-process credential, not the
+   * caller's Bearer: that token can expire during the boot. Going through the real routing stack means
    * the first turn goes through the SAME guard, the same schema and the same
    * `runThreadTurn` as every later turn, without this module importing a line
    * of T097's internals or opening a second, unauthenticated way in.
    */
   const firstRunStarter =
-    (authorization: string | undefined): FirstRunStarter =>
+    (userId: string): FirstRunStarter =>
     async ({ threadId, prompt }): Promise<FirstRunOutcome> => {
       if (!fastify.hasRoute({ method: 'POST', url: TURNS_ROUTE })) {
         return { status: 'deferred', detail: `${TURNS_ROUTE} is not registered` };
@@ -84,7 +89,10 @@ export async function workspaceRoutes(fastify: FastifyInstance): Promise<void> {
           url: `/threads/${threadId}/turns`,
           headers: {
             'content-type': 'application/json',
-            ...(authorization ? { authorization } : {}),
+            // As the user, by an in-process credential: their own Bearer can
+            // expire during a boot that takes minutes (a 401 here meant the
+            // brief silently never started).
+            ...injectAsUser(userId),
           },
           payload: { prompt, intent: 'build' },
         });
@@ -119,9 +127,9 @@ export async function workspaceRoutes(fastify: FastifyInstance): Promise<void> {
   // anything for the client to be protected from.
   //
   // TWO THINGS MOVE ACROSS THE RESPONSE and both are captured before it is
-  // sent. The `authorization` header, because Fastify may recycle `request`
-  // once the reply is flushed and the first turn has to be injected as the
-  // caller (see `firstRunStarter`); and the logger, taken off `fastify` rather
+  // sent. The user id, because Fastify may recycle `request` once the reply is
+  // flushed and the first turn has to be injected as the caller (see
+  // `firstRunStarter`); and the logger, taken off `fastify` rather
   // than `request`, because a request-scoped logger outliving its request is
   // exactly the kind of thing that works until it does not.
   //
@@ -143,7 +151,6 @@ export async function workspaceRoutes(fastify: FastifyInstance): Promise<void> {
     async (request, reply) => {
       const userId = request.userId!;
       const body = request.body;
-      const authorization = request.headers.authorization;
       try {
         const begun = await service.begin({
           userId,
@@ -161,9 +168,8 @@ export async function workspaceRoutes(fastify: FastifyInstance): Promise<void> {
             userId,
             // A brief, or an import that came with one. `provision` decides
             // whether there is a prompt at all; this only decides whether it has
-            // anything to start it WITH — and it needs the caller's own Bearer,
-            // captured above the response.
-            ...(begun.plan.brief ? { startFirstRun: firstRunStarter(authorization) } : {}),
+            // anything to start it WITH: the caller's id, captured above the response.
+            ...(begun.plan.brief ? { startFirstRun: firstRunStarter(userId) } : {}),
           })
           .then((result) => {
             fastify.log.info(

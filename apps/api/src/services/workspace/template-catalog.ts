@@ -315,7 +315,7 @@ const matchesAny = (text: string, words: readonly string[]): boolean =>
 export interface BriefRouting {
   template: TemplateId;
   /** Which rule fired. Logged, and returned so a caller can explain the choice. */
-  reason: 'target' | 'mobile-words' | 'motion-words' | 'data-words' | 'default';
+  reason: 'target' | 'mobile-words' | 'motion-words' | 'data-words' | 'data-words-no-db' | 'default';
 }
 
 /**
@@ -324,7 +324,11 @@ export interface BriefRouting {
  * `target` is the user's explicit answer to the one question the keywords are
  * guessing at, so it wins outright when it is given.
  */
-export function routeBrief(brief: string, target?: WorkspaceTarget): BriefRouting {
+export function routeBrief(
+  brief: string,
+  target?: WorkspaceTarget,
+  opts: { databaseAvailable?: boolean } = {},
+): BriefRouting {
   if (target === 'mobile' || target === 'both') {
     return { template: 'mobile-expo', reason: 'target' };
   }
@@ -341,6 +345,9 @@ export function routeBrief(brief: string, target?: WorkspaceTarget): BriefRoutin
     return { template: 'web-experience', reason: 'motion-words' };
   }
   if (matchesAny(text, DATA_WORDS)) {
+    // No Neon on this deployment ⇒ web-crud-db's `getDb` throws on every save,
+    // so a data brief starts from web-blank and the agent picks its own storage.
+    if (opts.databaseAvailable === false) return { template: 'web-blank', reason: 'data-words-no-db' };
     return { template: 'web-crud-db', reason: 'data-words' };
   }
   return { template: 'web-blank', reason: 'default' };
@@ -367,4 +374,16 @@ export function titleFromBrief(brief: string, max = 60): string {
   const cut = source.slice(0, max);
   const lastSpace = cut.lastIndexOf(' ');
   return (lastSpace > 20 ? cut.slice(0, lastSpace) : cut).trimEnd();
+}
+
+/**
+ * Whether Neon can hand out a real database. Mirrors NeonClient.provisionForApp: without a key and a
+ * project or org it returns a stub DSN. No config at all (tests building a bare app) ⇒ undefined, which
+ * WorkspaceService treats as available, keeping the old routing.
+ */
+export function neonConfigured(
+  neon: { apiKey: string; projectId: string; orgId: string } | undefined,
+): boolean | undefined {
+  if (!neon) return undefined;
+  return neon.apiKey.length > 0 && (neon.projectId.length > 0 || neon.orgId.length > 0);
 }

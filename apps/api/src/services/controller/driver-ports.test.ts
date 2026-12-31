@@ -139,6 +139,8 @@ describe('verification tally', () => {
         fakeClient([
           [
             step(1000),
+            verify({ sessionID: SES, checks: ['typecheck', 'build:verify'], budgetMs: 1 }, 'astra.verify.started'),
+            verify({ sessionID: 'ses_other', checks: ['typecheck'] }, 'astra.verify.started'),
             verify({ sessionID: SES, passed: false, check: 'typecheck', round: 0, giveUp: false, autofix: { resolved: 0, reverted: 0 } }),
             step(1200),
             verify({ sessionID: SES, passed: true, round: 1, giveUp: false, autofix: { resolved: 0, reverted: 0 } }),
@@ -149,6 +151,7 @@ describe('verification tally', () => {
     expect(res.outcome).toBe('completed');
     expect(res.verification.verify).toMatchObject({ runs: 2, passed: 1, failed: 1, maxRound: 1, failedChecks: ['typecheck'] });
     expect(r.stream.filter((f) => f.name === 'status').map((f) => f.data)).toEqual([
+      { phase: 'verifying', text: 'Checking its work — running typecheck, build:verify' },
       { phase: 'verifying', text: 'Checking its work — typecheck failed, fixing it' },
       { phase: 'verifying', text: 'Checked its work — no problems found' },
     ]);

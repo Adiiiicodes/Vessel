@@ -32,6 +32,7 @@
 // owner, and the fact that no Bearer is required. What did: `template` now
 // accepts any of the six in the catalogue.
 
+import { neonConfigured } from '../workspace/template-catalog.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { signPreviewToken } from '../../utils/preview-token.util.js';
 import {
@@ -72,6 +73,9 @@ export async function devRoutes(fastify: FastifyInstance): Promise<void> {
     redis: fastify.redis,
     log: fastify.log,
     pipeline: fastify.sandboxPipeline,
+    // Mirrors NeonClient.provisionForApp: without a key and a project or org, it hands back a stub DSN.
+    databaseAvailable:
+      neonConfigured(fastify.config?.neon),
   });
 
   fastify.post(

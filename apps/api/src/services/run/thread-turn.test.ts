@@ -7,7 +7,7 @@
 // guardrails, and the guardrails are the part with incidents behind them.
 
 import { describe, it, expect, vi } from 'vitest';
-import { runThreadTurn, classifyTurn, type ThreadTurnInput } from './thread-turn.js';
+import { runThreadTurn, classifyTurn, THREAD_VERIFY_PLAN, type ThreadTurnInput } from './thread-turn.js';
 import {
   budgetsForIntent,
   TURN_ARMS,
@@ -112,8 +112,18 @@ describe('one agent session per thread', () => {
     expect(out.resumedSession).toBe(true);
     expect(h.drivenSpecs[0]?.['resumeSessionId']).toBe('ses_new');
     expect(h.drivenSpecs[0]?.['prompt']).toBe(
-      'change the footer you just added to say Built with Vessel',
+      `${THREAD_VERIFY_PLAN}\n\nchange the footer you just added to say Built with Vessel`,
     );
+  });
+
+  it('narrows the verify gate to typecheck on a build turn, and not on a chat turn', async () => {
+    const build = harness(fakeAgent(HAPPY_TURN));
+    await runThreadTurn(build.deps, build.input);
+    expect(String(build.drivenSpecs[0]?.['prompt'])).toContain(THREAD_VERIFY_PLAN);
+
+    const chat = harness(fakeAgent(HAPPY_TURN), { intent: 'chat' });
+    await runThreadTurn(chat.deps, chat.input);
+    expect(String(chat.drivenSpecs[0]?.['prompt'])).not.toContain('astra_verify_plan');
   });
 
   it('FAILS COLD when the session is not live in the running process', async () => {
@@ -209,7 +219,7 @@ describe('a cold session on a thread that has a history', () => {
       history: HISTORY,
     });
     await runThreadTurn(h.deps, turnTwo(h));
-    expect(h.drivenSpecs[0]?.['prompt']).toBe('make that footer blue');
+    expect(h.drivenSpecs[0]?.['prompt']).toBe(`${THREAD_VERIFY_PLAN}\n\nmake that footer blue`);
     expect(h.recapReads).toEqual([]);
   });
 
@@ -287,7 +297,7 @@ describe('a cold session on a thread that has a history', () => {
     });
     const out = await runThreadTurn(h.deps, turnTwo(h));
     expect(exec).not.toHaveBeenCalled();
-    expect(h.drivenSpecs[0]?.['prompt']).toBe('make that footer blue');
+    expect(h.drivenSpecs[0]?.['prompt']).toBe(`${THREAD_VERIFY_PLAN}\n\nmake that footer blue`);
     expect(out.primerChars).toBe(0);
   });
 
