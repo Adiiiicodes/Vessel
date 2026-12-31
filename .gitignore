@@ -39,3 +39,6 @@ test-results/
 
 # Figma faithful-render cache written by tests and by the ingest at runtime
 .figma-faithful-cache/
+
+# Local demo recordings (large; see DEMO.md)
+docs/assets/raw-demo/

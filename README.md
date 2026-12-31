@@ -1,131 +1,89 @@
 # Vessel
 
-**A browser IDE with a coding agent living inside the workspace.** Every project
-runs in its own container; a VS Code-shaped workbench drives it over one
-WebSocket — real files, real PTY terminals, live preview lanes, cursors and
-presence for everyone in the room — and an agent works in the *same* container,
-reading and writing the same files you are, with its output streaming into a
-panel beside the editor.
+Vessel is a browser IDE with a coding agent inside every workspace. You describe
+an app in plain English, Vessel starts a container for it, and an agent plans,
+writes files and runs the dev server while you watch the work stream into a
+panel beside the editor and the result appear in a live preview. The workspace
+is a full VS Code-shaped workbench, so you can open any file the agent wrote,
+use a terminal in the same container, ask for a change, and edit alongside
+teammates with shared cursors and presence.
 
-![The Vessel workbench: explorer, editor and a live terminal in a running workspace container](docs/assets/workbench.png)
+![The Vessel workbench with the agent panel and a live preview](docs/assets/workbench.png)
 
-## What is in it
+![The Vessel dashboard](docs/assets/dashboard.png)
 
-| | |
-|---|---|
-| **Workbench** | Monaco editor with tabs and split groups, file explorer, project-wide search, command palette (18 commands, 11 chords), source control, settings, status bar |
-| **Terminals** | real PTY sessions inside the workspace container, opened by the agent harness and streamed over the hub — 26.5 ms median keystroke round trip, measured on the previous harness |
-| **Previews** | every port a workspace serves gets a lane at `https://<port>-<workspaceId>.live.<domain>`, minted per session and token-gated |
-| **Collaboration** | presence, cursors, selections, file locks, a shared notepad and live document sync through a Go hub; voice signalling (WebRTC) with the hub as the signalling plane |
-| **Teams** | teams, invitations by email, membership-scoped workspace access enforced in both the API and the hub |
-| **Creating a workspace** | six starter templates, a plain-English brief that starts an agent turn as soon as the container is up, or an import of a public GitHub repository |
-| **The agent** | threads and runs, streamed frames (plan, tool calls, file writes and patches, cost), permission and question asks answered by you or by the host, cancel, undo |
-| **Billing** | credit wallets, a ledger, metered per-run charges from real provider cost, and per-interval compute metering for running containers |
+Demo video: link to be added.
 
-## Status — read this before you believe anything above
+## What it does
 
-**This is a development build and it has never been deployed anywhere but a
-laptop.** Everything listed above is implemented and most of it has been driven
-end to end against a live stack — the log in `.agent/logs.md` records what was
-measured, when, and by which task. What is *not* true:
-
-- **You need an `OPENROUTER_API_KEY` for the agent to do anything at all.**
-  Without it, every turn degrades loudly: the run starts, the model call fails,
-  and the failure is logged rather than faked.
-- **Figma import, GitHub App push and Resend email are unverified.** The code is
-  written and unit-tested; no credential for any of them has ever existed on the
-  build host, so a real Figma frame has never been imported, no push has ever
-  reached GitHub, and no email has ever been sent. Each answers a clean
-  `503 …_NOT_CONFIGURED` rather than pretending.
-- **Google and GitHub sign-in are implemented and unproven.** With empty client
-  ids both routes answer `503 OAUTH_PROVIDER_NOT_CONFIGURED`; that 503 is the
-  path that has actually been exercised. Apple sign-in is a scaffold.
-- **Credit cannot be bought.** A new account's wallet is opened with a starter
-  grant (`STARTER_GRANT_CREDITS`), so runs are metered and charged from the
-  first one; once the grant is spent there is no way to get more, because
-  payment acceptance was removed rather than left half-built.
-  ([ADR-0008](docs/adr/0008-metering-without-payments.md))
-- **The agent harness was replaced on 2026-12-28 and has less mileage than the
-  rest.** See [The agent harness](#the-agent-harness) below; numbers elsewhere
-  in this file that involve the agent or the workspace image were measured on
-  the previous one unless they say otherwise.
-- **No TURN server is configured**, so voice fails behind symmetric NAT with no
-  error the UI can show.
-- **`/status` lies by design.** Its `generation`, `source_control`,
-  `design_import` and `auth_providers` entries are *reachability* probes — they
-  go green whenever the third-party host is up, credential or not.
-
----
+- **Brief to app.** A plain-English brief picks one of six starter templates,
+  provisions a container, and starts an agent turn as soon as it is up. A
+  public GitHub repository can be imported instead.
+- **An agent you can watch and steer.** Plan, tool calls, file writes and
+  patches, and cost stream into the agent panel. Permission and question asks,
+  cancel, diff, undo and redo are all in the UI.
+- **A workbench, not a chat box.** Monaco with tabs and split groups, explorer,
+  project-wide search, command palette, source control, and PTY terminals in the
+  workspace container.
+- **Live previews.** Every port a workspace serves gets its own token-gated
+  lane at `https://<port>-<workspaceId>.live.<domain>`.
+- **Collaboration.** Presence, cursors, selections, file locks, a shared
+  notepad and live document sync through a Go hub, plus teams with
+  membership-scoped access enforced in both the API and the hub.
+- **Metered usage.** Credit wallets, a ledger, per-run charges from provider
+  cost, and per-interval compute metering for running containers.
 
 ## Architecture
 
-Three parts and a runtime. The edge is the only thing with a public port; the
-backend is one deploy unit of several containers; the web app is containerised
-for development. Workspace containers are in no compose file at all — the API
-creates them at runtime, on their own network.
+The edge is the only thing with a public port. The backend is one deploy unit of
+several containers. Workspace containers are in no compose file at all: the API
+creates them at runtime, on their own network, through a Docker socket proxy.
 
 ```mermaid
-flowchart TB
-  browser["Browser<br/><i>app.vessel.localhost</i>"]
+flowchart LR
+  browser["Browser"] -->|https| edge["Edge<br/>Caddy: TLS, host routing"]
 
-  subgraph P1["PART 1 · the edge"]
-    edge["<b>vessel-edge</b><br/>Caddy — TLS, host and path routing<br/>:80 :443"]
-  end
+  edge --> web["web<br/>Next.js 16 workbench"]
+  edge --> api["api<br/>Fastify, TypeScript"]
+  edge --> auth["auth<br/>Go, RS256 issuer"]
+  edge --> hub["hub<br/>Go, realtime WebSocket"]
 
-  subgraph P2["PART 2 · the backend, one deploy unit"]
-    direction TB
-    web["<b>vessel-web</b><br/>Next.js 16 — the workbench<br/>(profile: web)"]
-    api["<b>vessel-api</b><br/>TypeScript · Fastify :3000<br/>preview proxy :3100"]
-    auth["<b>vessel-auth</b><br/>Go :4000"]
-    hub["<b>vessel-hub</b><br/>Go :4100"]
-    pg[("postgres 16")]
-    redis[("redis 7")]
-    minio[("minio")]
-    proxy["<b>docker-proxy</b><br/>haproxy allow-list :2375<br/><i>internal network only</i>"]
-    backup["<b>backup</b><br/>nightly pg_dump → MinIO"]
-  end
-
-  subgraph P3["RUNTIME · vessel_sandbox — 172.31.0.0/16, no published ports"]
-    ws["<b>workspace container</b><br/>vessel/sandbox-base<br/>agent harness (packages/astra) :8000 · dev servers :3000…"]
-  end
-
-  dockerd["host dockerd<br/><i>/var/run/docker.sock</i>"]
-
-  browser -->|https| edge
-  edge -->|"/auth/*"| auth
-  edge -->|"/ws*"| hub
-  edge -->|"everything else"| api
-  edge -->|"app.vessel.localhost"| web
-  edge -->|"*.live.vessel.localhost"| api
-
-  api --> pg & redis & minio
+  api --> pg[("Postgres 16")]
+  api --> redis[("Redis 7")]
+  api --> minio[("MinIO")]
   auth --> pg & redis
   hub --> pg & redis
-  backup --> pg & minio
 
-  api -->|create · exec · logs| proxy
-  hub -->|"docker exec, docker exec -i -t"| proxy
-  proxy --> dockerd
+  api -->|create, exec, logs| proxy["docker-proxy<br/>haproxy allow-list"]
+  hub -->|exec| proxy
+  proxy --> dockerd["host dockerd"]
   dockerd -.->|spawns| ws
 
-  api -->|"bridge IP :3000, previews · :8000, agent turns"| ws
-  hub -->|"bridge IP :8000, files and ptys"| ws
+  subgraph sandbox["vessel_sandbox network, no published ports"]
+    ws["workspace container<br/>astra agent :8000<br/>dev servers :3000"]
+  end
+
+  api -->|turns, previews| ws
+  hub -->|files, PTYs| ws
+
+  ws -->|"model calls with a per-container token"| gw["LLM gateway in api<br/>token check, model allow-list,<br/>open-run check"]
+  gw -->|provider key| openrouter["OpenRouter"]
 ```
 
-**Three things about that picture that are decisions, not accidents.**
+Three decisions in that picture are deliberate.
 
 - **Sandboxes publish nothing to the host.** The API and hub join
-  `vessel_sandbox` and dial container bridge IPs, which is what removes the
-  ~100-workspace ceiling the old host-port range imposed and what makes
-  the `<port>-<workspaceId>` preview lane grammar possible.
+  `vessel_sandbox` and dial container bridge IPs, which removes the
+  ~100-workspace ceiling of the old host-port range and makes the
+  `<port>-<workspaceId>` preview lane grammar possible.
   ([ADR-0001](docs/adr/0001-no-host-port-publishing.md))
 - **The workspace volume is bound at container creation**, not copied in and
   out around a run. `/app` *is* the volume, so work survives a crash and a wake
   costs no copy. ([ADR-0002](docs/adr/0002-volume-at-creation.md))
 - **Nothing but `docker-proxy` touches the Docker socket.** The API and the hub
   speak `DOCKER_HOST=tcp://docker-proxy:2375` to an haproxy with an allow-list
-  derived from the calls the code actually makes. The hub is the reason it
-  exists: it runs shell commands somebody typed.
+  derived from the calls the code makes. The hub is the reason it exists: it
+  runs shell commands somebody typed.
 
 ### The agent harness
 
@@ -133,21 +91,83 @@ The agent inside a workspace container is `packages/astra`: an in-house harness
 on plain Node 24, with a SQLite session store on the workspace volume
 (`/app/.astra-engine`) and HTTP Basic auth under a per-workspace password. The
 API drives turns through it; the hub reads the file tree and opens terminals
-through it.
-
-It replaced a vendored opencode 1.18.2 tree (`sandbox/agent`, on Bun) on
-2026-12-28. The replacement was written for unattended generation, so the
-routes the workbench needs were built into it here: asynchronous turns,
-permission and question listing, diff / undo / redo on a per-turn snapshot
-store, file listing and exact-byte reads, search, and terminals.
+through it. It replaced a vendored opencode tree (`sandbox/agent`, on Bun) on
+2026-12-28;
 [`docs/plans/2026-12-28-harness-swap.md`](docs/plans/2026-12-28-harness-swap.md)
-is the plan, what departed from it, and — in its Outcome section — exactly what
-was verified live and what was not. Agent sessions from before the swap do not
-carry over: an existing thread starts a fresh session.
+is the plan, what departed from it, and what was verified live.
+
+## Engineering highlights
+
+- **Sandboxed per-workspace containers with limits.** One container per
+  workspace on an isolated network with no published ports, a pids limit, no
+  swap past the memory cap, file and open-file ulimits, and log rotation. Each
+  workspace's agent has its own password, so one workspace cannot drive
+  another's.
+- **The provider key never enters a container.** Model calls go to an LLM
+  gateway inside the API (`apps/api/src/services/llm-gateway`). The container
+  holds a per-container token; the gateway checks it, serves only models on an
+  allow-list, refuses any workspace without an open run, and only then attaches
+  the provider key.
+- **Spend caps bounded by the wallet.** Every turn gets a spend cap no larger
+  than what the caller's wallet can pay for (`services/run/turn-budget.ts`).
+  Cost comes from a local price table, and the default DeepSeek models are
+  pinned to specific OpenRouter upstreams (DeepSeek V4 Pro to SiliconFlow and
+  DeepInfra fp8) so that table matches what is actually billed.
+- **Verify before stop.** The harness's `guard.verify` gate makes the agent
+  check its own work before it may end a turn, and hands any failure back to it
+  to fix. Thread turns run the typecheck only (about 45 s) and the API then
+  sweeps every page on the live dev server; the full production build stays on
+  the generation paths, where it once cost every small edit 3-5 minutes.
+- **Turn lease.** A per-workspace lease keeps two thread turns from running in
+  the same workspace at once, and a turn that loses its lease stops the way a
+  cancel does instead of racing the new one.
+- **Go realtime hub.** One WebSocket per client carries PTY terminals, file
+  operations, presence, cursors, locks and live document sync. Measured at
+  26.5 ms median keystroke round trip (on the previous harness) and 68,165
+  frames/second out of two rooms of 100 at 1.36 cores
+  ([measurements](docs/measurements.md)).
+- **Harness swap behind an HTTP seam.** The in-container agent was replaced
+  wholesale (opencode on Bun to astra on Node 24) without changing the
+  workbench, because the API and hub only ever speak HTTP to it. Two contract
+  tests in `packages/astra/test` drive the API's turn driver and agent client
+  against the harness.
+
+## Tech stack
+
+- **Web:** Next.js 16, React 19, Monaco, xterm
+- **API:** TypeScript, Fastify, Dockerode, Postgres 16, Redis 7, MinIO
+- **Auth and realtime:** Go (RS256 issuer; WebSocket hub with PTYs)
+- **Agent:** `packages/astra` on Node 24, models through OpenRouter (default
+  DeepSeek V4 Pro, with V4 Flash as the small model)
+- **Edge and infra:** Caddy, Docker Compose, an haproxy Docker socket proxy
+- **Tests:** Vitest, Playwright, `go test -race` with testcontainers
+
+The reasoning behind each choice is in [The technology split](#the-technology-split-and-why).
+
+## Run it locally
+
+Linux with Docker, ~15 GB free disk, at least 8 GB of memory for Docker (on
+4 GB a workspace's first compile can miss its boot budget), and your own
+`OPENROUTER_API_KEY`. The
+full annotated sequence is in [Full setup](#full-setup) below.
+
+```bash
+git clone https://github.com/Adiiiicodes/Vessel.git vessel && cd vessel
+cp .env.example .env                  # then set OPENROUTER_API_KEY=sk-or-...
+bash scripts/gen-dev-secrets.sh
+docker build -t vessel/sandbox-base:dev -f sandbox/base/Dockerfile .
+export COMPOSE="docker compose -f infra/compose/docker-compose.yml"
+$COMPOSE --profile web up -d --build
+$COMPOSE exec api node dist/migrate.js
+pnpm doctor                           # optional preflight, needs Node and pnpm
+```
+
+Then open <https://app.vessel.localhost/register>, create an account, and
+create a workspace from the dashboard.
 
 ---
 
-## Quick start
+## Full setup
 
 From a clean clone on a Linux host with Docker. Everything is generated
 locally — no account, no shared credential, nothing fetched but images.
@@ -167,7 +187,7 @@ df -h /                   # WANT ~15 GB FREE. See "Things that will bite you".
 # (The agent harness's own suite, packages/astra, needs Node 24.)
 
 # 1 ── clone
-git clone <this-repo> vessel
+git clone https://github.com/Adiiiicodes/Vessel.git vessel
 cd vessel
 
 # 2 ── hostnames. Usually there is nothing to do: `.localhost` is reserved by
@@ -290,8 +310,8 @@ schema order — this is the same set, grouped by the thing you want to work.
 
 | Feature | Env keys | What you get | What happens without it |
 |---|---|---|---|
-| **The agent** | `OPENROUTER_API_KEY` | Every generation, chat turn, classifier and summary call. **The product does nothing without this one.** | The run is created, the model call fails, the failure is logged rather than faked. Nothing else is affected. |
-| *…or the DeepInfra route* | `DEEPINFRA_ENABLED=true` + `DEEPINFRA_API_KEY` | The same three models through DeepInfra instead. | Ignored entirely unless `DEEPINFRA_ENABLED` is exactly `true`. |
+| **The agent** | `OPENROUTER_API_KEY` | Every generation, chat turn, classifier and summary call. The default agent model is DeepSeek V4 Pro (`VESSEL_AGENT_MODEL`), with V4 Flash as the small model. **The product does nothing without this one.** | The run is created, the model call fails, the failure is logged rather than faked. Nothing else is affected. |
+| *…or the DeepInfra route* | `DEEPINFRA_ENABLED=true` + `DEEPINFRA_API_KEY` | The same models (DeepSeek V4 Pro and V4 Flash by default) through DeepInfra instead. | Ignored entirely unless `DEEPINFRA_ENABLED` is exactly `true`. |
 | **Google sign-in** | `GOOGLE_CLIENT_ID` | The "Continue with Google" button. Only the client id — verifying an ID token uses Google's public keys. | `503 OAUTH_PROVIDER_NOT_CONFIGURED`; `/auth/capabilities` reports `oauth.google=false` so the page can hide the button. Email + password is unaffected. |
 | **GitHub sign-in** | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | The "Continue with GitHub" button. Both halves — the code exchange is authenticated with the secret. | `503 OAUTH_PROVIDER_NOT_CONFIGURED`; `oauth.github=false`. |
 | **Transactional email** | `RESEND_API_KEY` (+ `RESEND_FROM_EMAIL`) | Verification codes, password-reset links and team invitations actually sent. | authd selects the log-only mailer: the code is **written to the auth container log**. Sign-up still completes — `$COMPOSE logs auth` is where the code is. |
@@ -344,6 +364,34 @@ collide there. If you set it in `.env`, know that you are setting both.
   80 and 443.
 - **Ports 80, 443, 3000, 3100 and loopback 5432/6379/9000/9001 must be free.**
 
+## Status
+
+**This is a development build that has only run on one laptop.** Everything in
+[What it does](#what-it-does) is implemented, and most of it has been driven end
+to end against a live stack; `.agent/logs.md` records what was measured, when,
+and by which task.
+
+- **Model turns are verified.** On 2027-01-01 chat, build and edit turns ran end
+  to end on DeepSeek V4 Flash, and a chat turn on DeepSeek V4 Pro through its
+  pinned SiliconFlow and DeepInfra upstreams. Without an `OPENROUTER_API_KEY`
+  every turn fails loudly and is logged, never faked.
+- **The agent harness is newer than the rest.** It was replaced on 2026-12-28.
+  Numbers in this file that involve the agent or the workspace image were
+  measured on the previous one unless they say otherwise.
+- **Figma import, GitHub App push, Resend email, and Google and GitHub sign-in
+  are written and unit-tested but unproven** against the providers, because no
+  credential for them has existed on the build host. Each answers a clean `503
+  …_NOT_CONFIGURED` instead. Apple sign-in is a scaffold.
+- **Credit cannot be bought.** A new wallet gets a starter grant
+  (`STARTER_GRANT_CREDITS`); payment acceptance was removed rather than left
+  half-built. ([ADR-0008](docs/adr/0008-metering-without-payments.md))
+- **No TURN server is configured**, so voice fails behind symmetric NAT with no
+  error the UI can show.
+- **`/status` probes reachability only.** Its `generation`, `source_control`,
+  `design_import` and `auth_providers` entries go green whenever the third-party
+  host is up, credential or not.
+
+
 ---
 
 ## The technology split, and why
@@ -380,15 +428,15 @@ its own cause:
 | `build` | builds `vessel-api` and `vessel-auth`, `caddy validate` on the Caddyfile, `docker compose config` on the stack |
 | `web-e2e` | pull requests and `main` only: brings the **whole deployment** up — edge, web, api, auth, hub, and a real workspace container — and drives it with Chromium. Nothing in `apps/web/e2e` stubs a route or a socket |
 
-Counted in the tree today: **320 API test files**, **70 harness test files**
-in `packages/astra` (not in the measured runs below, which predate it), **31 web unit test files**,
+Counted in the tree today: **323 API test files**, **70 harness test files**
+in `packages/astra` (not in the measured runs below, which predate it), **33 web unit test files**,
 **12 Playwright spec files**, **181 Go test functions in `apps/auth`** across 8
 packages and **255 in `apps/hub`** across 17. The last full measured runs:
 
 | suite | result | when |
 |---|---|---|
 | `apps/api` | 317 files / 5,380 tests — 309 pass, 8 environment-gated skips; 5,268 pass, 112 skipped | 2026-08-29 |
-| `apps/web` unit | 31 files / 447 tests, 0 failures | 2026-08-29 |
+| `apps/web` unit | 31 files / 447 tests, 0 failures on Node 20; the 2026-12-28 audit saw 64 of 452 fail on Node 26 (`localStorage` under the zustand persist store) | 2026-08-29 |
 | `apps/web` e2e | 45 assertions in 10 spec files, 7.5 min wall including a 195 s workspace provision, `retries: 0` | 2026-08-29 |
 | `apps/auth` | 170 test functions green under `-race` (8 m 55 s) | 2026-08-27 |
 | `apps/hub` | `go vet` clean, `gofmt -l` empty, `go test ./... -race` green on every package | 2026-08-29 |
