@@ -266,11 +266,12 @@ export function RunDetail({ run, live }: { run: RunView; live: boolean }) {
       data-frames={run.frames}
       className="space-y-2"
     >
-      {run.resumed && (
+      {/* Only a resume from a cursor says anything: a replay from the start
+          (the brief's run, opened after the server started it) just shows the
+          whole turn, and a note about it reads like a glitch. */}
+      {run.resumed && run.replayedFrom > 0 && (
         <p data-testid="agent-replayed" className="text-[0.6875rem] tabular-nums text-vessel-muted">
-          {run.replayedFrom > 0
-            ? `Resumed from event ${run.replayedFrom}`
-            : 'Resumed, with the turn replayed from the start'}
+          Resumed from event {run.replayedFrom}
         </p>
       )}
 

@@ -54,7 +54,7 @@
 
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { List, Loader2, Plus, RefreshCw } from 'lucide-react';
 
@@ -167,8 +167,28 @@ function Transcript() {
   const elsewhere = run !== null && !run.terminal && run.threadId !== threadId;
   const briefWaiting = pendingBrief !== null && messages.length === 0 && !liveRun;
 
+  // STICK TO THE BOTTOM while the reader is there. A long first turn pushes
+  // everything a follow-up adds below the fold, and the panel looked idle while
+  // the agent worked. Scrolled up to read? It stays put. A new turn starting
+  // snaps back down, since that is what the reader just asked for.
+  const scroller = useRef<HTMLDivElement>(null);
+  const stuck = useRef(true);
+  const seenRun = useRef<string | null>(null);
+  const liveRunId = liveRun?.runId ?? null;
+  useLayoutEffect(() => {
+    if (liveRunId && liveRunId !== seenRun.current) stuck.current = true;
+    seenRun.current = liveRunId;
+    const el = scroller.current;
+    if (el && stuck.current) el.scrollTop = el.scrollHeight;
+  });
+
   return (
     <div
+      ref={scroller}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+      }}
       data-testid="agent-transcript"
       className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2"
     >

@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PreviewStatus } from '@/hooks/use-preview';
 import { useWorkbenchUi } from '@/stores/workbench-ui';
+import { useWorkspaceStore } from '@/stores/workspace';
 
 const holder = vi.hoisted(() => ({
   status: null as unknown as PreviewStatus,
@@ -338,5 +339,23 @@ describe('the preview lane gate', () => {
     // which is the standing hazard `packages/contract` already has (M4 defect 10).
     expect(screen.getByTestId('preview-frame')).toBeTruthy();
     expect(screen.getByTestId('preview-state').getAttribute('data-serving')).toBe('true');
+  });
+});
+
+describe('the container state it hands the status bar', () => {
+  it('moves a fresh workspace from starting to running once the container runs', () => {
+    useWorkspaceStore.getState().setContainerState('starting');
+    holder.status = status({ containerStatus: 'running', projectStatus: 'ready' });
+    open();
+    render(<PreviewPane workspaceId={WS} />);
+    expect(useWorkspaceStore.getState().containerState).toBe('running');
+  });
+
+  it('leaves a hub-reported hibernation alone', () => {
+    useWorkspaceStore.getState().setContainerState('hibernating');
+    holder.status = status({ containerStatus: 'running' });
+    open();
+    render(<PreviewPane workspaceId={WS} />);
+    expect(useWorkspaceStore.getState().containerState).toBe('hibernating');
   });
 });

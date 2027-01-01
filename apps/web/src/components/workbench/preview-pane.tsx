@@ -102,6 +102,17 @@ export function PreviewPane({ workspaceId }: { workspaceId: string }) {
     if (status.projectStatus === 'failed') setContainerState('error');
   }, [status.projectStatus, setContainerState]);
 
+  // A fresh workspace joins while its row is still provisioning, so the hub says
+  // `starting`, and it only polls for the change during a resume. Close that
+  // gap from the status this pane already polls. Later transitions (hibernate,
+  // resume) still come from the hub.
+  useEffect(() => {
+    const current = useWorkspaceStore.getState().containerState;
+    if (status.containerStatus === 'running' && (current === 'starting' || current === 'unassigned')) {
+      setContainerState('running');
+    }
+  }, [status.containerStatus, setContainerState]);
+
   // The server starts the brief's run the moment the workspace is ready. If none
   // has shown up well after that, it is not coming (the server logged why):
   // give the brief back as a draft so one click sends it.
