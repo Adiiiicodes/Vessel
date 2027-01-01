@@ -1,37 +1,101 @@
+<div align="center">
+
+<img src="apps/web/public/images/vessel-mark.svg" width="84" alt="Vessel logo" />
+
 # Vessel
 
-Vessel is a browser IDE with a coding agent inside every workspace. You describe
-an app in plain English, Vessel starts a container for it, and an agent plans,
-writes files and runs the dev server while you watch the work stream into a
-panel beside the editor and the result appear in a live preview. The workspace
-is a full VS Code-shaped workbench, so you can open any file the agent wrote,
-use a terminal in the same container, ask for a change, and edit alongside
-teammates with shared cursors and presence.
+**Describe an app. Watch an agent build it. Keep working on it together.**
 
-![The Vessel workbench with the agent panel and a live preview](docs/assets/workbench.png)
+A browser IDE with a coding agent inside every workspace container.
 
-![The Vessel dashboard](docs/assets/dashboard.png)
+[![Next.js 16](https://img.shields.io/badge/Next.js-16-0b130f?style=flat-square&logo=nextdotjs&logoColor=white)](apps/web)
+[![React 19](https://img.shields.io/badge/React-19-0b130f?style=flat-square&logo=react&logoColor=61dafb)](apps/web)
+[![Fastify](https://img.shields.io/badge/Fastify-TypeScript-0b130f?style=flat-square&logo=fastify&logoColor=white)](apps/api)
+[![Go](https://img.shields.io/badge/Go-auth%20%2B%20realtime-0b130f?style=flat-square&logo=go&logoColor=00add8)](apps/hub)
+[![Docker](https://img.shields.io/badge/Docker-sandboxed-0b130f?style=flat-square&logo=docker&logoColor=2496ed)](infra/compose)
+[![Agent](https://img.shields.io/badge/agent-DeepSeek%20V4-ff7135?style=flat-square)](packages/astra)
 
-**[Watch the 48-second film](docs/assets/vessel-short.mp4)** for the gist, or **[the full narrated demo (2:45)](docs/assets/vessel-demo.mp4)**: a one-sentence brief becomes a space-tourism launch page, a follow-up adds pricing, and a teammate joins with live edits, a shared notepad and voice chat.
+[**Watch the film**](docs/assets/vessel-short.mp4) · [**Full demo**](docs/assets/vessel-demo.mp4) · [Features](#what-it-does) · [Architecture](#architecture) · [Run it locally](#run-it-locally)
+
+<a href="docs/assets/vessel-short.mp4"><img src="docs/assets/vessel-teaser.gif" width="100%" alt="Vessel in motion: the logo, the agent writing a site, the live preview, two teammates and voice chat" /></a>
+
+<sub>A teaser from the 48-second film. Click it to play the film with its music and voiceover.</sub>
+
+</div>
+
+## See it
+
+<a href="docs/assets/vessel-demo.mp4"><img src="docs/assets/vessel-demo-poster.png" width="100%" alt="Play the full 2:45 narrated demo" /></a>
+
+In the full demo, one sentence becomes **Nebula**, a space-tourism launch page
+with a starfield, a live countdown and a booking form. A follow-up adds flight
+pricing cards, then a teammate joins: his avatar appears, the file he opens
+locks, his typing and cursor show up live, and the two of them share a notepad
+and talk over voice chat. Everything on screen is the real product on a local
+stack, recorded end to end.
 
 ## What it does
 
-- **Brief to app.** A plain-English brief picks one of six starter templates,
-  provisions a container, and starts an agent turn as soon as it is up. A
-  public GitHub repository can be imported instead.
-- **An agent you can watch and steer.** Plan, tool calls, file writes and
-  patches, and cost stream into the agent panel. Permission and question asks,
-  cancel, diff, undo and redo are all in the UI.
-- **A workbench, not a chat box.** Monaco with tabs and split groups, explorer,
-  project-wide search, command palette, source control, and PTY terminals in the
-  workspace container.
-- **Live previews.** Every port a workspace serves gets its own token-gated
-  lane at `https://<port>-<workspaceId>.live.<domain>`.
-- **Collaboration.** Presence, cursors, selections, file locks, a shared
-  notepad and live document sync through a Go hub, plus teams with
-  membership-scoped access enforced in both the API and the hub.
-- **Metered usage.** Credit wallets, a ledger, per-run charges from provider
-  cost, and per-interval compute metering for running containers.
+<table>
+<tr>
+<td width="33%" valign="top">
+
+**Brief to app**
+
+One plain-English sentence picks one of six starter templates, provisions a
+container, and starts an agent turn the moment it's up. Or import a public
+GitHub repository.
+
+</td>
+<td width="33%" valign="top">
+
+**An agent you can watch**
+
+Plan, tool calls, file writes, patches and cost stream into the panel.
+Permission asks, cancel, diff, undo and redo are all in the UI, and the agent
+has to pass a typecheck before it may stop.
+
+</td>
+<td width="33%" valign="top">
+
+**A workbench, not a chat box**
+
+Monaco with tabs and split groups, explorer, project search, command palette,
+source control, and real PTY terminals in the workspace container.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**Live previews**
+
+Every port a workspace serves gets its own token-gated lane at
+`https://<port>-<workspaceId>.live.<domain>`, live while the agent builds.
+
+</td>
+<td valign="top">
+
+**Built for teams**
+
+Presence, named cursors, selections, file locks, live document sync, a shared
+notepad and WebRTC voice chat, through a Go hub with membership-scoped access.
+
+</td>
+<td valign="top">
+
+**Metered and contained**
+
+Credit wallets, a ledger and per-run charges. The model key never enters a
+container: calls go through a gateway with a spend cap the wallet can cover.
+
+</td>
+</tr>
+</table>
+
+<p align="center">
+  <img src="docs/assets/workbench.png" width="100%" alt="Two teammates in one workspace: presence avatars, a locked file and a live edit with a named cursor, beside the live preview" />
+</p>
 
 ## Architecture
 
@@ -165,9 +229,10 @@ pnpm doctor                           # optional preflight, needs Node and pnpm
 Then open <https://app.vessel.localhost/register>, create an account, and
 create a workspace from the dashboard.
 
----
-
 ## Full setup
+
+<details>
+<summary>The full annotated setup, command by command</summary>
 
 From a clean clone on a Linux host with Docker. Everything is generated
 locally — no account, no shared credential, nothing fetched but images.
@@ -293,11 +358,16 @@ make a workspace from a template on the dashboard.
 `next dev`, so the first request to it takes tens of seconds. Creating a
 workspace answers `202` in milliseconds and then provisions in the background:
 **250–400 seconds**, essentially all of it the starter template's first
-`next dev` compile inside a container capped at half a core. That is measured,
+`next dev` compile inside the container (measured when containers were capped at half a core; they now get 1.5). That is measured,
 not estimated, and it is not something to go looking for in this codebase's
 own timings.
 
+</details>
+
 ## What you must fill in to go live
+
+<details>
+<summary>Which keys unlock which features, and what bites</summary>
 
 Everything in the table below is **off by default and degrades loudly** — none
 of it stops the stack from starting. Run **`pnpm doctor`** to see which rows are
@@ -364,6 +434,8 @@ collide there. If you set it in `.env`, know that you are setting both.
   80 and 443.
 - **Ports 80, 443, 3000, 3100 and loopback 5432/6379/9000/9001 must be free.**
 
+</details>
+
 ## Status
 
 **This is a development build that has only run on one laptop.** Everything in
@@ -392,9 +464,10 @@ and by which task.
   host is up, credential or not.
 
 
----
-
 ## The technology split, and why
+
+<details>
+<summary>Why each part is in the language it is</summary>
 
 | Part | Language | Why this and not the obvious alternative |
 |---|---|---|
@@ -411,9 +484,12 @@ realtime moved out of TypeScript because both are small, hot and independently
 deployable. The generation and workspace lifecycle did **not**, because it is
 the part with the most product logic and the least benefit from a rewrite.
 
----
+</details>
 
 ## Tests, and what CI actually runs
+
+<details>
+<summary>CI jobs, test counts and the last measured runs</summary>
 
 `.github/workflows/ci.yml` is seven deliberately separate jobs, so a failure names
 its own cause:
@@ -462,9 +538,12 @@ cd apps/hub && go test ./... -race       # and the same in apps/auth
 pnpm --filter @vessel/web test:e2e       # needs the stack up and the sandbox image built
 ```
 
----
+</details>
 
 ## Where the documentation is
+
+<details>
+<summary>ADRs, protocol specs, runbooks and measurements</summary>
 
 **Decisions** — `docs/adr/`. Each one now ends with an *Implementation* section
 naming the files it governs.
@@ -510,9 +589,12 @@ not, and what the next person should pick up.
 `.agent/memory.md` (durable facts, measured baselines, gotchas) and
 `.agent/logs.md` (one entry per task, with what broke and what it cost).
 
----
+</details>
 
 ## Layout
+
+<details>
+<summary>The repository, folder by folder</summary>
 
 ```
 apps/api          TypeScript · Fastify — workspaces, runs, previews, billing, the agent driver
@@ -529,3 +611,5 @@ infra/docker-proxy · squid · iptables · seccomp · apparmor · gvisor   the s
 migrations         13 forward migrations + a rollback directory
 scripts            secrets, migrations, backups, the restore drill, docker cleanup, the load driver
 ```
+
+</details>
