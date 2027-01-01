@@ -144,9 +144,10 @@ export function pageSet(pagePaths: readonly string[]): string[] {
  *
  * "This page could not be found" is NOT here, on purpose. Next's dev server
  * inlines the router's not-found boilerplate into the flight payload of
- * ordinary 200 pages, so a substring scan for it hits every healthy route (an earlier
- * version measured exactly that: a working /contact reported as missing three times
- * running). A missing page answers with a real 404, so the STATUS is the signal.
+ * ordinary 200 pages, so a substring scan for it hits every healthy route (an
+ * earlier version measured exactly that: a working /contact reported as missing
+ * three times running). A missing page answers with a real 404, so the STATUS is
+ * the signal.
  */
 const ERROR_MARKERS = [
   '__next_error__',

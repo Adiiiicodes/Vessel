@@ -31,10 +31,9 @@ export type LaneVerdict =
    * rung 1 fixes that without touching the server. `serving`: the server
    * itself is down or its build output is gone — what a restart fixes.
    * `defect`: no restart fixes it (the server answers and the page is broken
-   * by its own source, or the platform runs no server here to restart). an earlier
-   * version's verdict of the same name: the ladder stops and the reason goes to
-   * the caller, instead of tearing the user's dev server down twice on the
-   * way to the same answer.
+   * by its own source, or the platform runs no server here to restart). The
+   * ladder stops and the reason goes to the caller, instead of tearing the
+   * user's dev server down twice on the way to the same answer.
    */
   | { status: 'failed'; reason: string; kind: 'state' | 'serving' | 'defect' };
 
