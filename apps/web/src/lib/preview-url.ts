@@ -12,8 +12,8 @@
  * ways to present one and only one of them works here:
  *
  *   1. The cookie. `GET /sandbox/preview-token/:projectId` sets
- *      `preview_<projectId>` with a **hard-coded `domain`** — the source
- *      platform's, read the route. That domain does not cover
+ *      `preview_<projectId>` with a **hard-coded `domain`** — read the
+ *      route. That domain does not cover
  *      `*.live.vessel.localhost`, so in this deployment the browser never sends
  *      it and the cookie path is dead. It is not a bug to fix here: the same
  *      route returns the token in its body precisely because the cookie is

@@ -22,7 +22,7 @@ const harness = vi.hoisted(() => ({
   replace: (path: string) => void path,
   // THE REAL `GET /workspaces/:id` BODY — the workspace row, flat. This stub used
   // to be `{projectId, name, teamId, type}` wrapped in a `project` key, which
-  // is the shape of the platform apps/web was first built for and not the shape
+  // is the shape an earlier version of apps/web used and not the shape
   // apps/api sends (`ProjectDetailSchema`: `{id, title, status, engine,
   // platform, container, messages}`). A stub that agrees with the code instead
   // of with the server is how a hook that always threw kept a green suite.

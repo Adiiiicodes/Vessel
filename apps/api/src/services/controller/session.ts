@@ -190,7 +190,7 @@ const DEFAULT_USER_PERMISSION_ASK_TIMEOUT_MS = Number(
  * Consecutive provider failures (engine retries of a failing model call) that
  * end a turn, and how long the streak must have lasted.
  *
- * THREE OVER TWO MINUTES, v2's production values. The count alone is
+ * THREE OVER TWO MINUTES, the earlier production values. The count alone is
  * wrong in both directions: the engine's backoff starts at about two seconds,
  * so three failures can be a five-second network blip it is about to ride out —
  * and without any bound a provider outage holds the turn (and the person

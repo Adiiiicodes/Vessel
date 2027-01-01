@@ -3,7 +3,7 @@
 #
 # The generated app's dev server (Next/Vite/Expo-web/static) does NOT exist at
 # container boot, so it can't join entrypoint.sh's always-on supervisor list
-# (Anton/Dax/IC). Instead core-services' pipeline.service.ts launches THIS script
+# (Anton/Dax/IC). Instead the API's pipeline.service.ts launches THIS script
 # (nohup, backgrounded) AFTER code generation; the script self-supervises the
 # real server command in a restart loop, so a crashed dev server comes back with
 # no docker-exec from the host. gVisor-safe: pure POSIX sh — a poll loop, the
@@ -11,7 +11,7 @@
 #
 # Usage: dev-server.sh <workdir> <logfile> <cmdfile>
 #   <cmdfile> holds the RAW server command (e.g. `npm run dev`). It is read from a
-#   FILE, never passed as an argv, on purpose: core-services' missing-dep heal does
+#   FILE, never passed as an argv, on purpose: the API's missing-dep heal does
 #   `pkill -f 'npm run dev'`. If the command were in this script's argv, that pkill
 #   would also kill the supervisor. Reading it from a file keeps the supervisor's
 #   argv free of the matchable string, so pkill hits only the real server process
@@ -22,7 +22,7 @@ WORKDIR="${1:?workdir required}"
 LOGF="${2:?logfile required}"
 CMDFILE="${3:?cmdfile required}"
 
-# Single-instance guard. core-services may (re)launch this on resume or after a
+# Single-instance guard. The API may (re)launch this on resume or after a
 # heal; a second supervisor would race the first to bind :3000.
 #
 # The lock is a DIRECTORY, and `mkdir` is the whole guard: it is atomic and fails

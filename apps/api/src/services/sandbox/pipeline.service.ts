@@ -2932,7 +2932,7 @@ export class SandboxPipelineService {
    * unused from this call site — P4 deletes them along with the Anton/Dax
    * containers and the docker-exec recovery path). Unlike the old path, a
    * connect failure here is NOT retried via docker-exec — that whole recovery
-   * mechanism is intentionally not ported; an unreachable opencode endpoint is
+   * mechanism is intentionally dropped; an unreachable opencode endpoint is
    * reported as a clean failure of this run. An engine-reported failure is
    * returned as a value, NOT a throw, so allSettled semantics hold.
    */
@@ -3086,7 +3086,7 @@ export class SandboxPipelineService {
    * the Chromium in the image and this whole method had never executed once
    * against a real page. T106 ran it, against a real generated 3D page and then
    * against the same page with its scene deliberately broken, and it reported
-   * both correctly (see .agent/logs.md).
+   * both correctly.
    *
    * 3D is where it is not optional. That tier's entire value is a canvas that
    * renders, and a canvas that renders NOTHING is the one defect no other gate

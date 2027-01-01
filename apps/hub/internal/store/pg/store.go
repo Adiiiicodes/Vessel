@@ -130,8 +130,8 @@ func (u User) Username() string {
 
 // LookupUser reads the row a Presence entry is built from.
 //
-// This is the fix for the other half of the defect: v1
-// broadcast presence as bare ids in some handlers and as ids-plus-username in
+// This is the fix for the other half of the roster defect: the original
+// design broadcast presence as bare ids in some handlers and as ids-plus-username in
 // others, depending on which handler had the socket's session data to hand, so
 // the frontend rendered "undefined is typing" whenever the unlucky path ran.
 // One lookup, at join, and every frame this connection produces carries the

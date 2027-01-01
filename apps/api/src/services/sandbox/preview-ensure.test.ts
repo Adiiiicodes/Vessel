@@ -1,4 +1,4 @@
-// The recovery ladder, with fake actions and a fake clock (ported from v2).
+// The recovery ladder, with fake actions and a fake clock.
 import { describe, expect, it } from 'vitest';
 import {
   ensurePreviewReady,

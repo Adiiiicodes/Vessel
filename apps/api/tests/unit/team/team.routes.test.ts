@@ -124,7 +124,7 @@ describe('GET /teams/:id — a non-member gets 404, never 403', () => {
     // 403 would confirm the id names a real team. Team ids are uuids, so this
     // is not a practical enumeration on its own — but the moment one leaks
     // (a URL in a screenshot, a support ticket), a 403 tells a stranger it is
-    // still live and worth attacking. The source platform returned 403 here;
+    // still live and worth attacking. An earlier version returned 403 here;
     // this divergence is deliberate and matches every other resource in the API.
     repo.findTeamForMember.mockResolvedValue(null);
     app = await buildApp(OTHER_ID);

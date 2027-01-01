@@ -222,7 +222,7 @@ export const FOREIGN_LISTENER_MARK = 'FOREIGN_LISTENER';
  *
  * WHY NOT THE BOOT PATH'S KILL. `bootPreviewBestEffort` clears the web lane with
  * `pkill -9 -f next; … pkill -9 node`, as the workspace user. That was harmless
- * in v2, where the agent harness was bun. In Vessel the harness is
+ * in an earlier version, where the agent harness was bun. In Vessel the harness is
  * `node …/dist/main.js serve` under that same uid, so the blanket kill takes
  * the agent, every open workbench terminal (the harness owns the PTYs), the
  * user's test watchers and their own servers with it — after every turn whose

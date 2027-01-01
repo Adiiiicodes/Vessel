@@ -10,7 +10,7 @@
 // `running`, which is exactly the state that suppresses the no-progress arm, so
 // the fifteen-minute TOOL CEILING was the only thing left to end it.
 //
-// That is known defect #8: the imported source ENABLES the question
+// DEFECT: the harness ENABLES the question
 // tool (opencode's `build` and `plan` agents both overlay `question: 'allow'`
 // onto a base default of `deny`), and nothing on the host answered it — so a
 // turn that asked a question ran to the tool ceiling every time.

@@ -94,8 +94,8 @@ export async function teamRoutes(fastify: FastifyInstance): Promise<void> {
 
   // ─── GET /teams/:id ───────────────────────────────────────────────────────
   // Member-only. A NON-MEMBER GETS 404, NOT 403 — a 403 confirms the id names a
-  // real team, and team ids would otherwise be enumerable by a stranger. The
-  // source platform returned 403 here; this is a deliberate divergence and the
+  // real team, and team ids would otherwise be enumerable by a stranger. An
+  // earlier version returned 403 here; this is a deliberate divergence and the
   // rest of this API (project routes) has always worked the 404 way.
   fastify.get<{ Params: { id: string } }>(
     '/:id',

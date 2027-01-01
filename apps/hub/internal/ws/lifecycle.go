@@ -38,7 +38,7 @@ const lifecycleOpTimeout = 90 * time.Second
 // THE RESULT GOES TO THE ROOM, NOT TO THE CALLER. A workspace is shared: when
 // one collaborator stops the container, everybody else's terminals die and
 // their next file read fails, and finding that out from the failure is how
-// v1's UI ended up showing four people four different container states.
+// the original UI ended up showing four people four different container states.
 // REFUSALS are the other way round — a 404 tells the caller they are not a
 // member, and broadcasting that would tell the room who had tried.
 func (h *Handler) handleLifecycle(ctx context.Context, c *hub.Client, env contract.Envelope, log *slog.Logger) {
@@ -85,7 +85,7 @@ func (h *Handler) handleLifecycle(ctx context.Context, c *hub.Client, env contra
 
 	case contract.ClientWorkspaceStop:
 		// `hibernate:false` IS REFUSED, not quietly reinterpreted. The contract
-		// carries the flag from codex's `stop-container {pause}`, but the
+		// carries the flag from the earlier `stop-container {pause}`, but the
 		// internal API has no teardown: T046 made stop keep the container and
 		// its filesystem for everybody, so the only thing this hub can do is the
 		// hibernate. Doing it anyway and reporting success would be answering a
@@ -265,7 +265,7 @@ func (h *Handler) announceCurrent(ctx context.Context, workspaceID string, log *
 // somebody wants to use it, and the alternative — an editor over a container
 // that is not running, with a "resume" button somewhere — is a screen where
 // every file read and every terminal fails until the user finds the button.
-// v1 had exactly that, with `start-container` as a manual event.
+// The original design had exactly that, with `start-container` as a manual event.
 //
 // ONLY FROM `hibernated`. `unassigned` is a workspace that has never had a
 // container (there is nothing to wake), `stopped` here is a real teardown, and
@@ -340,7 +340,7 @@ func classifyLifecycle(err error) (code, message string, retryable bool) {
 // `project_containers.status` through hub.StateForContainerStatus, which is the
 // ONE translation in this codebase and is shared with the join payload's own
 // `state` field. Two mappings would eventually disagree about `stopped`, which
-// is the exact confusion that let codex's UI offer "resume" on a workspace that
+// is the exact confusion that let the original UI offer "resume" on a workspace that
 // no longer existed.
 func statusFrame(workspaceID, state, previewURL string, actedBy *hub.ActorRef) []byte {
 	// previewUrl is `string | null` and REQUIRED by the contract, so an absent

@@ -1,7 +1,7 @@
 // request-anchor.ts — restate what the user ASKED at the top of every mid-turn
 // re-prompt, so a continuation never has to reconstruct it.
 //
-// THE INCIDENT (v2, generation fc25220c). A build was cut off by the
+// THE INCIDENT (generation fc25220c, an earlier version). A build was cut off by the
 // output cap inside one large `write`. A truncation is exactly when the harness
 // auto-compacts, and the model's own summary described the workspace by what
 // was ON DISK — the starter's demo page — rather than by what it had been asked

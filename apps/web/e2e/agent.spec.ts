@@ -17,8 +17,8 @@
  *   sum — rather than the stream's `cost_update`. On a real run the two agree,
  *   so a test against one cannot tell you it read the other. Here the fake's
  *   `GET /runs/:id` answers $0.041234 while its stream narrates $0.0123, and
- *   the card is required to show the first. The live comparison against
- *   `sum(llm_call_events.cost_usd)` is in `.agent/logs.md` under T103.
+ *   the card is required to show the first. The live comparison was made
+ *   against `sum(llm_call_events.cost_usd)` under T103.
  *
  * WHAT THAT DOES AND DOES NOT PROVE. It proves the client half: that frames
  * render as they arrive, that a reload mid-run reconnects with `Last-Event-ID`

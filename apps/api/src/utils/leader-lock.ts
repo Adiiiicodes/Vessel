@@ -28,8 +28,7 @@
 //      this on its own either: two instances booted 40 s apart have two
 //      independent `setInterval` timers, and both find the lock free at their
 //      own tick, so the job would run twice per interval without ever running
-//      twice at once. The claim is what makes "exactly once per tick" true, and
-//      it is what makes the proof in .agent/logs.md a proof.
+//      twice at once. The claim is what makes "exactly once per tick" true.
 //
 // WHY A SESSION LOCK AND NOT `pg_try_advisory_xact_lock`. The advisory-lock
 // pattern already in this codebase is `ContainerService.withProjectLock`, which

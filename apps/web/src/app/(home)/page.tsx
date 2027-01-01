@@ -6,8 +6,8 @@
  * billing surface a user can reach, an uptime promise for a deployment running
  * on one laptop, three testimonials from named people who have never used it,
  * and a FAQ promising SSO/SAML, audit logs and custom images. Each of those is
- * a claim a reader would act on. They are quoted in full in `.agent/logs.md`
- * under T093 so that deleting them is on the record rather than silent.
+ * a claim a reader would act on. Deleting them was recorded under T093 so it
+ * is on the record rather than silent.
  *
  * WHAT REPLACED THEM: what is in this repository. Every capability named below
  * has code behind it, and the ones that are partly built say so in the same

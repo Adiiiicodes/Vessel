@@ -78,7 +78,7 @@ const MarkdownEditorMain = ({
   const markdownEditorRef = useRef<MDXEditorMethods>(null);
   const contentRef = useRef(markdown);
   const isRemoteUpdateRef = useRef(false);
-  // The version this client believes the note is at. The source platform's
+  // The version this client believes the note is at. An earlier version's
   // `note-update` carried a bare content string in both directions, so two
   // people typing was
   // last-writer-wins and the loser could not tell. The version is what lets an

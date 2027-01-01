@@ -5,7 +5,7 @@
 //     OWN Neon PROJECT `app-<projectId>` under the org. Full isolation + clean
 //     lifecycle (delete the app ⇒ delete its project).
 //   • BRANCH-per-app (legacy): only NEON_PROJECT_ID set → a branch
-//     `app-<projectId>` inside one shared project (ported from the earlier Python version).
+//     `app-<projectId>` inside one shared project.
 //
 // The resulting connection string (NEON_URL) is the ONLY Neon value the
 // generation container ever sees — the admin API key stays infra-side. Both

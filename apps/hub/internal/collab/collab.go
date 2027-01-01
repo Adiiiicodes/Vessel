@@ -3,9 +3,9 @@
 //
 // THE PROBLEM THIS PACKAGE EXISTS TO SOLVE IS RATE, NOT ROUTING. Relaying a
 // cursor is four lines; relaying it as fast as a browser produces one is an
-// outage. The old frontend emits `cursor-position` from Monaco's
-// `onDidChangeCursorPosition` with NO throttle
-// (the v1 frontend `use-collaboration.ts`), and that event fires once per
+// outage. The original frontend emitted `cursor-position` from Monaco's
+// `onDidChangeCursorPosition` with NO throttle (`use-collaboration.ts`), and
+// that event fires once per
 // keystroke, once per mouse move over the editor, and once per line of a
 // selection drag — measured here at ~500 frames/second from one dragging mouse.
 // Socket.io fanned every one of them to every peer, so a five-person room turned
@@ -23,7 +23,7 @@
 //
 // THREE THINGS ARE NEVER TAKEN FROM THE FRAME:
 //
-//   - WHO. Actor comes from the authenticated connection. v1 trusted the
+//   - WHO. Actor comes from the authenticated connection. The original design trusted the
 //     `userId` in the payload because the socket's session data was not always
 //     to hand, which let any client forge a colleague's cursor and, through
 //     `note-update`, a colleague's edit to the shared notes.

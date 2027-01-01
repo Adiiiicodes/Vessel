@@ -1,7 +1,7 @@
 /**
  * Terminal tabs — T087.
  *
- * The source platform's Node server kept ONE implicit pty per socket, keyed by
+ * An earlier version's Node server kept ONE implicit pty per socket, keyed by
  * `socket.id`, and a new
  * command killed the previous one; a second terminal was not a missing feature
  * so much as a structural impossibility. The contract fixed that by letting the

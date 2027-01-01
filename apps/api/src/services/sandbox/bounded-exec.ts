@@ -1,4 +1,4 @@
-// One `docker exec`, bounded end to end (ported from v2's bounded-exec).
+// One `docker exec`, bounded end to end.
 //
 // WHY. Every exec helper here awaited `stream.on('end')` with nothing racing it.
 // A Docker daemon that stops answering, a container paused mid-exec, or a

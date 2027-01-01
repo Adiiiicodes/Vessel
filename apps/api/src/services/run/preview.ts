@@ -393,7 +393,7 @@ export function earlyRegisterPreviewWhenHealthy(
             port: spec.previewPort,
             previewUrl,
           });
-          // defect #3: publish the readiness payload the 503 body reads. Before
+          // DEFECT: publish the readiness payload the 503 body reads. Before
           // this, NOTHING wrote it for a web preview, so `buildNotReadyResponse`
           // reported state 'unknown' with a null reason for every project.
           await publishPreviewReadiness(deps.redis, spec.projectId, {
@@ -591,7 +591,7 @@ export async function restorePreviewAfterModelBuild(
 
 /**
  * How long a dev server that is ALIVE may take to answer its first page.
- * `next dev` compiles a route on its first request; v2 measured 17-90 s for
+ * `next dev` compiles a route on its first request; an earlier version measured 17-90 s for
  * a cold home page on a loaded host, longer than one probe's 15 s.
  */
 const COLD_COMPILE_BUDGET_MS = 90_000;
@@ -667,7 +667,7 @@ export interface PreviewAfterTurnResult {
  * `ok: false` hands the caller a `reason`, and whether that is worth a model
  * turn is the caller's decision.
  *
- * WHAT IT WILL NOT RESTART. v2 ran this after a generation whose dev
+ * WHAT IT WILL NOT RESTART. An earlier version ran this after a generation whose dev
  * server the platform had booted. Here it runs after every turn in an arbitrary
  * repo, so a restart has to be earned twice over:
  *  - the page must be one a restart can fix. A document that ANSWERS broken
@@ -762,11 +762,11 @@ export async function ensurePreviewAfterTurn(
           reason: `nothing answers on port ${internalPort} and the platform runs no web preview in this workspace`,
         };
       }
-      // No answer from a LIVE process is "still compiling", not "down": v2
-      // paid two needless restarts and 200 s for reading it the other way. The
+      // No answer from a LIVE process is "still compiling", not "down": an earlier
+      // version paid two needless restarts and 200 s for reading it the other way. The
       // same holds for an ASSET that did not answer while the document did — the
-      // first request for an Expo bundle compiles the whole bundle (v2
-      // allowed it 120 s), and restarting Metro only makes it cold again. A dead
+      // first request for an Expo bundle compiles the whole bundle (an earlier
+      // version allowed it 120 s), and restarting Metro only makes it cold again. A dead
       // process or an asset that answered 404 escalates at once.
       const deadline = now() + COLD_COMPILE_BUDGET_MS;
       while (!result.ok && (result.kind === 'down' || result.unanswered) && now() < deadline && !aborted()) {

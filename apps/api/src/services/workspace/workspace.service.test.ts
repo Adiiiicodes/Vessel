@@ -7,7 +7,7 @@
 // which engine, which `kind`, whether the caller is still inside their hourly
 // budget — and each one of them costs two to four minutes of wall clock to
 // exercise against the real substrate. The live half of T105 (six templates,
-// each staged and booted and its preview fetched) is in `.agent/logs.md`; this
+// each staged and booted and its preview fetched) was run by hand; this
 // is the half that can run on every commit.
 
 import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';

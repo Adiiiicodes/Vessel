@@ -8,7 +8,7 @@
 #   docker build -t vessel/sandbox-base:dev -f sandbox/base/Dockerfile .
 #   (run from the repository root)
 #
-# The harness is v2's in-house one, extended here with the routes the
+# The harness is the in-house one (packages/astra), extended here with the routes the
 # workbench uses (docs/plans/2026-12-28-harness-swap.md). It replaced a vendored
 # opencode tree that ran from source on Bun; this one is compiled by tsc in the
 # agent-build stage below and run by plain Node. The API (Node 20) and the hub
@@ -18,7 +18,7 @@
 
 # ── agent-build: the harness, from packages/astra ────────────────────────────
 #
-# The agent is v2's in-house harness (packages/astra): TypeScript compiled by
+# The agent is the in-house harness (packages/astra): TypeScript compiled by
 # tsc, run by plain Node. This stage installs its dependencies from the workspace
 # lockfile, builds it, and produces /out — the package with a self-contained
 # production node_modules — which the image copies to /opt/vessel-agent.
@@ -90,9 +90,9 @@ RUN set -eux; \
 # install shims name it: a workspace whose scripts call `bun` must find one.
 ARG BUN_VERSION=1.3.14
 # Assert the image contains the tools its OWN code calls, and fail the build if
-# not. This inverts what was here: the source asserted python3 was ABSENT while
-# the static-html and python dev-server strategies shell out to `python3`
-# (known defect #6), and port-detector.ts parses `ss -ltn` / `netstat
+# not. This inverts what was here: an earlier version asserted python3 was ABSENT
+# while the static-html and python dev-server strategies shell out to `python3`,
+# and port-detector.ts parses `ss -ltn` / `netstat
 # -ltn` with neither installed. Both failed at RUNTIME, inside a container, as a
 # dev server that never came up — the most expensive place to discover a missing
 # package.
@@ -157,7 +157,7 @@ RUN chown -R root:root /opt/resources/skills && chmod -R a+rX /opt/resources/ski
 # baked code, not per-generation state, so it lives under /opt/resources rather
 # than /vessel-agent/bin (which is boot-time supervisor scripts run as root before the
 # uid drop). page-probe.mjs always runs AFTER the drop, as `vessel`, invoked
-# on-demand by core-services via `docker exec` — see
+# on-demand by the API via `docker exec` — see
 # src/services/sandbox/visual-verify.ts `buildProbeCommand` for the exact command
 # (which hard-codes this same path as PAGE_PROBE_SCRIPT_PATH — keep the two in sync).
 COPY sandbox/base/page-probe.mjs /opt/resources/page-probe.mjs

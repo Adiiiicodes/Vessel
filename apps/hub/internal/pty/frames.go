@@ -58,7 +58,7 @@ type outputPayload struct {
 // the contract types it `string | null` and required, and a client that checks
 // for the key has to be able to tell "exited normally" from "this hub forgot the
 // field". `exitCode` is never absent — socket-contract.md §5 is entirely about
-// the three names v1 gave this number and the UIs that read a missing
+// the three names the original design gave this number and the UIs that read a missing
 // one as success.
 type exitPayload struct {
 	TerminalID string  `json:"terminalId"`

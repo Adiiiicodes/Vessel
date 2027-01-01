@@ -1,14 +1,13 @@
 # @vessel/astra
 
-Astra is the clean-room agent harness (TypeScript, Node 24) that runs inside every workspace container. It came from
-core the in-house harness; it replaced Vessel's own vendored
-opencode tree on 2026-12-28. `apps/api` drives it over the same V1 HTTP + SSE contract; `apps/hub` uses its file and
+Astra is the clean-room agent harness (TypeScript, Node 24) that runs inside every workspace container. It replaced
+Vessel's vendored opencode tree on 2026-12-28. `apps/api` drives it over the same V1 HTTP + SSE contract; `apps/hub` uses its file and
 terminal routes. Plan and outcome: `docs/plans/2026-12-28-harness-swap.md`.
 
 ## What Vessel added
 
-v2's harness was written for unattended generation. The workbench needs more, and it is kept in few files so a
-sync with upstream touches `server/routes.ts` in two places only:
+The harness was first written for unattended generation. The workbench needs more, and it is kept in few files so the
+core harness is touched in `server/routes.ts` in two places only:
 
 | Where | What |
 | --- | --- |

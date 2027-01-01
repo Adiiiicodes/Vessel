@@ -109,8 +109,8 @@ const OPENAI_COMPATIBLE_SDK_PACKAGE = '@ai-sdk/openai-compatible';
 
 /**
  * Harness features on by default (packages/astra/src/phase2/features.ts — every one
- * is OFF in the harness itself). This is the set v2 runs in production, minus
- * the flags that need its host pipeline, plus `guard.verify`: a thread turn has no
+ * is OFF in the harness itself). This is the set the earlier pipeline ran in production,
+ * minus the flags that need its host pipeline, plus `guard.verify`: a thread turn has no
  * host-side gate behind it, so the agent checks its own work (typecheck, then
  * build:verify, when the workspace declares them) before it is allowed to stop.
  *

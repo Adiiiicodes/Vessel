@@ -1,7 +1,7 @@
 /**
  * One model per open file — T085.
  *
- * The source kept ONE Monaco model and called `setValue` on it for every file
+ * An earlier version kept ONE Monaco model and called `setValue` on it for every file
  * open, so a second open destroyed the first file's text, undo stack and
  * cursor. Those are statements about object IDENTITY and about state surviving
  * a detach, which is why `@/test/fake-monaco` keeps a real model registry and a
@@ -119,7 +119,7 @@ describe('per-file models', () => {
     expect(getModel(A)).toBe(first);
     expect(first?.isDisposed()).toBe(false);
     expect(holder.fake.editor.getModel()).toBe(first);
-    // Two files open, two models. The source had one.
+    // Two files open, two models. An earlier version had one.
     expect(modelCount()).toBe(2);
   });
 
@@ -200,7 +200,7 @@ describe('a file someone else holds', () => {
 
     expect(holder.fake.editor.options.readOnly).toBe(true);
     expect(screen.getByTestId('file-locked-banner').textContent).toContain('ada');
-    // The same editor instance, still mounted. The source replaced <CodeEditor/>
+    // The same editor instance, still mounted. An earlier version replaced <CodeEditor/>
     // with a full-screen overlay, which unmounted Monaco and re-registered all
     // sixty monaco-themes themes when the overlay was dismissed.
     expect(screen.getByTestId('monaco')).not.toBeNull();

@@ -1,16 +1,15 @@
 // Teams, roles, and who may do what (T077).
 //
 // EVERY authorization decision for the /teams surface is in this file. The
-// repository runs SQL; the routes translate HTTP. The semantics are ported from
-// the source platform's `middleware/teamAuth.js` + `routes/team.routes.js`, with
-// three deliberate changes, each argued at its call site below:
+// repository runs SQL; the routes translate HTTP. The semantics follow the earlier
+// design's team middleware and routes, with three deliberate changes, each argued at its call site below:
 //
-//   1. A non-member gets 404, not the source's 403. A 403 confirms the team id
+//   1. A non-member gets 404, not the earlier 403. A 403 confirms the team id
 //      is real, which is exactly the fact a stranger should not be able to
 //      harvest — and it is inconsistent with every other resource in this API
 //      (project routes have always 404'd a non-owner).
 //   2. The invite response is byte-identical for a registered and an
-//      unregistered address. The source got the STATUS right and then leaked
+//      unregistered address. The earlier version got the STATUS right and then leaked
 //      the answer in the body (`member: null` vs a populated member object).
 //   3. Removing a member is idempotent and does not distinguish "was not a
 //      member" from "removed", except where the difference is the owner guard.
@@ -146,7 +145,7 @@ export class TeamService {
    * this method. Creating a team is free and unrestricted, so a distinct
    * response for an unregistered address would hand anyone a bulk oracle for
    * "does this platform have an account for <address>" — one team, then one
-   * request per address they want to test. An earlier audit (AUDIT-017) fixed
+   * request per address they want to test. An earlier audit fixed
    * the status code and left the body (`member: null` vs a populated member),
    * which is the same oracle one JSON field further down.
    *

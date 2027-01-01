@@ -103,7 +103,7 @@ const DefaultSweepInterval = time.Minute
 //
 // THE DELETION IS NOT THE POINT — expiry is already honoured lazily, by Acquire
 // treating an expired lock as stealable and by List filtering it out. The point
-// is the ANNOUNCEMENT. v1 expired locks with a Mongo TTL index, which
+// is the ANNOUNCEMENT. The original design expired locks with a Mongo TTL index, which
 // deletes the document with no application code involved and therefore no event:
 // a padlock stayed on every open client's screen until something else happened
 // to refresh it, and the lock it represented had not existed for an hour.

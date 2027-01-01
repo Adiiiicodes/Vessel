@@ -1,5 +1,5 @@
 // Terminals. The Vessel hub opens the user's shells through the agent (one process already inside the container, no
-// `docker exec` per keystroke); the upstream harness had no terminal surface because core-services had no terminals.
+// `docker exec` per keystroke); the generation-only harness had no terminal surface because unattended generation needs none.
 //
 // A pty needs a kernel call Node does not expose. Rather than a native addon (node-pty has to be compiled into the image
 // for every Node bump), a 40-line Python helper holds the pty and this process talks to it over three pipes:

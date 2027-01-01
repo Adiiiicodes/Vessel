@@ -131,7 +131,7 @@ func statusOf(t *testing.T, raw json.RawMessage) hub.WorkspaceStatus {
 
 // THE RESULT GOES TO THE ROOM. A workspace is shared: when one collaborator
 // stops the container, everybody else's terminals die and their next file read
-// fails. Learning that from the failure is how codex's UI ended up showing four
+// fails. Learning that from the failure is how the original UI ended up showing four
 // people four different container states.
 func TestStopBroadcastsTheNewStateToTheWholeRoom(t *testing.T) {
 	t.Parallel()
@@ -427,7 +427,7 @@ func TestTheRoomDecidesTheWorkspaceNotThePayload(t *testing.T) {
 
 // ONE TRANSLATION of `project_containers.status`, shared by the join payload
 // and every `workspace:status` frame. The `stopped` → `hibernated` line is the
-// one that matters: getting it backwards is what let codex's UI offer "resume"
+// one that matters: getting it backwards is what let the original UI offer "resume"
 // on a workspace that no longer existed.
 func TestStateMapping(t *testing.T) {
 	t.Parallel()

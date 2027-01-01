@@ -4,7 +4,7 @@
 -- onto its row because there was never more than one of them — the conversation,
 -- the run, the agent session — become tables of their own.
 --
--- THIS IS A RESHAPE WITH A RENAME ATTACHED, not a rename. The source models one
+-- THIS IS A RESHAPE WITH A RENAME ATTACHED, not a rename. The original design models one
 -- project as one chat thread owning one container, which is legible in the row
 -- itself: `status`, `termination_reason`, `astra_session_id` and
 -- `refinement_count` are not properties of a workspace, they are properties of

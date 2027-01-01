@@ -48,10 +48,10 @@ type NotepadState struct {
 	UpdatedBy string `json:"updatedBy"`
 }
 
-// WorkspaceJoined is the reply the JOINER gets — and the fix for the defect the
-// merge inherited.
+// WorkspaceJoined is the reply the JOINER gets — and the fix for a defect in the
+// original design.
 //
-// v1's `joined-project` carried the room name and nothing else: a client
+// The original `joined-project` carried the room name and nothing else: a client
 // that had just joined had no idea who else was there, and learned of peers only
 // when one of them next moved a cursor. The contract puts `presence` in this
 // payload precisely so the roster arrives with the join, and this is where that
@@ -112,7 +112,7 @@ type WorkspaceStatus struct {
 	ActedBy     *ActorRef `json:"actedBy,omitempty"`
 }
 
-// WorkspaceError is the contract's `workspace:error` — codex's
+// WorkspaceError is the contract's `workspace:error` — the earlier
 // `container-error`, which carried a bare message.
 //
 // `event` and `retryable` are OPTIONAL additions, for the reason the contract
@@ -130,7 +130,7 @@ type WorkspaceError struct {
 
 // ErrorPayload is the contract's `error`.
 //
-// `event` names the frame that caused it — codex's bare `error` string left a
+// `event` names the frame that caused it — the earlier bare `error` string left a
 // client guessing which of its in-flight requests had failed — and `retryable`
 // says whether sending the same thing again could ever work.
 type ErrorPayload struct {
@@ -177,7 +177,7 @@ const (
 //   - `stopped` is `hibernated`, NOT `stopped`. A stopped container in this
 //     system is resumable with its filesystem intact, which is exactly what the
 //     contract's `hibernated` means; `stopped` there is a real teardown. Getting
-//     this backwards is what let codex's UI offer "resume" on a workspace that
+//     this backwards is what let the original UI offer "resume" on a workspace that
 //     no longer existed.
 //
 // An unknown or empty status is `unassigned`: the workspace is real but has no

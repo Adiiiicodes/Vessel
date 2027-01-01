@@ -1,4 +1,4 @@
-// Four driver behaviours ported from v2, each pinned to the failure it
+// Four driver behaviours, each pinned to the failure it
 // prevents:
 //
 //  1. the verify gate's verdict reaches the turn result (and the panel);

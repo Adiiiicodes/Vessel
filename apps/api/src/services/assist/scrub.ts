@@ -8,26 +8,26 @@
 // gateway, and quite possibly trained on. This module is the last thing that
 // touches the payload before it does.
 //
-// BASED ON, AND DELIBERATELY DIVERGENT FROM, v1. v1's
-// `src/ai-modules/core/sanitizer.js` had four patterns — a labelled quoted
+// DELIBERATELY DIVERGENT FROM THE EARLIER VERSION. Its sanitizer had four
+// patterns — a labelled quoted
 // assignment, a Bearer header, a PEM block, and the AWS key-id prefixes — and
 // its own replacement callback was ARITY-BROKEN for three of the four. Only the
 // first pattern has capture groups, so for the other three V8 called the
 // callback as `(match, offset, string)`; the `if (prefix)` branch then read a
 // truthy offset and returned `offset + wholeInput + '[REDACTED]' + wholeInput`.
-// Verified by running the original on this machine:
+// Verified by running the earlier version on this machine:
 //
 //   AKIA…, match at offset 6  →  "key = 6key = AKIAIOSFODNN7EXAMPLEkey = AKIA…"
 //   AKIA…, match at offset 0  →  "[REDACTED]"
 //
-// So in the source, a Bearer token, a PEM private key or an AWS key id was
+// So in the earlier version, a Bearer token, a PEM private key or an AWS key id was
 // redacted ONLY when it began at byte 0 of the input — i.e. essentially never —
-// and the whole file got spliced in twice around it. That is not a port
-// candidate; it is the bug this module exists to not have. Every rule here uses
+// and the whole file got spliced in twice around it. That is the bug this
+// module exists to not have. Every rule here uses
 // a STRING replacement with explicit `$n` references, which has no arity to get
 // wrong.
 //
-// The rule set is the union of the source's four shapes and the provider list
+// The rule set is the union of the earlier four shapes and the provider list
 // already used by `controller/secret-scan.ts` (the pre-push scanner), extended
 // with the two the brief names that neither had: bare `sk-…`/`ghp_…` literals
 // and unquoted `KEY=value` lines in .env-ish text.
@@ -67,7 +67,7 @@ interface ScrubRule {
   /** MUST carry the `g` flag; `replace` and the match count both depend on it. */
   re: RegExp;
   /**
-   * A STRING replacement, never a function. See the header: the source's
+   * A STRING replacement, never a function. See the header: the earlier
    * callback was arity-broken and leaked. `$1`/`$2` keep the label or the
    * scheme+host so the model still sees the shape of what it is looking at.
    */
@@ -85,7 +85,7 @@ interface ScrubRule {
  */
 const RULES: readonly ScrubRule[] = [
   {
-    // Source pattern 3, kept broad on purpose: this also catches CERTIFICATE and
+    // Earlier pattern 3, kept broad on purpose: this also catches CERTIFICATE and
     // OPENSSH blocks. A certificate is public and redacting it loses nothing a
     // completion needs, and the alternative — enumerating which BEGIN labels are
     // secret — fails open on the next label OpenSSL invents.
@@ -94,13 +94,13 @@ const RULES: readonly ScrubRule[] = [
     replacement: REDACTED,
   },
   {
-    // Source pattern 2. The label survives; the value does not.
+    // Earlier pattern 2. The label survives; the value does not.
     name: 'bearer_token',
     re: /\b(Bearer)\s+[A-Za-z0-9\-._~+/]{16,}={0,2}/gi,
     replacement: `$1 ${REDACTED}`,
   },
   {
-    // Not in the source at all. Three dot-separated base64url segments starting
+    // New here. Three dot-separated base64url segments starting
     // `eyJ` is a JWT and nothing else; session tokens land in fixtures constantly.
     name: 'jwt',
     re: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9._-]{8,}\.[A-Za-z0-9._-]{8,}/g,
@@ -128,7 +128,7 @@ const RULES: readonly ScrubRule[] = [
     replacement: REDACTED,
   },
   {
-    // Source pattern 4 — the full AWS key-id prefix family, not just AKIA.
+    // Earlier pattern 4 — the full AWS key-id prefix family, not just AKIA.
     name: 'aws_access_key',
     re: /\b(?:AKIA|ASIA|AROA|AIPA|AIDA|ABIA|ACCA)[A-Z0-9]{16}/g,
     replacement: REDACTED,
@@ -160,18 +160,18 @@ const RULES: readonly ScrubRule[] = [
     replacement: `$1${REDACTED}@`,
   },
   {
-    // Source pattern 1, verbatim in shape: a key-ish LABEL, then `:` or `=`,
+    // Earlier pattern 1, unchanged in shape: a key-ish LABEL, then `:` or `=`,
     // then a QUOTED value of >=16 chars from a credential-ish character class.
     // The 16-char floor and the restricted class are what keep this off ordinary
     // UI copy sitting next to a `password:` key ("Password must be 8 characters"
-    // has spaces, so it cannot match). `password`/`passwd` added to the source's
-    // label list; the rest is the source's.
+    // has spaces, so it cannot match). `password`/`passwd` added to the earlier
+    // label list; the rest is unchanged.
     name: 'labelled_assignment',
     re: /(['"`]?(?:api[_-]?key|api[_-]?secret|access[_-]?token|auth[_-]?token|secret[_-]?key|private[_-]?key|client[_-]?secret|password|passwd)['"`]?\s*[:=]\s*)(['"`])[A-Za-z0-9\-._~+/]{16,}={0,2}\2/gi,
     replacement: `$1$2${REDACTED}$2`,
   },
   {
-    // .env-ish text, which the source did not handle at all and which is the
+    // .env-ish text, which the earlier version did not handle at all and which is the
     // single most likely file to be open when someone asks "what does this do".
     // Unquoted, whole-line, keyword-in-the-NAME driven.
     //

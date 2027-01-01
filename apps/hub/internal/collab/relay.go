@@ -29,8 +29,7 @@ const (
 
 	// DefaultTypingTimeout is how long an unrefreshed "X is typing" survives.
 	//
-	// 3 s, matching the source's `setTimeout(..., 3000)` in
-	// v1/src/sockets/collaborationHandlers.js — with the difference that
+	// 3 s, matching the earlier `setTimeout(..., 3000)` — with the difference that
 	// the timer lives HERE and not in each browser. See Relay.Typing.
 	DefaultTypingTimeout = 3 * time.Second
 
@@ -280,10 +279,10 @@ func (r *Relay) flush(connectionID, event string) {
 
 // Typing relays `typing:update` on STATE CHANGES ONLY, and stops it on a timer.
 //
-// TWO DEFECTS OF THE SOURCE ARE FIXED HERE, and they are the reason this is not
+// TWO DEFECTS OF THE ORIGINAL DESIGN ARE FIXED HERE, and they are the reason this is not
 // a plain relay:
 //
-//  1. THE STOP LIVED IN THE BROWSER. v1 broadcast `typing` and left each
+//  1. THE STOP LIVED IN THE BROWSER. The original design broadcast `typing` and left each
 //     receiving client to run its own `setTimeout` to clear the label. A sender
 //     that crashed, closed the lid, or drove into a tunnel mid-word left "Alice
 //     is typing…" on every screen until each of them independently timed out —

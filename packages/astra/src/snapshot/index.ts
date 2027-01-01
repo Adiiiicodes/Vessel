@@ -1,5 +1,5 @@
-// Workspace snapshots: what makes diff review, undo and redo possible. The upstream harness dropped these ("snapshots
-// dropped", events/types.ts) because core-services never undid anything; an IDE does.
+// Workspace snapshots: what makes diff review, undo and redo possible. The generation-only harness dropped these ("snapshots
+// dropped", events/types.ts) because unattended generation never undid anything; an IDE does.
 //
 // HOW. A private git directory beside the engine store, with the instance directory as its work tree. A snapshot is a
 // TREE (`git add -A` + `git write-tree`): no commits, no branches, nothing in the user's own repository is touched and

@@ -25,8 +25,8 @@ import (
 //
 // WHY A HOST PTY AT ALL. `docker exec -t` REFUSES to run when its own stdin is
 // not a terminal ("the input device is not a TTY"), so a hub that simply piped
-// stdin would get no tty inside the container — which is precisely v1's
-// defect: it exec'd without one, so there was nothing to resize and every
+// stdin would get no tty inside the container — which is precisely the original
+// design's defect: it exec'd without one, so there was nothing to resize and every
 // full-screen program rendered at 80x24 forever (socket-contract.md's note on
 // `terminal:resize`). Allocating a pty on the HOST and handing its slave to the
 // docker CLI gives the CLI a terminal, which makes it request one from the

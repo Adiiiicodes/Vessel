@@ -4,9 +4,9 @@
 // every turn the same configured cap (`VESSEL_AGENT_MAX_SPEND_USD`, $2.50). A
 // wallet holding one credit — about three cents of provider spend — could
 // therefore run a $2.50 turn; the charge lands afterwards with `allowPartial`
-// and takes the one credit. The rest is the platform's. v2 bounds its
-// turns with `decideTurnBudget` / `walletCeilingUsd`; this is the part of that
-// a single thread turn needs (no phases, no finishing reserve).
+// and takes the one credit. The rest is the platform's. An earlier
+// version bounded its turns with `decideTurnBudget` / `walletCeilingUsd`; this
+// is the part of that a single thread turn needs (no phases, no finishing reserve).
 
 /**
  * Share of the balance a turn may spend.

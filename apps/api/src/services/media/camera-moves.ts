@@ -89,7 +89,7 @@ const MOVE_FRAGMENTS: Readonly<Record<CameraMove, string>> = Object.freeze({
 export const DEFAULT_CAMERA_MOVE: CameraMove = 'dolly-in';
 
 /**
- * The business-type → move table, ported from the published reference vocabulary
+ * The business-type → move table, following the published reference vocabulary
  * (product launch → turntable, real estate/architecture → fly-through, agency /
  * personal brand → abstract morph, fitness / events / travel → sweeping orbit,
  * component-led products → reveal/explode) with a slow dolly-in as the default.

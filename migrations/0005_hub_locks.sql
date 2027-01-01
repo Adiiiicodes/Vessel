@@ -1,10 +1,10 @@
 -- 0005_hub_locks.sql — the exclusive editing lock on one path (T068)
 --
--- ONE UNIQUE INDEX, DELIBERATELY. The source shipped TWO, created by two
--- different bootstrap paths that both ran at boot:
+-- ONE UNIQUE INDEX, DELIBERATELY. The original design shipped TWO, created by
+-- two different bootstrap paths that both ran at boot:
 --
---   v1/src/models/index.js      { projectId: 1, filename: 1 } unique
---   v1/src/config/database.js   { teamId:    1, filename: 1 } unique
+--   { projectId: 1, filename: 1 } unique
+--   { teamId:    1, filename: 1 } unique
 --
 -- The second one is a bug with a scope nobody noticed: it makes a filename
 -- unique per TEAM, so once Alice locked `src/index.ts` in project A, nobody on
@@ -28,8 +28,8 @@ CREATE TABLE IF NOT EXISTS public.file_locks (
     -- the wire name (see 0003's note on the rejected rename).
     --
     -- ON DELETE CASCADE: a deleted workspace has no locks, by definition, and
-    -- v1 had to remember to wipe them by hand on project delete
-    -- (project.routes.js, "AUDIT-025: also wipe fileLocks") — a cleanup that is
+    -- the original design had to remember to wipe them by hand on project
+    -- delete ("AUDIT-025: also wipe fileLocks") — a cleanup that is
     -- one forgotten call site away from leaking rows forever.
     workspace_id uuid NOT NULL,
 
@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS public.file_locks (
 
     -- WHO holds it. The wire carries the holder's HANDLE, resolved by joining
     -- `users` at read time rather than denormalised here: a handle change would
-    -- otherwise leave a stale label on a live lock, and the source's frontend
+    -- otherwise leave a stale label on a live lock, and the earlier frontend
     -- rendered the raw id precisely because the id was the only thing the lock
     -- row carried.
     user_id uuid NOT NULL,
@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS public.file_locks (
     -- The TTL, as an absolute instant rather than a duration the reader has to
     -- add. Pushed forward by the holder's own activity (open, re-open, explicit
     -- lock, write). A lock past this instant is STEALABLE — not silently gone:
-    -- v1 used a Mongo TTL index (expireAfterSeconds: 3600) which DELETES
+    -- the original design used a Mongo TTL index (expireAfterSeconds: 3600) which DELETES
     -- the document, so a lock could vanish under an editor with no event sent to
     -- anybody. The hub's sweep deletes expired rows too, but broadcasts
     -- `file:unlocked` for each one, so a client learns.

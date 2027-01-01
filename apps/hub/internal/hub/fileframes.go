@@ -7,7 +7,7 @@ package hub
 // internal/locks emits `file:unlocked` when a connection dies or a lock expires
 // — neither of which is a frame anybody sent. A second copy of the shape in the
 // second package is exactly the drift docs/specs/socket-contract.md exists to
-// prevent, and it is how the source ended up with `command-result` disagreeing
+// prevent, and it is how the original design ended up with `command-result` disagreeing
 // with `ExecutionResult` about what the exit code was called.
 //
 // The tree/content/mutation payloads deliberately do NOT live here: they carry
@@ -47,7 +47,7 @@ type FileUnlocked struct {
 
 // FileLocked is `file:locked`, THE LOSER'S NOTICE, sent to one connection.
 //
-// `lockedBy` carries the holder's HANDLE. v1's frontend rendered the raw
+// `lockedBy` carries the holder's HANDLE. The original frontend rendered the raw
 // Mongo id here — "File is locked by 507f1f77bcf86cd799439011" — because the
 // lock document held nothing else. The hub joins `users` at read time, so the
 // name is current rather than a copy taken when the lock was acquired.
@@ -60,7 +60,7 @@ type FileLocked struct {
 
 // FileLocks is `file:locks`, the whole lock table.
 //
-// NOT SENT ON JOIN, and that is the point of the note. v1 emitted its
+// NOT SENT ON JOIN, and that is the point of the note. The original design emitted its
 // equivalent (`active-locks`) as a separate event that raced `joined-project`,
 // so a client could render the file tree before it knew what was locked. The
 // contract folded the snapshot into `workspace:joined.locks`, which is where the

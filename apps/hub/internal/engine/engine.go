@@ -5,8 +5,8 @@
 // workspace is a decision with a cost attached: it tears down a running
 // container, it is authorisation-checked per user, it writes
 // `project_containers`, and it has to agree with the reaper, the preview proxy
-// and the REST API about what "stopped" means. v1 let its socket layer
-// call the Docker daemon directly, which put that decision in two codebases —
+// and the REST API about what "stopped" means. The original design let its socket
+// layer call the Docker daemon directly, which put that decision in two places —
 // and the socket half knew nothing about ownership, quotas, or the row the
 // other half was keeping. Here the hub asks the service that owns the
 // lifecycle and reports what it is told. `grep -rn docker internal/engine`

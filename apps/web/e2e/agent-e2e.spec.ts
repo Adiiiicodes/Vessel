@@ -9,9 +9,9 @@
  * `e2e/agent.spec.ts` — the other agent spec — installs a `fetch` shim and
  * narrates four scripted turns, because when T102–T104 built the panel there
  * were no routes behind it. It proves the PANEL is right about a stream it is
- * handed. It cannot prove there is anything on the other end. `.agent/memory.md`
- * records that debt against this task by name: "Delete the fake when a real
- * driver can answer, and see T111."
+ * handed. It cannot prove there is anything on the other end. That debt was
+ * recorded against this task by name: "Delete the fake when a real driver can
+ * answer, and see T111."
  *
  * This file is the real driver. Every byte in it comes from the deployment: a
  * real registration, a real sign-in through the login form, a real
@@ -64,7 +64,7 @@
  * `GET /threads/:id` to report a live run before it opens the panel for the
  * first time, and falls back to a reload — which is a fresh mount — if the run
  * still does not appear. Both paths are recorded in the output. The hazard
- * itself is a real one for a real user and is written up in `.agent/logs.md`;
+ * itself is a real one for a real user;
  * fixing it is in `stores/agent.ts`, which is not this task's tree.
  */
 

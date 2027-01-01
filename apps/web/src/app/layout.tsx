@@ -6,7 +6,7 @@
  * browser tab and a shared link show for the landing page, and `title.template`
  * appends it to every other page's own title. The previous value was a whole
  * tagline, so every tab in the application ended with a sentence rather than a
- * name. `.agent/logs.md` under T093 has the string it was.
+ * name.
  */
 
 import type { Metadata, Viewport } from 'next';

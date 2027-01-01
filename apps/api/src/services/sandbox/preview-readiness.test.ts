@@ -1,4 +1,4 @@
-// The preview-readiness contract — known defect #3.
+// The preview-readiness contract.
 //
 // THE DEFECT THIS GUARDS. `sandbox:ready:{projectId}` had one reader (the 503
 // body a user sees when a preview is not up) and exactly one writer: the mobile

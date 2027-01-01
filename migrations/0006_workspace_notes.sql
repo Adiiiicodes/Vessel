@@ -5,13 +5,13 @@
 -- columns and no others, and nothing else writes them at all. The alternative —
 -- a `workspace_notes` table of the hub's own, matching `workspace_sessions` and
 -- `file_locks` — was rejected because a workspace's notes are a property of the
--- workspace to every reader of it, the source kept them on the project row for
+-- workspace to every reader of it, the original design kept them on the project row for
 -- that reason, and a separate table makes every consumer that wants a project
 -- and its notes join for a nullable string.
 --
--- THE VERSION IS THE POINT. v1's `note-update` carried a bare `content`
+-- THE VERSION IS THE POINT. The original `note-update` carried a bare `content`
 -- string in both directions and wrote it to the project row behind a 2 s
--- debounce (src/sockets/collaborationHandlers.js). With no version, two people
+-- debounce. With no version, two people
 -- typing is last-writer-wins with a two-second window in front of it and the
 -- loser is never told they lost. socket-contract.md §5 made `version` part of
 -- the payload in both directions; `notes_version` is where the server's copy of

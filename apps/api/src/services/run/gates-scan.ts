@@ -272,7 +272,7 @@ export async function enforceSceneBaseline(
  * the Chromium in the image and this whole method had never executed once
  * against a real page. T106 ran it, against a real generated 3D page and then
  * against the same page with its scene deliberately broken, and it reported
- * both correctly (see .agent/logs.md).
+ * both correctly.
  *
  * 3D is where it is not optional. That tier's entire value is a canvas that
  * renders, and a canvas that renders NOTHING is the one defect no other gate

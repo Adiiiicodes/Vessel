@@ -25,12 +25,12 @@
 -- payment_webhook_events, user_payment_preferences, dodo_products,
 -- gateway_supported_countries.
 --
--- Dropped columns: every stripe_* (Stripe was replaced by Dodo before this fork)
+-- Dropped columns: every stripe_* (Stripe was replaced by Dodo before this baseline)
 -- and every cf_* (Cashfree, before that). No surviving SQL reads or writes them.
 --
--- Deliberate schema changes carried in, with the reason each exists:
+-- Deliberate schema changes in this baseline, with the reason each exists:
 --   * project_containers.container_id is NULLABLE (T018). Releasing a dead
---     container reference writes NULL here. The old NOT NULL -- migration
+--     container reference writes NULL here. The earlier NOT NULL -- migration
 --     006, never dropped -- made that UPDATE throw, the caller swallowed the
 --     error and re-entered the same branch, and the resume path recursed until
 --     the stack blew. The column being nullable is load-bearing, not cosmetic.
@@ -44,7 +44,7 @@
 --     dead; container.service.ts writes both on every provision (three INSERT
 --     sites). Dropping them would break every container claim.
 --
--- Regenerate: see .agent/logs.md T021 for the exact procedure.
+-- Regenerate: the exact procedure was recorded under T021.
 
 --
 --

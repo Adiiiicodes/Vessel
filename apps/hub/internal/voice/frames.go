@@ -95,7 +95,7 @@ type IcePayload struct {
 
 // MutePayload is the absolute mute state of one participant.
 //
-// ABSOLUTE, NOT A TOGGLE. The source called it `voice-mute-toggle` and carried
+// ABSOLUTE, NOT A TOGGLE. The original design called it `voice-mute-toggle` and carried
 // the new state in the payload anyway; a real toggle desynchronises permanently
 // on one dropped frame, and the person whose microphone it is finds out last.
 type MutePayload struct {

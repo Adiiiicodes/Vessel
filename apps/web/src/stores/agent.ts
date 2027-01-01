@@ -1225,7 +1225,7 @@ export function applyFrame(run: RunView, frame: DecodedFrame): RunView {
         ...next,
         terminal: true,
         // A cancel is NOT a failure — the contract is explicit about it, and
-        // `ok: false` here is what put a permanent red chip in codex's history.
+        // `ok: false` here is what put a permanent red chip in the history of an earlier version.
         ok: next.ok,
         cancelReason: reason,
         failure: toFailure(data.failure) ?? next.failure,

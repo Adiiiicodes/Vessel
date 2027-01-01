@@ -38,8 +38,8 @@ func wireLock(l locks.Lock) hub.FileLock {
 
 // lockSnapshot fills `workspace:joined.locks`.
 //
-// THE LOCK TABLE ARRIVES WITH THE JOIN, exactly as the roster does. v1
-// sent it as a separate `active-locks` event that raced `joined-project`, so a
+// THE LOCK TABLE ARRIVES WITH THE JOIN, exactly as the roster does. The original
+// design sent it as a separate `active-locks` event that raced `joined-project`, so a
 // client could render the file tree before it knew anything was locked and put
 // every padlock on a beat late. The contract folded the snapshot into the join
 // payload; this is where that promise is kept.
@@ -130,7 +130,7 @@ func (h *Handler) acquireLock(ctx context.Context, c *hub.Client, workspaceID, r
 	// EVERY RELEASED LOCK IS ANNOUNCED, naming the person who LOST it. That
 	// covers all three ways one acquire can end another: this user's own lock
 	// moving off the file they had open, a dead holder's lock being stolen, and
-	// an expired one. v1 announced only the first of the three, so a
+	// an expired one. The original design announced only the first of the three, so a
 	// stolen lock left a padlock on every other client until they reloaded.
 	for _, released := range out.Released {
 		h.Hub.Broadcast(ctx, workspaceID, hub.MustFrame(contract.ServerFileUnlocked, hub.FileUnlocked{
@@ -176,7 +176,7 @@ func (h *Handler) releaseLock(ctx context.Context, c *hub.Client, workspaceID, r
 		return
 	}
 	if released == nil {
-		// NOTHING WAS HELD, SO NOTHING IS ANNOUNCED. v1 broadcast
+		// NOTHING WAS HELD, SO NOTHING IS ANNOUNCED. The original design broadcast
 		// `file-closed` unconditionally — its comment says "always broadcast so
 		// other users can update their state" — which means any client could
 		// clear the padlock on a file somebody ELSE held simply by sending

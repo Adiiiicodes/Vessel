@@ -397,8 +397,8 @@ export function renderThreadPrompt(input: {
 /**
  * Does the platform follow failed post-turn checks with a repair turn of its own?
  *
- * OFF. v2 does this unconditionally, because its generation has nobody
- * watching: a gate that fails either gets repaired by the platform or ships
+ * OFF. An earlier version did this unconditionally, because its generation had
+ * nobody watching: a gate that failed either got repaired by the platform or shipped
  * broken. An IDE turn has the user in front of the panel. They can see the
  * finding, they may have asked for exactly the thing a heuristic flags (a page
  * removed on purpose), and a repair turn spends their credits and edits their

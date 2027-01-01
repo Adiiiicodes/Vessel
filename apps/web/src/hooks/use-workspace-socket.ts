@@ -70,8 +70,8 @@ import { useWorkspaceStore } from '@/stores/workspace';
  * identifiers with no runtime effect is a separate task from moving a URL.
  *
  * IT IS THE PROJECT ROW, FLAT. This interface used to declare
- * `{ project: { projectId, name, teamId, type } }` — the shape of the platform
- * this frontend was first built for — and the API answers with
+ * `{ project: { projectId, name, teamId, type } }` — the shape of an earlier
+ * version of this frontend — and the API answers with
  * `{ id, title, status, engine, platform, container:{…}, messages:[…] }` at the
  * top level (`ProjectDetailSchema`, apps/api/…/project.dto.ts). So
  * `const { project } = …` bound `undefined`, `project.projectId` threw a
@@ -227,7 +227,7 @@ function buildHandlers(onNotRunning: () => void): Registration[] {
     ],
     [
       // Sent ONLY to the connection that asked for a file someone else holds.
-      // The tab opens anyway, read-only, with a banner — the source replaced
+      // The tab opens anyway, read-only, with a banner — an earlier version replaced
       // the whole editor with a full-screen overlay instead, which unmounted
       // Monaco and re-registered all 60 themes when it was dismissed.
       ServerEvents.FileLocked,

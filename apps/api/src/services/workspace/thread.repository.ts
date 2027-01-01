@@ -1,6 +1,6 @@
 // Threads — a workspace's conversations. (T096, migration 0007.)
 //
-// The source models one project as one chat thread. That is why
+// The original design modelled one project as one chat thread. That is why
 // `projects.astra_session_id` exists on the workspace row at all: with exactly
 // one conversation per workspace there was nowhere else to put it. An IDE
 // workspace has many, so the agent session pointer moves here — all three

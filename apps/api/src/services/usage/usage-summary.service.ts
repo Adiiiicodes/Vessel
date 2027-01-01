@@ -17,8 +17,8 @@
 //
 // SCOPING. Everything is filtered to the calling user. Provider cost comes from
 // `llm_call_events.user_id`, so a call the pipeline never attributed to a user
-// is not in this summary at all — that is a real hole and it is named in
-// `.agent/logs.md`; `cost-reconciliation.ts` is the report that sees those.
+// is not in this summary at all — that is a real hole;
+// `cost-reconciliation.ts` is the report that sees those.
 //
 // CREDITS MEANS CHARGES, NOT EVERY DEBIT. `ledger_transactions` also carries
 // debits that move credits without charging for anything: a monthly reset

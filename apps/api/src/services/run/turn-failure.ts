@@ -8,9 +8,9 @@
 // so whatever the provider or the engine happened to say went down the stream
 // and into the panel: rate-limit bodies, key prefixes in an auth error, model
 // ids, upstream URLs. And when there was no message, a user saw `engine_failed`
-// with nothing to do about it. v2 found the same thing on its own stream
-// and answered it with `failure-taxonomy.ts`; this is that module in Vessel's
-// vocabulary (a run, a turn, `RunTerminationReason`).
+// with nothing to do about it. An earlier version had the same problem on
+// its own stream and answered it with a failure taxonomy; this is that taxonomy in the
+// thread vocabulary (a run, a turn, `RunTerminationReason`).
 //
 // THE RULE: a client renders only strings that came from here. `title` and
 // `detail` are written for a person; the raw error goes to the log under the

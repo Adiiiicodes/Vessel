@@ -1,4 +1,4 @@
-// The web readiness probe, with the HTTP layer mocked (ported from v2).
+// The web readiness probe, with the HTTP layer mocked.
 import { describe, expect, it } from 'vitest';
 import {
   MAX_PREVIEW_BODY_BYTES,

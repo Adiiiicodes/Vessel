@@ -1,6 +1,6 @@
 // Command hubd is the Vessel realtime hub.
 //
-// It is the Go replacement for v1's Socket.io server: the WebSocket
+// It is the Go replacement for an earlier Socket.io server: the WebSocket
 // endpoint every workspace collaborates over. docs/specs/socket-contract.md is
 // the wire contract and was written before this service existed, precisely so
 // the rewrite could not quietly drop a property of the thing it replaces.

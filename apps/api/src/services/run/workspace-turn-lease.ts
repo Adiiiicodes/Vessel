@@ -14,7 +14,7 @@
 // workspace. A queued run would start minutes later against a tree the first
 // turn has since rewritten, for a prompt written before it was.
 //
-// The shape is v2's `generation-lock.ts`: `SET key value PX ttl NX` to
+// The shape is an earlier generation lock's: `SET key value PX ttl NX` to
 // take it, a compare-and-expire on a timer to keep it, a compare-and-delete to
 // give it back so an expired lease is never deleted by its stale holder, and an
 // AbortSignal that fires when ownership is lost.
@@ -27,7 +27,7 @@ import type { Redis } from 'ioredis';
  *
  * This is crash recovery, not a turn duration limit: a live turn renews. It is
  * what a user waits after an API process dies holding their workspace, so it is
- * short — v2's six hours suits a wizard nobody is typing into, not an
+ * short — that lock's six hours suits a wizard nobody is typing into, not an
  * editor. 90 s is three renewals, so one slow Redis round-trip or a GC pause
  * does not cost a healthy turn its lease.
  */

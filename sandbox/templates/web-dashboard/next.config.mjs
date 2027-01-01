@@ -5,7 +5,7 @@ const nextConfig = {
   // .next-verify/ instead of .next/. Without this, a build run while the preview's
   // `next dev` is live swaps the chunk graph underneath it and every route 500s.
   distDir: process.env.NEXT_DIST_DIR || '.next',
-  // The preview runs behind the core-services preview proxy; allow all hosts in dev.
+  // The preview runs behind the platform preview proxy; allow all hosts in dev.
   eslint: { ignoreDuringBuilds: true },
   typescript: { ignoreBuildErrors: false },
   experimental: {

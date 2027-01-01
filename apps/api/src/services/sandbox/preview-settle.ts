@@ -1,5 +1,4 @@
-// Has the dev server caught up with what the turn just wrote? (ported from an earlier
-// version's preview-settle)
+// Has the dev server caught up with what the turn just wrote?
 //
 // A dev server that answers on its port is not proof it serves the revision a
 // turn just wrote: Next recompiles AFTER the file watcher fires, so a check
@@ -15,7 +14,7 @@ import { createHash } from 'node:crypto';
  * server stamps every stylesheet/chunk URL with `?v=<Date.now()>` of THAT
  * request (and repeats the URLs inside the RSC payload), and a CSP adds a fresh
  * nonce: a stable page then hashed differently on every fetch and the wait ran
- * its whole ceiling every time (v2 run 17a9e8f5). Real edits still change
+ * its whole ceiling every time. Real edits still change
  * the markup, class names or chunk file names, which stay in the hash.
  */
 export function servedHtmlFingerprint(html: string): string {

@@ -2,7 +2,7 @@
  * "Someone else is editing this" — as a strip above the editor, not instead of
  * it.
  *
- * The source rendered `FileLockedOverlay`, a full-screen panel, in place of
+ * An earlier version rendered `FileLockedOverlay`, a full-screen panel, in place of
  * `<CodeEditor/>`. Three things followed from that. You could not READ a file
  * someone else was editing, which is the common case in a review. Monaco was
  * unmounted, so its models, undo stacks and view states went with it. And

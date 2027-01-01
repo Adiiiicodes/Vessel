@@ -135,7 +135,7 @@ export const handleOnMount = (
     });
 
     // Emit cursor position to the hub. Two frames, not one: the contract split
-    // the source platform's `cursor-position` into `cursor:update` and
+    // the original design's `cursor-position` into `cursor:update` and
     // `selection:update`,
     // and a null selection is how a stale remote highlight gets cleared.
     if (socket?.connected && currentFileRef?.current) {
@@ -234,7 +234,7 @@ export const handleOnChange = (
   if (skipUpdateRef.current) return;
 
   // Emit the edits themselves, ordered by the revision they were made against.
-  // The source platform sent the whole file plus an untyped `diff` field
+  // An earlier version sent the whole file plus an untyped `diff` field
   // nothing ever read;
   // `file:change` sends only the ranges, and the server rejects a frame whose
   // revision is already behind.

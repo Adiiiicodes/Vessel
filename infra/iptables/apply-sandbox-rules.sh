@@ -47,7 +47,7 @@ iptables -A MICRODOLPHIN_SANDBOX_EGRESS \
 iptables -A MICRODOLPHIN_SANDBOX_EGRESS \
     -p tcp -d "$SQUID_IP" --dport 3129 -j ACCEPT
 
-# Allow callback to core-services running on the host
+# Allow callback to the platform API running on the host
 iptables -A MICRODOLPHIN_SANDBOX_EGRESS \
     -p tcp -d "$HOST_BRIDGE_IP" --dport 3000 -j ACCEPT
 
@@ -55,9 +55,9 @@ iptables -A MICRODOLPHIN_SANDBOX_EGRESS \
 # apps/api/src/services/llm-gateway). With the gateway on, a sandbox holds no
 # provider key and http://api:3000 is the only way it can reach a model; without
 # this rule every call times out and a turn ends having made no LLM call at all
-# (v2 hit exactly that on its host-bridge equivalent, 2026-10-18).
+# (seen exactly that way on a host-bridge setup, 2026-10-18).
 #
-# Unlike v2, Vessel's API is a CONTAINER on this bridge, not the host, so
+# Unlike a host-bridge setup, Vessel's API is a CONTAINER on this bridge, not the host, so
 # the destination is that container's address and the packet is FORWARDed
 # (bridge netfilter) — no INPUT rule is needed. Port 3000 on that one address
 # and nothing else: not the preview proxy on 3100, not any other member of the
@@ -83,7 +83,7 @@ iptables -A MICRODOLPHIN_SANDBOX_EGRESS \
 
 # REMOVED (Vessel, T006) — SECURITY.
 #
-# The source configuration allowed every sandbox to open raw TCP connections to the
+# The original configuration allowed every sandbox to open raw TCP connections to the
 # platform's own host-published datastores:
 #
 #     for SVC_PORT in 5433 5434 6379 9000; do
@@ -106,7 +106,7 @@ iptables -A MICRODOLPHIN_SANDBOX_EGRESS \
 # Allow raw Postgres/TLS egress (5432) for `drizzle-kit push` schema migrations.
 # The generated app's RUNTIME db traffic uses Neon's serverless driver over
 # HTTPS/443 through Squid (domain-allowlisted in squid.conf), but `drizzle-kit
-# push` — run by core-services at preview boot to apply a web-db or mobile-backend
+# push` — run by the platform at preview boot to apply a web-db or mobile-backend
 # schema — speaks the raw Postgres wire protocol on 5432, which Squid cannot
 # proxy. Neon sits behind dynamic cloud IPs, so allow 5432 by PORT (to tighten,
 # pin Neon's published CIDRs with -d). Without it, tables are never created and

@@ -359,7 +359,7 @@ export class ResumeService {
      * that cannot be cleared, or a status write that fails — the next pass lands
      * in the identical branch and recurses forever. One retry is enough for the
      * legitimate case; anything beyond it is a stuck row, and a typed error is
-     * far better than a blown stack. (known defect #1.)
+     * far better than a blown stack.
      */
     depth = 0,
   ): Promise<

@@ -1,5 +1,4 @@
-// Remove a container and return only when Docker confirms it is gone (ported
-// from v2's confirm-container-removal).
+// Remove a container and return only when Docker confirms it is gone.
 //
 // WHY. `remove({ force: true }).catch(() => undefined)` treats "Docker said no"
 // and "Docker said it is still working on it" as "gone". The warm-container

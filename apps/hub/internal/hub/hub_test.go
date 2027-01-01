@@ -142,7 +142,7 @@ func (s *recordingSessions) snapshot() ([]hub.Session, []string) {
 // ─── tests ───────────────────────────────────────────────────────────────────
 
 // The roster arriving WITH the join is the defect this whole milestone exists
-// to fix: v1's `joined-project` carried the room name and nothing else,
+// to fix: the original `joined-project` carried the room name and nothing else,
 // so a client discovered its peers only when one of them next moved.
 func TestJoinDeliversRosterIncludingTheJoiner(t *testing.T) {
 	t.Parallel()

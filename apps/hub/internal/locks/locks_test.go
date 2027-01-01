@@ -173,7 +173,7 @@ func manager() *locks.Manager { return locks.New(pool, 10*time.Minute) }
 // ── the four behaviours ──────────────────────────────────────────────────────
 
 // A holds it, B is refused BY NAME. The name is the whole reason this event
-// exists: the source's UI rendered the holder's raw id.
+// exists: the original UI rendered the holder's raw id.
 func TestAcquireGrantsThenRefusesTheSecondUserByName(t *testing.T) {
 	ctx := context.Background()
 	m := manager()
@@ -240,7 +240,7 @@ func TestOpeningASecondFileMovesTheLock(t *testing.T) {
 }
 
 // A REFUSED open must not cost the caller the file it already had open. This is
-// the one deliberate departure from the source, which deleted the user's other
+// the one deliberate departure from the original design, which deleted the user's other
 // locks before it had looked at the incumbent.
 func TestARefusedOpenKeepsTheCallersExistingLock(t *testing.T) {
 	ctx := context.Background()
@@ -398,7 +398,7 @@ func TestReleaseConnectionDropsEverythingThatConnectionHeld(t *testing.T) {
 	}
 }
 
-// THE OLD BUG, as a test. v1 created a SECOND unique index on
+// THE ORIGINAL DESIGN'S BUG, as a test. It created a SECOND unique index on
 // (teamId, filename) alongside (projectId, filename), so once anyone on a team
 // locked `src/index.ts` in one project, nobody could lock a file of that name in
 // any other project on the team. migrations/0005 has one unique index and this
@@ -419,7 +419,7 @@ func TestTheSameFilenameCanBeLockedInTwoWorkspaces(t *testing.T) {
 		t.Fatalf("second workspace: %v", err)
 	}
 	if !out.Granted {
-		t.Fatalf("the same filename could not be locked in a second workspace — the source's index bug is back")
+		t.Fatalf("the same filename could not be locked in a second workspace — the old index bug is back")
 	}
 }
 
@@ -511,7 +511,7 @@ func TestTouchExtendsTheHoldersExpiry(t *testing.T) {
 	}
 }
 
-// The race the source lost on `open-file`: two people opening the same unheld
+// The race the original design lost on `open-file`: two people opening the same unheld
 // file at the same instant. Exactly one must win, and the other must be told who
 // did — not both told they hold it.
 func TestConcurrentAcquireProducesExactlyOneWinner(t *testing.T) {

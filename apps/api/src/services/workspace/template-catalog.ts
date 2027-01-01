@@ -174,7 +174,7 @@ export function isTemplateId(value: unknown): value is TemplateId {
 
 /**
  * The `workspaces.engine` value a template produces. `engine` is CHECK'd to
- * `('web','mobile','both')` since migration 0023 of the source; a template
+ * `('web','mobile','both')` since an earlier migration (0023); a template
  * always has exactly one lane, so this never yields `'both'`.
  */
 export function engineForTemplate(id: TemplateId): 'web' | 'mobile' {

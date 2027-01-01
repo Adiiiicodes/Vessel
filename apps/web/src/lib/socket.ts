@@ -1,7 +1,7 @@
 /**
  * The workspace socket client.
  *
- * The source platform ran Socket.io; the Vessel hub is Go with
+ * An earlier version ran Socket.io; the Vessel hub is Go with
  * `coder/websocket` and speaks
  * plain WebSocket JSON frames — `{ v, event, payload, ts }`, one object per text
  * frame, per `docs/specs/socket-contract.md` § 1. This module is the whole of
@@ -12,20 +12,20 @@
  *
  *   1. THE EVENT NAME — carried in the frame's `event` field, dispatched here.
  *   2. RECONNECTION — Socket.io's `reconnection*` options, reimplemented below
- *      with the same numbers the source used (10 attempts, 1 s → 5 s).
+ *      with the same numbers as before (10 attempts, 1 s → 5 s).
  *   3. LIFECYCLE EVENTS — `connect` / `connect_error` / `disconnect` are
  *      delivered through the same `on()` as wire events. They are LOCAL: they
  *      never appear on the wire and are not part of the contract.
  *
  * What it deliberately does NOT supply is ACK CALLBACKS. `socket.emit(ev, data,
  * cb)` has no equivalent on a raw socket, and the contract names a reply event
- * for each of the four places the source used one (§ 1 rule 5) — so callers
+ * for each of the four places that used one (§ 1 rule 5) — so callers
  * listen for `voice:participants` / `workspace:status` instead of passing a
  * callback. `emit()` takes exactly two arguments and there is nowhere to put a
  * third, which is the point: a silently-ignored callback would look like it
  * worked.
  *
- * Usage is unchanged from the source:
+ * Usage is unchanged from the Socket.io version:
  *
  *   const socket = connectSocket(accessToken);
  *   socket.on(ServerEvents.WorkspaceJoined, (p) => …);
@@ -85,7 +85,7 @@ export type OutgoingPayload<E extends OutgoingEventName> = E extends ClientEvent
 
 type AnyHandler = (payload: never) => void;
 
-// ── Reconnection policy — the source's Socket.io numbers, kept ───────────────
+// ── Reconnection policy — the earlier Socket.io numbers, kept ────────────────
 
 const MAX_RECONNECT_ATTEMPTS = 10;
 const RECONNECT_DELAY_MS = 1000;

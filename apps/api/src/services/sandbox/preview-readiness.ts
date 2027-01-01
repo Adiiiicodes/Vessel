@@ -6,7 +6,7 @@
 // every WEB preview the key was never written, and the 503 body reported
 // `state: "unknown"` with a null reason and a null strategy, forever. The
 // reader's own docblock said the payload was "published by ContainerService",
-// which never published anything. (known defect #3.)
+// which never published anything.
 //
 // The fix is not just to add a writer. Two writers open-coding the same JSON
 // shape is how the next drift starts, so the key, the payload and the TTL live

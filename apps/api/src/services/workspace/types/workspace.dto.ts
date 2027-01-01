@@ -1,7 +1,7 @@
 // TypeBox schemas for the /workspaces routes.
 //
 // "Workspace" is the WIRE name for a `projects` row. The table was deliberately
-// not renamed (see .agent/memory.md) — the DB keeps its names, the new route
+// not renamed — the DB keeps its names, the new route
 // paths and JSON use the product's word.
 
 import { Type, type Static } from '@sinclair/typebox';

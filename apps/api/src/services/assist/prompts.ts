@@ -1,13 +1,12 @@
 // prompts.ts — the three assist prompts (T075).
 //
-// PORTED from v1 `src/ai-modules/core/prompt-builder.js`. The wording is
-// kept as close to the source as the new inputs allow, because the wording is
-// the part that was actually tuned — `c162e48 improved the ai terminal
-// suggestions` is a commit about these strings. Where a line had to change, the
-// reason is recorded beside it rather than in a diff nobody will read.
+// The wording is kept as close to the earlier version's as the new inputs
+// allow, because the wording is the part that was actually tuned. Where a line
+// had to change, the reason is recorded beside it rather than in a diff nobody
+// will read.
 //
-// WHAT THE SOURCE HAD THAT WE DO NOT, and why the prompts are shorter for it:
-// its error-detective shelled into the user's container (`ls -la`), read project
+// WHAT THE EARLIER VERSION HAD THAT WE DO NOT, and why the prompts are shorter
+// for it: its error-detective shelled into the user's container (`ls -la`), read project
 // metadata out of MongoDB, and appended a JSON-file "langmem" of the last ten
 // errors, then interpolated all of it into a `=== PROJECT CONTEXT ===` block
 // that was — uniquely among its inputs — never passed through the scrubber. This
@@ -16,7 +15,7 @@
 // pure interpolations of that same metadata, and a prompt line that always reads
 // `unknown` teaches the model to ignore the ones that do not.
 //
-// TEMPERATURE IS PINNED HERE, and the source pinned nothing — it sent only
+// TEMPERATURE IS PINNED HERE; the earlier version pinned nothing — it sent only
 // `model`, `messages`, `max_tokens` and `stream`, so every call inherited Groq's
 // server-side default. That is fine until the default moves and a completion
 // feature starts improvising. These are metered calls against a shared budget;
@@ -24,7 +23,7 @@
 
 import { CURSOR_MARKER } from './window.js';
 
-/** How verbose an explanation should be. Source: `depthInstructions`. */
+/** How verbose an explanation should be. */
 export type ExplainLevel = 'brief' | 'detailed' | 'withExamples';
 
 /** A prompt pair plus the sampling parameters that belong with it. */
@@ -36,7 +35,7 @@ export interface AssistPrompt {
 }
 
 /**
- * Token ceilings, from the source's env-defaulted constants
+ * Token ceilings, from the earlier env-defaulted constants
  * (`AI_MAX_COMPLETION_TOKENS` 256 / `AI_MAX_EXPLAIN_TOKENS` 512 /
  * `AI_MAX_FIX_TOKENS` 1024). Constants rather than config: they are a property
  * of the prompt (a completion that runs past ~256 tokens has stopped being an
@@ -51,7 +50,7 @@ export const ASSIST_MAX_TOKENS = {
 /**
  * One line appended to every system prompt.
  *
- * The source scrubbed its inputs too, but never TOLD the model it had — so a
+ * The earlier version scrubbed its inputs too, but never TOLD the model it had — so a
  * model shown `apiKey: "[REDACTED]"` was free to read it as a literal string
  * value and write code comparing against it, or to helpfully "restore" what it
  * guessed had been there. Naming the placeholder costs eleven words and removes
@@ -76,7 +75,7 @@ export interface CompletePromptInput {
 }
 
 /**
- * Source `buildCompletionPrompt`, verbatim but for the redaction note.
+ * The completion prompt, unchanged but for the redaction note.
  *
  * Temperature 0.1: a completion is a prediction of what the user was already
  * typing, and the failure mode that annoys people is not "boring", it is
@@ -108,7 +107,7 @@ export function buildCompletePrompt(input: CompletePromptInput): AssistPrompt {
 
 // ── 2. Explanation ───────────────────────────────────────────────────────────
 
-/** Source `depthInstructions`, verbatim. */
+/** Per-level depth instructions, unchanged. */
 const DEPTH_INSTRUCTIONS: Record<ExplainLevel, readonly string[]> = {
   brief: [
     'Explain what this code does in 2-3 sentences.',
@@ -132,14 +131,14 @@ export interface ExplainPromptInput {
   code: string;
   language?: string | undefined;
   path?: string | undefined;
-  /** Unknown values fall back to `brief`, as in the source. */
+  /** Unknown values fall back to `brief`, as before. */
   level?: ExplainLevel | undefined;
 }
 
 /**
- * Source `buildExplainPrompt`. The `Language: …  File: …` line keeps the
- * source's two-space separator and single-line layout (the completion prompt
- * splits them across two lines; the inconsistency is theirs and is not worth a
+ * The explain prompt. The `Language: …  File: …` line keeps the
+ * earlier two-space separator and single-line layout (the completion prompt
+ * splits them across two lines; the inconsistency is old and is not worth a
  * behavioural change to tidy).
  */
 export function buildExplainPrompt(input: ExplainPromptInput): AssistPrompt {
@@ -179,13 +178,12 @@ export interface DiagnosePromptInput {
 }
 
 /**
- * Source `buildErrorDetectivePrompt`, minus the container/Mongo/langmem inputs
+ * The error-detective prompt, minus the container/Mongo/langmem inputs
  * this surface does not have (see the file header).
  *
  * The DIAGNOSIS/FIX output format is kept EXACTLY, including the ```command```
  * and ```fix``` fences and the `NO_FILE_FIX` sentinel, because it is a parseable
- * contract: the source has a regex reader for it
- * (`error-detective-service.js:133`) and any client that wants structure rather
+ * contract: a regex reader exists for it, and any client that wants structure rather
  * than prose will want the same four captures. Changing the fence names here
  * would silently break that on the far side of the socket.
  *

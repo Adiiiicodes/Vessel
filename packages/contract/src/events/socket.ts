@@ -1,21 +1,20 @@
 // The realtime socket contract.
 //
 // This is the single vocabulary the browser, the Go hub (apps/hub) and the
-// TypeScript API all speak over the workspace WebSocket. It is derived from the
-// Codex sources being merged — the v1 frontend `packages/types/message.ts` (event
-// NAMES only, no payloads) and v1 `src/sockets/*.js` (payloads, written
-// inline at each `emit` site and never typed) — and it fixes the drifts that
-// arrangement produced. docs/specs/socket-contract.md carries the old→new name
+// TypeScript API all speak over the workspace WebSocket. It replaces the
+// original design, where event NAMES were typed in the frontend with no payloads
+// and the payloads were written inline at each `emit` site and never typed, and
+// it fixes the drifts that arrangement produced. docs/specs/socket-contract.md carries the old→new name
 // table and the framing rules.
 //
-// THREE THINGS CHANGED FROM THE SOURCE, DELIBERATELY:
+// THREE THINGS CHANGED FROM THE ORIGINAL DESIGN, DELIBERATELY:
 //
-// 1. PROJECT → WORKSPACE. Codex's unit of collaboration was a `project` scoped
+// 1. PROJECT → WORKSPACE. The original unit of collaboration was a `project` scoped
 //    inside a `team`, and every room was the string `${teamId}-${projectId}`.
 //    Vessel's unit is a workspace, and membership is resolved from the JWT at
 //    handshake time, so the events carry a `workspaceId` and no `teamId`.
 //
-// 2. `exitCode`, EVERYWHERE. v1 emitted `code` on `command-result` and
+// 2. `exitCode`, EVERYWHERE. The old server emitted `code` on `command-result` and
 //    `code` on `container-exec-result`, while the frontend's ExecutionResult
 //    type read `run.code`; nothing named the field the same way twice and
 //    nothing type-checked the difference. Every result-bearing event here uses
@@ -29,7 +28,7 @@
 //    — the version is what lets a client reject an update older than the one it
 //    already applied, which is the whole reason the field exists.
 //
-// FRAMING. v1 ran Socket.io, which supplied the event name, the room
+// FRAMING. The original server ran Socket.io, which supplied the event name, the room
 // fan-out and per-call ack callbacks for free. The new hub is Go with
 // `coder/websocket` and speaks plain WebSocket JSON frames, so all three have to
 // be in the message itself:
@@ -38,7 +37,7 @@
 //
 // One JSON object per WebSocket text frame, `v` first so a receiver can reject a
 // version it does not implement before parsing anything else. There are no ack
-// callbacks: every Socket.io `callback(...)` in the source became a named server
+// callbacks: every earlier Socket.io `callback(...)` became a named server
 // event (`voice:participants`, `voice:mute`, `workspace:status`), because a raw
 // WebSocket has no request/response correlation and inventing one for four call
 // sites is worse than naming the four replies.
@@ -113,7 +112,7 @@ export interface Selection {
 
 /**
  * A single text replacement. `revision` on the containing event is what orders
- * these; the codex source broadcast whole file contents on every keystroke plus
+ * these; an earlier version broadcast whole file contents on every keystroke plus
  * an untyped `diff` field that nothing ever read.
  */
 export interface TextEdit {
@@ -186,7 +185,7 @@ export interface IceCandidate {
  * SERVED BY THE HUB, not hardcoded in the client, and that is the whole point.
  * STUN alone cannot connect two peers behind symmetric NAT — most corporate
  * networks, much of mobile carrier NAT — and the fix is a TURN relay, whose
- * credentials cannot live in a frontend bundle. The source hardcoded three
+ * credentials cannot live in a frontend bundle. An earlier version hardcoded three
  * public STUN servers in the browser and had no answer for the case where they
  * are not enough.
  */
@@ -197,9 +196,9 @@ export interface IceServer {
 }
 
 /**
- * Workspace lifecycle. `hibernated` is codex's `paused` (container kept, stopped)
+ * Workspace lifecycle. `hibernated` was once `paused` (container kept, stopped)
  * and `stopped` is a real teardown; they were the same event with a different
- * string in the source, which is why the UI could not tell a resumable
+ * string in an earlier version, which is why the UI could not tell a resumable
  * workspace from a cold one.
  */
 export type WorkspaceState =
@@ -372,7 +371,7 @@ export type ServerEventName = (typeof ServerEvents)[keyof typeof ServerEvents];
 
 /**
  * Join a workspace room. No credential here: the JWT is presented at the
- * WebSocket handshake and membership is resolved from it. v1 took a
+ * WebSocket handshake and membership is resolved from it. An earlier version took a
  * `{ teamId, projectId }` pair and re-queried Mongo for membership on every
  * event, which is the check the hub does once, at connect.
  */
@@ -416,7 +415,7 @@ export interface FileClosePayload {
   path: string;
 }
 
-/** Explicit lock, without opening. Codex had no such event — a lock could only
+/** Explicit lock, without opening. There was no such event before — a lock could only
  *  be acquired as a side effect of `open-file` or `file-edit`. */
 export interface FileLockPayload {
   path: string;
@@ -473,7 +472,7 @@ export interface FileDeletePayload {
 
 /**
  * Open a pty. `terminalId` is chosen by the CLIENT so it can route output
- * before the server has answered — v1 had one implicit terminal per
+ * before the server has answered — an earlier version had one implicit terminal per
  * socket and no id at all, which is why a second terminal tab was impossible.
  */
 export interface TerminalCreatePayload {
@@ -502,7 +501,7 @@ export interface TerminalInputPayload {
   data: string;
 }
 
-/** No equivalent in v1: v1 exec'd without a tty, so a resize
+/** No earlier equivalent: commands were exec'd without a tty, so a resize
  *  had nothing to resize and every full-screen program rendered at 80x24. */
 export interface TerminalResizePayload {
   terminalId: string;
@@ -510,7 +509,7 @@ export interface TerminalResizePayload {
   rows: number;
 }
 
-/** `signal` omitted ⇒ `SIGINT` (the Ctrl+C the source's `terminal-kill` sent). */
+/** `signal` omitted ⇒ `SIGINT` (the Ctrl+C the earlier `terminal-kill` sent). */
 export interface TerminalKillPayload {
   terminalId: string;
   signal?: string;
@@ -518,7 +517,7 @@ export interface TerminalKillPayload {
 
 /**
  * Run one command to completion and report its exit code. This is the
- * non-interactive path — `container-exec` in the source — kept separate from
+ * non-interactive path — formerly `container-exec` — kept separate from
  * the pty because its result is a value, not a stream.
  */
 export interface CommandRunPayload {
@@ -565,7 +564,7 @@ export interface VoiceIcePayload {
   candidate: IceCandidate;
 }
 
-/** Absolute, not a toggle: the source's `voice-mute-toggle` carried the new
+/** Absolute, not a toggle: the earlier `voice-mute-toggle` carried the new
  *  state anyway, and a true toggle desynchronises on a dropped frame. */
 export interface VoiceMutePayload {
   isMuted: boolean;
@@ -575,7 +574,7 @@ export interface VoiceParticipantsRequestPayload {
   workspaceId: string;
 }
 
-/** `hibernate` omitted ⇒ true (pause, keep the container). Mirrors the source's
+/** `hibernate` omitted ⇒ true (pause, keep the container). Mirrors the earlier
  *  `stop-container { pause }`, whose default was also pause. */
 export interface WorkspaceStopPayload {
   workspaceId: string;
@@ -591,7 +590,7 @@ export interface WorkspaceStatusRequestPayload {
 }
 
 /**
- * Which assistant flow a request is. These are codex's three AI socket events
+ * Which assistant flow a request is. These were three AI socket events
  * — `ai-suggest`, `ai-explain`, `ai-debug-error` — collapsed into one event
  * with a discriminant, because they differ only in the prompt the server
  * builds. Three events meant three payload shapes, three result events, and no
@@ -652,7 +651,7 @@ export interface AssistCancelPayload {
 
 /**
  * The join acknowledgement, and the client's whole initial state: who else is
- * here, what is locked, and the current notepad. v1 needed four events
+ * here, what is locked, and the current notepad. An earlier version needed four events
  * for this (`joined-project`, `active-locks`, `container-status`, plus the
  * notes riding on `joined-project`) and they could arrive in any order.
  */
@@ -871,7 +870,7 @@ export interface TerminalCreatedPayload {
 
 /**
  * A chunk of pty output. `seq` is per-terminal and monotonic so a client can
- * detect a gap; the source emitted raw chunks with no ordering information at
+ * detect a gap; an earlier version emitted raw chunks with no ordering information at
  * all, and interleaved them from two code paths.
  */
 export interface TerminalOutputPayload {
@@ -954,7 +953,7 @@ export interface VoiceMuteBroadcastPayload {
 }
 
 /**
- * Replaces the source's `voice-get-participants` ack callback.
+ * Replaces the earlier `voice-get-participants` ack callback.
  *
  * `iceServers` is OPTIONAL — a minor change under §6 of socket-contract.md, and
  * one a client that ignores it is unaffected by (§1 rule 3). It rides on this
@@ -1015,7 +1014,7 @@ export interface AssistUsage {
 /**
  * The assistant finished. `model` is what actually answered, which is not
  * always what was asked for, and `usage` is the row this call wrote to
- * `llm_call_events` — the accounting codex's version had none of.
+ * `llm_call_events` — the accounting an earlier version had none of.
  */
 export interface AssistDonePayload {
   requestId: string;
@@ -1041,7 +1040,7 @@ export interface AssistErrorPayload {
 
 /**
  * The catch-all failure. `event` names the client event that caused it when
- * there was one. `retryable` is the field the source never had: every failure
+ * there was one. `retryable` is the field an earlier version never had: every failure
  * arrived as `{ message: string }` and a client could not tell "join a
  * workspace first" from "you are not a member".
  */

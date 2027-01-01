@@ -49,7 +49,7 @@ type ReadinessPayloadFromRedis = Partial<PreviewReadinessPayload>;
  * This docblock used to cite `ContainerService` and a
  * docs/contracts/preview-readiness.contract.md that does not exist. Neither ever
  * wrote the key, which is why the body said state 'unknown' for every web
- * preview (defect #3, fixed in T029).
+ * preview (fixed in T029).
  */
 async function buildNotReadyResponse(
   fastify: FastifyInstance,

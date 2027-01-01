@@ -1,6 +1,6 @@
 // The agent stream contract — the SSE vocabulary of one turn.
 //
-// Derived from the imported engine's real emitters, not from a design: every
+// Derived from the engine's real emitters, not from a design: every
 // name below traces to a `writeSse(...)` in
 // apps/api/src/services/generation/routes/{generation,partial-gen}.routes.ts and
 // apps/api/src/services/project/routes/project.routes.ts, an `onEvent(...)` in

@@ -54,7 +54,7 @@ type collabIn struct {
 //
 // THE FRAME'S OWN IDENTITY FIELDS ARE IGNORED, and this is the reason these
 // events are re-encoded rather than relayed verbatim: a client that could name
-// the actor could forge a teammate's cursor, and v1 did exactly that —
+// the actor could forge a teammate's cursor, and the original design did exactly that —
 // it trusted the `userId` in the payload because the socket's session data was
 // not always to hand.
 func actorOf(c *hub.Client) collab.Actor {

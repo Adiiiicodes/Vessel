@@ -23,7 +23,6 @@ import type { FastifyRequest } from 'fastify';
 import { AppError } from '@vessel/shared';
 /**
  * Header carrying the shared internal secret on host->container calls.
- * (Previously exported from the retired engine's type module.)
  */
 export const HEADER_INTERNAL_TOKEN = 'x-internal-token';
 

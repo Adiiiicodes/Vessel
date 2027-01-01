@@ -2,7 +2,7 @@
 //
 // EVERY TICK BELOW RUNS ON EXACTLY ONE INSTANCE (T114). This plugin is loaded by
 // every API process, so until T114 each job ran once per process per tick — five
-// times over, in the PM2 cluster the source shipped, and once per container
+// times over, in the PM2 cluster an earlier version shipped, and once per container
 // here. `withLeaderLock` (utils/leader-lock.ts) is now wrapped around every tick
 // body: a Postgres session advisory lock for mutual exclusion, plus a claim on
 // `scheduler_jobs` so two instances with staggered timers cannot each take their

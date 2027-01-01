@@ -59,8 +59,8 @@ export const billingEnvSchema = {
   // @deprecated removed next release — use BILLING_PRICE_BASIS. The old,
   // misnamed spelling of the same choice: 'false' = flat, anything else =
   // measured. ITS DEFAULT FLIPPED FROM 'false' TO 'true' IN T110 — that is a
-  // pricing decision, not a bug fix, and it is recorded as one in
-  // `.agent/logs.md`. BILLING_PRICE_BASIS wins whenever it is set.
+  // pricing decision, not a bug fix, and it is recorded as one.
+  // BILLING_PRICE_BASIS wins whenever it is set.
   CREDITS_METERED: Type.String({ default: 'true' }),
 
   // ─── Workspace compute metering (T110) ────────────────────────────────────

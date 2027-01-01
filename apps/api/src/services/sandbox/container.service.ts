@@ -575,7 +575,7 @@ export class ContainerService {
    * original schema (migration 006; only `preview_port`'s NOT NULL was ever
    * dropped, in 015). Every call therefore threw, the catch swallowed it, the
    * row kept naming the dead container, and the caller recursed into the same
-   * branch — unbounded, until the stack blew. (known defect #1.)
+   * branch — unbounded, until the stack blew.
    *
    * NULL is attempted first, because the baseline schema (T021) makes the column
    * nullable. The `''` sentinel is the fallback so the reference is cleared even
@@ -1113,8 +1113,8 @@ export class ContainerService {
    * preview traffic and the client heartbeat — NOT by the agent working. A long
    * turn with the tab in the background looks idle to the reaper, and stopping
    * its container kills the turn mid-edit and the user's dev server with it.
-   * (v2 asks the same question of its Redis generation lock; here the
-   * `runs` table is the record of live work.)
+   * (An earlier version asked the same question of a Redis generation lock;
+   * here the `runs` table is the record of live work.)
    *
    * FAILS CLOSED. A check that cannot be answered counts as a live run: a
    * container left up one more tick costs a few minutes of compute, a wrong

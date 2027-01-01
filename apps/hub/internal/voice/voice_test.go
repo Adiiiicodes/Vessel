@@ -129,7 +129,7 @@ func ids(ps []Participant) []string {
 
 // ── The roster ───────────────────────────────────────────────────────────────
 
-// The defect this closes is the source's: `voice-join` answered through a
+// The defect this closes is the original design's: `voice-join` answered through a
 // Socket.io ack callback, which a raw socket does not have, so the roster had to
 // become a named event or a joining browser would have nobody to offer to.
 func TestJoinAnswersWithTheRosterAndAnnouncesToPeersOnly(t *testing.T) {

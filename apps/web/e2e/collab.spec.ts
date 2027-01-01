@@ -153,7 +153,7 @@ test('(ii) the member opens a file and the owner sees it locked, by name', async
   // The owner opens the same file. The hub refuses the lock and answers
   // `file:locked` to the owner ALONE — the tab still opens, read-only, with a
   // banner naming the holder. That behaviour is T083's, and this is the first
-  // time it has met a real hub: the source replaced the whole editor with a
+  // time it has met a real hub: an earlier version replaced the whole editor with a
   // full-screen overlay, so you could not read a file a colleague had open.
   await owner.page.getByTestId(`tree-row-${filePath}`).click();
   const banner = owner.page.getByTestId('file-locked-banner');

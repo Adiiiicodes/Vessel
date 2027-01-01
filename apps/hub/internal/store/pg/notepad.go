@@ -16,7 +16,7 @@ import (
 // adds (`notes`, `notes_version`, `notes_updated_by`) and touches no other
 // column of `projects`. It is on `projects` rather than in a table of the hub's
 // own because that is where the value belongs to the reader — a workspace's
-// notes are a property of the workspace, the source kept them on the project row
+// notes are a property of the workspace, the original design kept them on the project row
 // for the same reason, and a `workspace_notes` table would make every consumer
 // that wants a project and its notes do a join to discover a nullable string.
 //

@@ -239,7 +239,7 @@ locally — no account, no shared credential, nothing fetched but images.
 
 **Every command below was run, in this order, from a fresh `git clone` into an
 empty directory on the build host.** Where one of them used to be wrong, it is
-wrong no longer; the corrections are recorded in `.agent/logs.md` under T117.
+wrong no longer.
 
 ```bash
 # 0 ── prerequisites
@@ -440,8 +440,7 @@ collide there. If you set it in `.env`, know that you are setting both.
 
 **This is a development build that has only run on one laptop.** Everything in
 [What it does](#what-it-does) is implemented, and most of it has been driven end
-to end against a live stack; `.agent/logs.md` records what was measured, when,
-and by which task.
+to end against a live stack.
 
 - **Model turns are verified.** On 2027-01-01 chat, build and edit turns ran end
   to end on DeepSeek V4 Flash, and a chat turn on DeepSeek V4 Pro through its
@@ -463,7 +462,6 @@ and by which task.
   `design_import` and `auth_providers` entries go green whenever the third-party
   host is up, credential or not.
 
-
 ## The technology split, and why
 
 <details>
@@ -471,11 +469,11 @@ and by which task.
 
 | Part | Language | Why this and not the obvious alternative |
 |---|---|---|
-| `apps/api` | TypeScript · Fastify | **It is the core engine.** 111,969 lines of working sandbox lifecycle, generation pipeline, verification gates and billing, with a 5,000-test suite attached. Its ecosystem — Dockerode, the AWS SDK, the S3 and OpenRouter clients — is where the integrations already are. |
+| `apps/api` | TypeScript · Fastify | **It is the core engine.** 111,969 lines of sandbox lifecycle, generation pipeline, verification gates and billing, with a 5,000-test suite attached. Its ecosystem — Dockerode, the AWS SDK, the S3 and OpenRouter clients — is where the integrations already are. |
 | `apps/auth` | Go | A token issuer wants to be a **small static binary with a tiny attack surface**: 32.4 MB image, 13.6 MB binary, no runtime, no dependency tree to audit. Every other service only *verifies*, so the signing key lives in exactly one process. Interop is proved rather than assumed — the Go token tests shell out to the API's own `jsonwebtoken` to verify what Go signed. |
 | `apps/hub` | Go | **Fan-out is the workload, and it is concurrent by nature.** One cursor in a room of a hundred is 99 outbound frames; measured at 68,165 frames/second out of two rooms of 100 at 1.36 cores. Goroutines per connection plus `go test -race` on every package is the cheapest way to be confident about a process that pumps PTY bytes for hundreds of sockets at once. |
 | `apps/web` | Next.js 16 · React 19 | The workbench is a **document-oriented app with deep routing and heavy client state**; Monaco and xterm are the two components that decide the product, and both are React-ecosystem-first. Server components keep the shell cheap while the editor, terminal and preview panes stay entirely client-side. |
-| `packages/astra` | TypeScript · plain Node 24, in the workspace image | **The agent is ours to change, and it has nothing to compile at run time.** It is the in-house harness from the same lineage as `apps/api`, driven over the HTTP contract the API already spoke, and it replaced a vendored opencode monorepo that ran from source on Bun. It runs on its own Node (24, against the API's 20) because it ships inside the sandbox image, not beside the API. |
+| `packages/astra` | TypeScript · plain Node 24, in the workspace image | **The agent is ours to change, and it has nothing to compile at run time.** It is the in-house harness, driven over the HTTP contract the API already spoke, and it replaced a vendored opencode monorepo that ran from source on Bun. It runs on its own Node (24, against the API's 20) because it ships inside the sandbox image, not beside the API. |
 | `packages/contract` | TypeScript, mirrored in Go | The realtime protocol exists in **two languages**, and `go build` is perfectly happy when they drift. `pnpm check:contract` compares `packages/contract/src` against `apps/hub/internal/contract` and fails CI when they disagree — at last count **client=44 server=48 stream=22** events in sync. It is a CI gate rather than codegen because generated Go from TypeScript would have been a third artifact to keep honest. |
 | `infra/edge` | Caddy | TLS for `*.vessel.localhost` from an internal CA with no ACME, plus hostname routing, in one readable file. |
 
@@ -517,7 +515,7 @@ packages and **255 in `apps/hub`** across 17. The last full measured runs:
 | `apps/auth` | 170 test functions green under `-race` (8 m 55 s) | 2026-08-27 |
 | `apps/hub` | `go vet` clean, `gofmt -l` empty, `go test ./... -race` green on every package | 2026-08-29 |
 
-The 8 skipped API suites are the older environment-gated integration tests
+The 8 skipped API suites are the environment-gated integration tests
 (real Postgres, Squid/iptables egress, gVisor, a staging URL, ffmpeg). They are
 skipped, not deleted, and switching them on is the single highest-value testing
 change still available here.
@@ -584,10 +582,6 @@ procedure in full), [`docs/local-hostnames.md`](docs/local-hostnames.md).
 measured rather than estimated, in one place;
 [`docs/closing-summary.md`](docs/closing-summary.md) is what was built, what was
 not, and what the next person should pick up.
-
-**How it was built** — `.agent/context.md` (standing decisions),
-`.agent/memory.md` (durable facts, measured baselines, gotchas) and
-`.agent/logs.md` (one entry per task, with what broke and what it cost).
 
 </details>
 

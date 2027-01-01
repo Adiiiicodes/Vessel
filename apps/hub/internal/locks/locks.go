@@ -1,10 +1,10 @@
 // Package locks owns the exclusive editing lock on one path in one workspace.
 //
-// FOUR RULES, and all four come from reading what the source actually did
-// (v1/src/sockets/fileLockHandlers.js, sessionHandlers.js):
+// FOUR RULES, and all four come from reading what the original design actually
+// did:
 //
 //  1. ONE LOCK PER USER PER WORKSPACE. Opening a second file MOVES the lock
-//     rather than adding one. The source did this too — it deleted the user's
+//     rather than adding one. The original design did this too — it deleted the user's
 //     other locks on every `open-file` — but as a repair ("stale lock cleanup")
 //     rather than as the rule, so a client could never tell whether it still
 //     held the file it opened a minute ago. Here it is the rule, it happens
@@ -15,24 +15,24 @@
 //     record of who is connected (migrations/0004), so a lock whose
 //     connection_id has no row there belongs to a socket that no longer exists —
 //     a hub that was SIGKILLed, a disconnect whose cleanup did not run. Without
-//     this, one crashed process locks a file for everybody, forever. The source
-//     had the same check against its `sessions` collection and it is the one
+//     this, one crashed process locks a file for everybody, forever. The original
+//     design had the same check against its `sessions` collection and it is the one
 //     piece of its lock handling that was right.
 //
 //  3. A LOCK PAST ITS TTL IS STEALABLE. `expires_at`, pushed forward by the
-//     holder's own actions. v1 expired locks with a Mongo TTL index,
+//     holder's own actions. The original design expired locks with a Mongo TTL index,
 //     which DELETES the row — so a lock could vanish from under an open editor
 //     with no event sent to anyone, and the editor found out by having its next
 //     save silently accepted. Here expiry makes a lock stealable, the sweep that
 //     removes the row broadcasts `file:unlocked`, and a client always learns.
 //
 //  4. THE LOSER IS TOLD WHO WON, BY NAME. The denial carries the holder's
-//     handle, resolved by joining `users` at read time. The source's lock row
+//     handle, resolved by joining `users` at read time. The original lock row
 //     carried only an id and its frontend rendered "File is locked by
 //     507f1f77bcf86cd799439011".
 //
-// ONE DELIBERATE DEPARTURE FROM THE SOURCE: a REFUSED open does not cost you the
-// lock you already hold. v1 deleted the user's other locks at the top of
+// ONE DELIBERATE DEPARTURE FROM THE ORIGINAL DESIGN: a REFUSED open does not cost
+// you the lock you already hold. The original design deleted the user's other locks at the top of
 // `open-file`, before it had looked at the incumbent, so clicking a file a
 // colleague had open silently released the file you were editing. Here the move
 // happens only once the acquire has succeeded.
@@ -59,7 +59,7 @@ import (
 
 // DefaultTTL is how long a lock survives without its holder doing anything.
 //
-// TEN MINUTES, against v1's sixty. The number answers one question: how
+// TEN MINUTES, against the earlier sixty. The number answers one question: how
 // long should a file stay locked for a collaborator who walked away without
 // closing it? An hour is long enough that the answer in practice was "message
 // them and wait" — the lock outlived the reason for it. Ten minutes is long
@@ -77,7 +77,7 @@ const DefaultTTL = 10 * time.Minute
 //
 // Username is NOT a column: it is joined from `users` at read time. A
 // denormalised copy would go stale the moment somebody changed their handle,
-// and the whole reason this field exists is that the source stored only the id
+// and the whole reason this field exists is that the original design stored only the id
 // and its UI showed the id.
 type Lock struct {
 	WorkspaceID  string
@@ -146,8 +146,8 @@ func (m *Manager) interval() string { return fmt.Sprintf("%d seconds", int64(m.t
 // it empty. The insert is therefore ON CONFLICT DO NOTHING: exactly one of them
 // affects a row, the other affects none and goes round again, this time finding
 // the winner's row and being denied (or granted, if it is the same user).
-// v1 hit this identical race and fixed it the same way after an audit —
-// see the AUDIT-015 comment in fileLockHandlers.js — but only on `file-edit`, so
+// The original design hit this identical race and fixed it the same way after
+// an audit, but only on `file-edit`, so
 // `open-file` kept the read-then-insert version that loses it.
 func (m *Manager) Acquire(ctx context.Context, workspaceID, path, userID, username, connectionID string) (Outcome, error) {
 	const attempts = 3
@@ -326,7 +326,7 @@ func (m *Manager) acquireOnce(ctx context.Context, workspaceID, path, userID, us
 // SCOPED TO THE USER, not the connection: a second tab closing the file releases
 // the lock the first tab took, which is the same one-seat-per-user rule Acquire
 // enforces. Scoping it by connection_id would leave a lock behind every time a
-// user switched tabs — the leak the source's `close-file` handler papered over
+// user switched tabs — the leak the original `close-file` handler papered over
 // with a debug line reading "already released or never acquired".
 func (m *Manager) Release(ctx context.Context, workspaceID, path, userID string) (*Lock, error) {
 	l := Lock{WorkspaceID: workspaceID, Path: path, UserID: userID}
@@ -472,7 +472,7 @@ func (m *Manager) Sweep(ctx context.Context) ([]Lock, error) {
 // other frame uses (handle → name → user-<id[:8]> → "user").
 //
 // It borrows internal/store/pg's User for that rather than restating the chain,
-// because two copies of a fallback chain is exactly how the source ended up
+// because two copies of a fallback chain is exactly how the original design ended up
 // broadcasting bare ids from some handlers and ids-plus-username from others.
 // A user row that has vanished still yields a label rather than an error: the
 // lock is real and somebody has to be named as holding it.

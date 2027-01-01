@@ -134,7 +134,7 @@ describe('planSchedule', () => {
   });
 });
 
-describe('the host plan of a Figma website (core-services `src/flows/figma/lanes.ts`, which pins this same fixture)', () => {
+describe('the host plan of a Figma website', () => {
   const GOLOBE = ['/', '/flights-search', '/flight-listing', '/flight-detail', '/hotel-search', '/hotel-listing', '/booking-detail', '/login', '/sign-up', '/account'];
   const raw: unknown = JSON.parse(readFileSync(new URL('./__fixtures__/figma-golobe-plan.json', import.meta.url), 'utf8'));
   it('is accepted on the starter template with the design\'s routes as host checks (home is the foundation\'s), and fans out to six workers', () => {

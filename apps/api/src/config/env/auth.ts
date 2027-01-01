@@ -45,7 +45,7 @@ export const authEnvSchema = {
   // T117 decoded one freshly minted token and read `iss=microdolphin type=access
   // ttl_seconds=3600` off it. Three defaults that agree mean `.env` is now an
   // override rather than a prerequisite; deployments that still want the
-  // old name set JWT_ISSUER explicitly, on all three services at once.
+  // old `microdolphin` name set JWT_ISSUER explicitly, on all three services at once.
   JWT_ISSUER: Type.String({ default: 'vessel' }),
   // THE internal shared secret. One value authenticates every hop that does not
   // carry a user JWT: sandbox -> API callbacks, the preview-registration

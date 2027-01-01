@@ -448,7 +448,7 @@ func TestTheFirstOutputAfterAQuietPeriodIsNotDelayed(t *testing.T) {
 
 // ─── the end of a terminal ───────────────────────────────────────────────────
 
-// The contract's default: an omitted signal is the Ctrl+C the source's
+// The contract's default: an omitted signal is the Ctrl+C the earlier
 // `terminal-kill` sent, and the shell survives it.
 func TestKillWithNoSignalInterruptsRatherThanDestroys(t *testing.T) {
 	t.Parallel()

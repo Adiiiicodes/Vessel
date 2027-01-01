@@ -35,8 +35,8 @@ const check = (name = 'typecheck'): VerifyCheck => ({ name, cmd: name, timeoutMs
 const failed = (output: string, name = 'typecheck'): CheckResult => ({ check: check(name), ok: false, exit: 2, output, ms: 1 });
 
 describe('host gate diff', () => {
-  // Vessel's host gate is apps/api/src/services/sandbox/gates/script.gate.ts (the fork split core-services'
-  // clean-build-gate into pluggable gates). What must not drift is the marker and the command shape.
+  // Vessel's host gate is apps/api/src/services/sandbox/gates/script.gate.ts (the clean-build gate, split
+  // into pluggable gates). What must not drift is the marker and the command shape.
   const source = readFileSync(path.resolve(__dirname, '../../../../apps/api/src/services/sandbox/gates/script.gate.ts'), 'utf8');
 
   it('the default checks use the host gate\'s marker and command shape', () => {

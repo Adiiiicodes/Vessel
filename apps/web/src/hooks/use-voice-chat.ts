@@ -385,7 +385,7 @@ export function useVoiceChat(
     });
     setIsMuted(newMuted);
 
-    // Notify server. Absolute, not a toggle: the source's `voice-mute-toggle`
+    // Notify server. Absolute, not a toggle: the earlier `voice-mute-toggle`
     // carried the new state anyway, and a true toggle desynchronises the moment
     // one frame is dropped.
     if (socket) {

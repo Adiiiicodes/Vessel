@@ -1,7 +1,7 @@
 // Tests for the cursor-window builder.
 //
 // Bounds are the whole job here. Every interesting case is a cursor at or past
-// an edge of the file, because that is where the source's version silently
+// an edge of the file, because that is where an earlier version silently
 // produced a window with no cursor in it.
 
 import { describe, it, expect } from 'vitest';
@@ -26,7 +26,7 @@ describe('buildCursorWindow — the slice', () => {
     expect(w.truncated).toBe(false);
   });
 
-  it('is SYMMETRIC — the source was 40 above and 39 below, off by one', () => {
+  it('is SYMMETRIC — an earlier version was 40 above and 39 below, off by one', () => {
     const w = buildCursorWindow({ content: file(500), line: 200, col: 1 });
     expect(w.cursorLine - w.startLine).toBe(w.endLine - w.cursorLine);
   });
@@ -58,7 +58,7 @@ describe('buildCursorWindow — bounds', () => {
   });
 
   it('clamps a cursor line past the end of the file onto the last line', () => {
-    // An editor reports this on a trailing empty line. The source silently
+    // An editor reports this on a trailing empty line. An earlier version silently
     // omitted the marker entirely here and prompted with a cursorless window.
     const w = buildCursorWindow({ content: file(10), line: 9999, col: 1 });
     expect(w.cursorLine).toBe(10);
@@ -87,7 +87,7 @@ describe('buildCursorWindow — bounds', () => {
 });
 
 describe('buildCursorWindow — the marker', () => {
-  it('splices INLINE at the column, which the source could not do at all', () => {
+  it('splices INLINE at the column, which an earlier version could not do at all', () => {
     const w = buildCursorWindow({ content: 'const x = foo(bar);', line: 1, col: 15 });
     expect(w.text).toBe(`const x = foo(${CURSOR_MARKER}bar);`);
   });
@@ -132,7 +132,7 @@ describe('buildCursorWindow — the character budget', () => {
   });
 
   it('truncates AROUND the column when the cursor line alone is over budget', () => {
-    // The source sliced from the front, which threw the marker away silently.
+    // An earlier version sliced from the front, which threw the marker away silently.
     const long = 'a'.repeat(500) + 'MID' + 'b'.repeat(500);
     const w = buildCursorWindow({ content: long, line: 1, col: 501, maxChars: 100 });
     expect(w.truncated).toBe(true);

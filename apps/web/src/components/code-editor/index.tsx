@@ -258,7 +258,7 @@ const CodeEditor = memo(function CodeEditor({
     reconcile(openOrder);
   }, [openOrder]);
 
-  // Read-only is an OPTION, not a different component. The source swapped the
+  // Read-only is an OPTION, not a different component. An earlier version swapped the
   // editor for a full-screen overlay, which unmounted Monaco and re-registered
   // all sixty monaco-themes themes when the overlay was dismissed.
   useEffect(() => {
@@ -324,7 +324,7 @@ const CodeEditor = memo(function CodeEditor({
       const model = getModel(data.path);
       if (!model) return;
 
-      // The contract sends EDITS, not the whole file. The source platform
+      // The contract sends EDITS, not the whole file. An earlier version
       // broadcast the whole content on every keystroke plus an untyped `diff`
       // nothing read,
       // which is what made two people typing overwrite each other.
@@ -395,7 +395,7 @@ const CodeEditor = memo(function CodeEditor({
       drawRemoteCursor(data.userId, data.position);
     };
 
-    // Selection is its own event now — the source platform packed it into the
+    // Selection is its own event now — an earlier version packed it into the
     // cursor frame,
     // which meant a highlight could never be cleared without moving the caret.
     const handleUserSelection = (data: SelectionUpdateBroadcastPayload) => {

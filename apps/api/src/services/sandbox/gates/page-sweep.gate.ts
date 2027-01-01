@@ -6,7 +6,7 @@
 // serves the preview does: a route that crashes there is a page the user sees
 // crashed. `route.gate.ts` already probes, but only the routes it is handed
 // (eight, static, no links followed), so a dynamic `/blog/[slug]` page is never
-// requested by anything. This is v2's lean page check, in Vessel's gate
+// requested by anything. This is a lean page check, in Vessel's gate
 // shape:
 //
 //   • every App Router page of the file tree, not the first few;
@@ -378,14 +378,14 @@ export interface PageSweepPlan {
 /**
  * A 5xx right after an edit is often `next dev` mid-recompile ("Cannot read
  * properties of null (reading 'useContext')" from a stale React instance) and is
- * gone on the next request. v2 measured it: 2 of 5 runs paid a 50 s repair
+ * gone on the next request. An earlier version measured it: 2 of 5 runs paid a 50 s repair
  * turn for an error the repair could not find and the recheck did not see. One
  * retry after this pause; a real error answers 5xx again.
  */
 export const TRANSIENT_5XX_RETRY_MS = 3_000;
 
 /**
- * v2 sweeps 40 pages in 150 s after a one-shot generation. This runs after
+ * An earlier version swept 40 pages in 150 s after a one-shot generation. This runs after
  * an interactive turn, with the user waiting on the reply, so it is cut to what
  * a minute buys: 25 pages (the cap `route-warmer` uses for the same reason) at
  * three in flight.
@@ -488,7 +488,7 @@ export async function sweepPages(input: {
   };
 
   // The queue GROWS while a request is in flight (its page's links), so an empty
-  // queue only ends a worker when nobody is still requesting. v2's loop read
+  // queue only ends a worker when nobody is still requesting. An earlier loop read
   // `queue[cursor++]` and returned on undefined: every idle worker pushed the
   // cursor past the end and quit, so the links the last worker then appended at
   // those indexes were never requested — with one root page and three workers,

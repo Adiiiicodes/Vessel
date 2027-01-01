@@ -405,7 +405,7 @@ const initialState = {
   notepadVersion: 0,
 };
 
-/** `a/b` is under `a`; `a/bc` is not. The source's check was `startsWith`. */
+/** `a/b` is under `a`; `a/bc` is not. The earlier check was `startsWith`. */
 function isSameOrNested(root: string, candidate: string): boolean {
   return candidate === root || candidate.startsWith(`${root}/`);
 }
@@ -1134,7 +1134,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()((set, get) => ({
    * does not re-render — see the render-isolation test.
    *
    * Consecutive chunks on the same stream are COALESCED into the last line
-   * rather than pushed as new entries; the source did the same thing inside a
+   * rather than pushed as new entries; an earlier version did the same thing inside a
    * `setOutput` updater, and without it a `pnpm install` produces one React
    * element per write() syscall.
    *

@@ -15,11 +15,11 @@ import (
 // DefaultDebounce is how long the notepad waits after the last keystroke before
 // it writes to Postgres.
 //
-// 2 s, v1's number (v1 collaborationHandlers.js debounced its
-// project-row write by exactly this) and for the source's reason: a shared
+// 2 s, the earlier value (the original design debounced its project-row write
+// by exactly this), and for the same reason: a shared
 // notepad is typed into, and one row write per character is a row write per
 // character. What is different here is what happens in the meantime — see
-// Notepad.Update. The source's in-flight content lived only in the debounce
+// Notepad.Update. The original design's in-flight content lived only in the debounce
 // closure, so a hub restart inside the window lost up to two seconds of typing
 // with nothing anywhere that could tell. Here the authoritative value is in
 // memory the instant it is accepted, it is what every joiner is handed, and the
@@ -40,7 +40,7 @@ const MaxContentBytes = 256 << 10
 //
 // socket-contract.md §5 makes this the contract's rule, not a choice: "a server
 // holding a version greater than or equal to the incoming one rejects the write
-// with `file:error` rather than silently overwriting". The source had no version
+// with `file:error` rather than silently overwriting". The original design had no version
 // at all, so two people typing was last-writer-wins with a two-second debounce
 // in front of it and the loser was never told.
 var ErrStale = errors.New("collab: the notepad has already moved past this version")
@@ -129,8 +129,9 @@ func (n *Notepad) Writes() uint64 {
 // THE NOTE ARRIVES WITH THE JOIN, like the roster (T067) and the lock table
 // (T068), and for the same reason: the contract put `notepad` in
 // `WorkspaceJoinedPayload` so a client cannot render an empty notepad and then
-// replace it a beat later. v1 sent the notes on `joined-project` too —
-// this is the one part of its collaboration handling that was already right.
+// replace it a beat later. The original design sent the notes on
+// `joined-project` too — the one part of its collaboration handling that was
+// already right.
 func (n *Notepad) Current(ctx context.Context, workspaceID string) (State, error) {
 	st, err := n.load(ctx, workspaceID)
 	if err != nil {

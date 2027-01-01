@@ -1,5 +1,4 @@
-// "A finished turn leaves a working preview" (ported from v2's
-// preview-ensure). One bounded recovery ladder per lane, lanes run serially —
+// "A finished turn leaves a working preview". One bounded recovery ladder per lane, lanes run serially —
 // never in parallel: a 4 GiB sandbox OOMs on two bundlers restarting at once.
 //
 //   rung 0  verify       the real readiness probe (preview-ready.ts) plus the registered state
@@ -8,12 +7,12 @@
 //   rung 2  restart      forced, so a stale-but-answering server cannot hide behind the double-start guard
 //   rung 3  rebuild      drop the dist/bundler caches, reconcile deps, full boot
 //
-// THE LADDER STOPS AT RUNG 3. v2 has a rung 4 that spends model turns on a
-// repair; here the caller gets `{ ok: false, reason }` and decides whether a
+// THE LADDER STOPS AT RUNG 3. An earlier version had a rung 4 that spent model turns
+// on a repair; here the caller gets `{ ok: false, reason }` and decides whether a
 // model turn is worth spending — the ladder must never spend a user's credits
 // on its own.
 //
-// Split as v2 splits it: `nextRung` is the pure plan, `ensurePreviewReady`
+// Split in two: `nextRung` is the pure plan, `ensurePreviewReady`
 // executes it over injected actions, so every path is testable without Docker
 // and a test owns the clock. Never throws: a lane that could not be brought up
 // is reported in the result, because the caller still has to finish the run.
@@ -87,7 +86,7 @@ export interface EnsureResult {
   durationMs: number;
 }
 
-/** v2's production budget for the whole ladder. */
+/** The production budget for the whole ladder. */
 export const DEFAULT_PREVIEW_ENSURE_BUDGET_MS = 480_000;
 
 /**
@@ -163,7 +162,7 @@ export async function ensurePreviewReady(opts: EnsureOptions): Promise<EnsureRes
       }
       if (await check(at, action, t0)) return true;
       // A restart or rebuild relaunches the server and can leave its lane
-      // unregistered (v2 live bf56b8ba: the server answered after rungs 2
+      // unregistered (seen live: the server answered after rungs 2
       // and 3, nothing re-registered it, and a healthy app failed). A `state`
       // verdict means the probe passed, so registering cannot bless a dead
       // server. Once per rung, at the same rung number.

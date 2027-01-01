@@ -1,7 +1,7 @@
 // The Docker plugin — connection, sandbox network, and what must NOT happen on
 // shutdown.
 //
-// WHY THIS TEST EXISTS. (known defect #5.) This plugin used to register
+// WHY THIS TEST EXISTS. This plugin used to register
 // an `onClose` hook that listed every container carrying the runner label and
 // `stop()` + `remove({ force: true })` all of them. `onClose` fires on any
 // graceful shutdown — a deploy, a SIGTERM, one PM2 worker recycling out of
@@ -92,7 +92,7 @@ describe('docker plugin — sandbox network', () => {
   });
 });
 
-describe('docker plugin — shutdown must not touch containers (defect #5)', () => {
+describe('docker plugin — shutdown must not touch containers', () => {
   beforeEach(() => {
     [ping, createNetwork, listContainers, stop, remove, getContainer].forEach((m) => m.mockClear());
     createNetwork.mockResolvedValue(undefined);

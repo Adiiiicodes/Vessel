@@ -118,7 +118,7 @@ export const sandboxEnvSchema = {
   RESUME_HEALTH_TIMEOUT_MS: Type.String({ default: '240000' }),
   // ── APK builds (Android artifact for a mobile-lane project) ───────────────
   APK_BUILD_ENABLED: Type.String({ default: 'true' }),
-  // NOTE: still the original image name. Renaming it means building and
+  // NOTE: still the old image name. Renaming it means building and
   // publishing the image under the new name first, so it is left alone here.
   APK_BUILDER_IMAGE: Type.String({ default: 'microdolphin/apk-builder:latest' }),
   APK_BUILD_VARIANT: Type.String({ default: 'release' }),

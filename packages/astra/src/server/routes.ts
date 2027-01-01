@@ -1,4 +1,4 @@
-// The 12 V1 endpoints core-services calls (01 section 1.1) plus `GET /session/:id/{message,children,todo}` for tooling.
+// The 12 V1 endpoints the API calls plus `GET /session/:id/{message,children,todo}` for tooling.
 import { randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ZodType } from 'zod';

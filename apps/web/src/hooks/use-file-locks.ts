@@ -8,7 +8,7 @@
  * place, keyed by path.
  *
  * `openFile` DOES NOT wait for `file:opened` before asking for the content, and
- * that is a deliberate change. The source only requested the file once the lock
+ * that is a deliberate change. An earlier version only requested the file once the lock
  * was granted, so a file someone else was editing showed a full-screen "locked"
  * overlay and NOTHING to read. The contract's `file:read` needs no lock: the tab
  * opens either way, and the lock decides whether the editor is writable.

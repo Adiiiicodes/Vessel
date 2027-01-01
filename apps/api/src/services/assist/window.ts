@@ -7,18 +7,17 @@
 // line numbers it cut at so a caller can map the model's answer back onto the
 // real file.
 //
-// PORTED FROM v1 `src/ai-modules/core/sanitizer.js`
-// (`buildContextWindow`), with three deliberate changes, each of which fixes
-// something the original gets wrong rather than merely differing from it:
+// Three deliberate changes from the earlier version of this window, each of
+// which fixes something it got wrong rather than merely differing from it:
 //
-//  1. THE WINDOW IS SYMMETRIC. The source computes `half = floor(lines/2)` then
+//  1. THE WINDOW IS SYMMETRIC. The earlier version computed `half = floor(lines/2)` then
 //     `start = idx - half`, `end = idx + half` with `end` used as an EXCLUSIVE
 //     slice bound — so its "80-line window" is 40 lines above the cursor, the
 //     cursor line, and 39 below. Here it is `before` above and `after` below,
 //     both defaulting to 40, both inclusive. The asymmetry was an off-by-one in
 //     a slice bound, not a design.
 //
-//  2. THE COLUMN IS USED. The source's whole API is a line number; `cursor.col`
+//  2. THE COLUMN IS USED. The earlier API was only a line number; `cursor.col`
 //     does not exist anywhere in it. So a completion triggered mid-line showed
 //     the model the ENTIRE line — including the text to the right of the caret —
 //     and then `<CURSOR>` on the line below, which is a description of a
@@ -26,7 +25,7 @@
 //     is spliced INLINE at the column, so `foo(<CURSOR>bar)` reads as what it
 //     is. The wire payload carries `{line, col}` precisely so this is possible.
 //
-//  3. TRUNCATION EATS THE EDGES, NOT THE TAIL. The source applies its 8 000-char
+//  3. TRUNCATION EATS THE EDGES, NOT THE TAIL. The earlier version applied its 8 000-char
 //     cap as `joined.slice(0, MAX)` — from the FRONT — after inserting the
 //     marker. In a file with long lines that cuts the `<CURSOR>` marker off
 //     entirely and hands the model a window with no caret in it, silently. Here
@@ -43,7 +42,7 @@
 // completion at the exact place people invoke it most.
 //
 // Clamping at a file edge does NOT grow the other side. A cursor on line 3 gets
-// 2 lines of lead-in, not 40 pulled forward from below. The source behaves the
+// 2 lines of lead-in, not 40 pulled forward from below. The earlier version behaved the
 // same way, and the reason to keep it is that the window's job is to describe a
 // neighbourhood, not to hit a line quota.
 
@@ -52,7 +51,7 @@ export const ASSIST_WINDOW_BEFORE = 40;
 export const ASSIST_WINDOW_AFTER = 40;
 
 /**
- * Hard character budget for the assembled window, from the source
+ * Hard character budget for the assembled window, the earlier value
  * (`MAX_CONTEXT_CHARS`, ~2 000 tokens). Small enough that a pathological file
  * of 4 000-character minified lines cannot blow the prompt budget on its own.
  */
@@ -102,11 +101,11 @@ function clamp(value: number, lo: number, hi: number): number {
  *
  * Pure and total. An empty file yields a one-line window containing only the
  * marker — which is the correct prompt for "complete this empty file", and a
- * strictly better one than the source's `return ''` (an empty context window
+ * strictly better one than the earlier `return ''` (an empty context window
  * asks the model to complete nothing, at the cost of a real API call).
  */
 export function buildCursorWindow(input: CursorWindowInput): CursorWindow {
-  // Split on both line endings. The source splits on `\n` alone, which leaves a
+  // Split on both line endings. The earlier version split on `\n` alone, which leaves a
   // trailing `\r` on EVERY line of a CRLF file — the model then sees a stray
   // control character at every line end and the marker splice lands before it.
   const lines = input.content.split(/\r?\n/);
@@ -155,7 +154,7 @@ export function buildCursorWindow(input: CursorWindowInput): CursorWindow {
   }
 
   // The cursor line alone is over budget (a minified bundle, a data blob). Keep
-  // the marker centred and cut both sides, rather than the source's slice from
+  // the marker centred and cut both sides, rather than the earlier slice from
   // the front which discards the marker and says nothing.
   if (text.length > maxChars) {
     const keep = Math.max(0, maxChars - CURSOR_MARKER.length);

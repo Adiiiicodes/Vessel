@@ -91,8 +91,8 @@ const LOCAL = {
 
   SANDBOX_NETWORK_NAME: 'vessel_sandbox',
   DOCKER_SOCKET_PATH: '/var/run/docker.sock',
-  // The laptop has ~7 GB usable RAM; the previous default of 5 warm containers
-  // would exhaust it. See memory.md.
+  // The laptop has ~7 GB usable RAM; the earlier default of 5 warm containers
+  // would exhaust it.
   WARM_POOL_TARGET_SIZE: '1',
   SANDBOX_PUBLISH_HOST_PORTS: 'false',
   EGRESS_PROXY_ENFORCED: 'false',

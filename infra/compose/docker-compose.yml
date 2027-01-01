@@ -61,7 +61,7 @@ services:
     #
     # They are here for the day somebody adds `--maxmemory 512mb` to stop Redis
     # eating the laptop. The moment a limit exists the policy stops being inert,
-    # and the previous default in most tutorials and cloud consoles is
+    # and the usual default in most tutorials and cloud consoles is
     # `allkeys-lru`: Redis would then quietly drop a revoked-token key under
     # pressure and a logged-out session would start working again. An eviction
     # is silent by construction — there is no error, the key simply is not
@@ -302,7 +302,7 @@ services:
       SANDBOX_PUBLISH_HOST_PORTS: "false"
       WARM_POOL_IMAGE: vessel/sandbox-base:dev
       # 2, not the previous default of 5: each warm container is ~530 MiB idle,
-      # and 5 would exhaust a 16 GB laptop's ~7 GB usable (see .agent/memory.md).
+      # and 5 would exhaust a 16 GB laptop's ~7 GB usable.
       # 2 rather than 1 so a second create in one sitting still claims warm.
       # It stayed at 0 until the image existed, because a pool that cannot pull
       # retries on a loop and buries real errors under `No such image`.

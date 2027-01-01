@@ -147,7 +147,7 @@ func eventually(t *testing.T, within time.Duration, cond func() bool, what strin
 
 // ─── the coalescer ───────────────────────────────────────────────────────────
 
-// THE TASK THIS PACKAGE EXISTS FOR. The source emitted a cursor frame per mouse
+// THE TASK THIS PACKAGE EXISTS FOR. The original design emitted a cursor frame per mouse
 // move with no throttle; this asserts that a burst becomes a handful of frames
 // and that the one the room ends up with is the LAST position, not an
 // arbitrarily stale one.
@@ -288,7 +288,7 @@ func TestTypingIsRelayedOnEdgesOnly(t *testing.T) {
 	}
 }
 
-// THE DEFECT THIS FIXES: v1 left the stop to a setTimeout in every
+// THE DEFECT THIS FIXES: the original design left the stop to a setTimeout in every
 // browser, so a sender that crashed mid-word left "alice is typing…" on every
 // screen. The hub owns the clock.
 func TestTypingStopsOnItsOwnWhenTheClientGoesQuiet(t *testing.T) {
@@ -461,7 +461,7 @@ func TestTheNotepadArrivesWithTheJoin(t *testing.T) {
 }
 
 // socket-contract.md §5: a server holding a version >= the incoming one refuses.
-// This is the whole difference from the source, which had no version at all.
+// This is the whole difference from the original design, which had no version at all.
 func TestAnUpdateBasedOnAPassedVersionIsRefused(t *testing.T) {
 	t.Parallel()
 	rooms := &capture{}

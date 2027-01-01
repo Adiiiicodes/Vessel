@@ -1,4 +1,4 @@
-// The routes Vessel's workbench needs on top of the upstream contract, driven through the real loop with a scripted provider.
+// The routes Vessel's workbench needs on top of the core harness contract, driven through the real loop with a scripted provider.
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MessageWithParts, ToolPart } from '../store/index.js';
 import { chatSse, makeRig, miniConfig, sseResponse, until, type ChatSpec, type Rig } from '../session/__fixtures__/rig.js';
@@ -21,7 +21,7 @@ function scripted(steps: ChatSpec[]): (body: Record<string, unknown>) => Respons
   };
 }
 const QUESTIONS = [{ question: 'Which database?', header: 'Database', options: [{ label: 'Postgres', description: 'relational' }, { label: 'SQLite', description: 'a file' }] }];
-/** the upstream sealed config hides `question` from every agent; Vessel has a person to ask */
+/** the default sealed config hides `question` from every agent; Vessel has a person to ask */
 const askingConfig = (): Record<string, unknown> => miniConfig({ permission: { edit: 'allow', bash: 'allow', question: 'allow', webfetch: 'deny', external_directory: { '*': 'deny' } } });
 
 describe('POST /session/:id/prompt_async', () => {

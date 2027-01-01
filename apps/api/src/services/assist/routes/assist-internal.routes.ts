@@ -58,15 +58,14 @@
 //
 // ─────────────────────────────────────────────────────────────────────────────
 //
-// WHY THIS EXISTS, AND WHAT IS DIFFERENT ABOUT IT. v1 shipped these same
-// three features (`ai-suggest` / `ai-explain` / `ai-debug-error`, socket events
-// dropped in socket-contract.md §"Dropped, deliberately"). Two things about that
-// implementation are the entire reason this one is not a copy:
+// WHY THIS EXISTS, AND WHAT IS DIFFERENT ABOUT IT. An earlier version shipped
+// these same three features (`ai-suggest` / `ai-explain` / `ai-debug-error`,
+// socket events dropped in socket-contract.md §"Dropped, deliberately"). Two
+// things about that implementation are the entire reason this one differs:
 //
 //   IT WAS UNMETERED. Not under-metered — the subsystem contains no token
 //   accounting, no per-user counters, no cost tracking and no rate limit of any
-//   kind. The one place a token count was ever observed
-//   (`groq-client.js:85`) printed `response.usage?.total_tokens` to a debug log
+//   kind. The one place a token count was ever observed printed `response.usage?.total_tokens` to a debug log
 //   and dropped it. Every call here writes an `llm_call_events` row with the
 //   acting user, the workspace, the stage, the model, the tokens and the
 //   provider's own billed cost, through the SAME recorder and repository the
@@ -400,8 +399,8 @@ export async function assistInternalRoutes(fastify: FastifyInstance): Promise<vo
    * Assemble the prompt for one request: cut the window, scrub it, hand it to
    * the flow's builder.
    *
-   * SCRUB ORDER. The window is cut FIRST and scrubbed SECOND, matching the
-   * source (`completion-service.js:37` scrubs the already-windowed text). It
+   * SCRUB ORDER. The window is cut FIRST and scrubbed SECOND, as the earlier
+   * version did (it scrubbed the already-windowed text). It
    * matters that it is this way round and not the other: scrubbing the whole
    * file would be linear in file size on the hot path of a keystroke-triggered
    * endpoint, for no benefit — the only bytes that can leak are the bytes that

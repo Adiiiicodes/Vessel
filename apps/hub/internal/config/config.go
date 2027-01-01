@@ -133,7 +133,7 @@ type Config struct {
 	// --- Voice / WebRTC ---
 	// The ICE relay handed to clients on `voice:join`. ALL THREE ARE OPTIONAL and
 	// absent by default, which leaves the hub serving public STUN only — exactly
-	// what the source did, and exactly what fails between two peers behind
+	// what the original design did, and exactly what fails between two peers behind
 	// symmetric NAT. A deployment that wants calls to work from a corporate
 	// network or a mobile carrier sets all three. See internal/voice/ice.go.
 	TURNURL        string `env:"TURN_URL"`
@@ -142,12 +142,12 @@ type Config struct {
 
 	// --- File locks (T068) ---
 	// How long a lock survives without its holder doing anything. See
-	// internal/locks: ten minutes against v1's sixty, and it is the
+	// internal/locks: ten minutes against the earlier sixty, and it is the
 	// BACKSTOP — a lock whose holder's connection is gone is stealable at once.
 	LockTTL time.Duration `env:"HUB_LOCK_TTL" default:"10m"`
 	// How often expired locks are deleted AND ANNOUNCED. The deletion is not the
 	// point (expiry is honoured lazily); the `file:unlocked` is, because
-	// v1's Mongo TTL index removed the row with no event and left a
+	// the original design's Mongo TTL index removed the row with no event and left a
 	// padlock on every client's screen.
 	LockSweepInterval time.Duration `env:"HUB_LOCK_SWEEP_INTERVAL" default:"1m"`
 

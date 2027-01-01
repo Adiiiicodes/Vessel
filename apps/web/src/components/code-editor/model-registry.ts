@@ -1,7 +1,7 @@
 /**
  * One Monaco text model per open file, for the lifetime of the tab.
  *
- * THE SOURCE HAD ONE MODEL AND CALLED `setValue` ON IT. Opening a file replaced
+ * AN EARLIER VERSION HAD ONE MODEL AND CALLED `setValue` ON IT. Opening a file replaced
  * the text of the single editor model, which threw away the undo stack, the
  * folding state and every marker belonging to the file you were leaving, and
  * meant `setModelLanguage` had to be called by hand on every open (it was, in

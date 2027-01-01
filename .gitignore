@@ -43,3 +43,6 @@ test-results/
 # Local demo recordings (large; see DEMO.md)
 docs/assets/raw-demo/
 demo-video/
+
+# Local agent working notes (kept out of the repository)
+.agent/

@@ -28,7 +28,7 @@ profile microdolphin flags=(attach_disconnected) {
 
   # ─── Agent runtime source: read-only, executable ───
   # The agent runtime is baked into the sandbox image at /opt/vessel-agent and is
-  # executed read-only. (The old profile listed /opt/anton and /opt/dax here, for
+  # executed read-only. (An earlier profile listed /opt/anton and /opt/dax here, for
   # engines that no longer exist, and had no rule at all for the agent that actually
   # runs — so the profile was protecting nothing and permitting nothing relevant.)
   /opt/vessel-agent/** rmix,

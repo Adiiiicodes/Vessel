@@ -8,7 +8,7 @@ import (
 // DefaultSTUNURL is the STUN server every client is handed when nothing else is
 // configured.
 //
-// Google's public STUN is what the source's frontend hardcoded and what the
+// Google's public STUN is what the original frontend hardcoded and what the
 // whole web defaults to. It is fine for what STUN does — telling a browser its
 // own public address — and it is a third party the hub cannot rely on: it is
 // used because a self-hosted STUN server for the one thing STUN does would be
@@ -41,7 +41,7 @@ type ICEServer struct {
 // which means the server has to own the whole list.
 //
 // TURN is OPTIONAL and absent by default. A hub with no TURN_URL behaves exactly
-// as the source did — STUN only — and says so at boot rather than leaving an
+// as the original design did — STUN only — and says so at boot rather than leaving an
 // operator to discover it from a user who cannot hear anybody.
 //
 // THE CREDENTIAL IS STATIC AND SHARED. Every authenticated client is handed the
@@ -50,8 +50,8 @@ type ICEServer struct {
 // TURN REST scheme (RFC 5766 §10 / draft-uberti-behave-turn-rest): a
 // time-limited username of `<expiry>:<user>` and an HMAC of it under a shared
 // secret, minted per join. That is a change to whatever operates the TURN server
-// as much as to this function, so it is written down here and in .agent/memory.md
-// rather than half-done.
+// as much as to this function, so it is written down here rather than
+// half-done.
 func Servers(turnURL, turnUsername, turnCredential string, log *slog.Logger) []ICEServer {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)

@@ -43,8 +43,8 @@
 #     {"ID":"vessel-artifacts-zips-expire-90d","Status":"Enabled",
 #      "Filter":{"Prefix":"artifacts/"},"Expiration":{"Days":90}}
 #
-#   That change is in apps/**, which T113 does not own. It is recorded in
-#   .agent/memory.md as the follow-up.
+#   That change is in apps/**, which T113 does not own. It is recorded as the
+#   follow-up.
 #
 # ── THE SECOND MISSING RULE: aborting incomplete multipart uploads ─────────
 #

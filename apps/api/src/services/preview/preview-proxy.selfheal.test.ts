@@ -1,6 +1,6 @@
 // TASK 1.1 — dev-server self-heal in the preview proxy.
 //
-// Covers the three behaviors ported from the earlier sandbox.routes self-heal:
+// Covers the three self-heal behaviors:
 //   1. Connection-level errors are classified as "dev server unreachable".
 //   2. An unreachable upstream serves a self-refreshing interstitial (HTML
 //      navigations) / retryable 503 (assets/RSC/XHR) instead of a dead-end 502,

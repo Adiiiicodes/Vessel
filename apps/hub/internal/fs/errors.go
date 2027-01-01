@@ -7,14 +7,14 @@ import (
 
 // The typed failures every caller branches on, in one file because two packages
 // read them: the socket's file handlers map each onto a `file:error` code, and
-// the lock handlers map the path errors onto the same shape. v1 had one
+// the lock handlers map the path errors onto the same shape. The original design had one
 // `{ message: string }` for all of them, so a client could not tell "too big to
 // open" from "not there" from "the container is gone" — and every one of those
 // wants a different thing from the person looking at the screen.
 
 // Typed failures. The socket layer maps each one onto a `file:error` code, so a
 // client can branch on "too big" versus "not there" versus "the container is
-// gone" — the distinction v1's single `{ message: string }` could not
+// gone" — the distinction the original design's single `{ message: string }` could not
 // carry.
 var (
 	// ErrNotFound is a path that does not exist in the container.

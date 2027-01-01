@@ -6,9 +6,8 @@
 // uncached tokens before it reads the one file the user asked about. All of it
 // is knowledge the host can gather with one `docker exec` and no model call.
 //
-// Ported from v2's `project-context.ts`, which Vessel also still carries at
-// `sandbox/project-context.ts` for the generation pipeline's refine seam. That
-// one is not reused here, on purpose: it describes an app the PLATFORM generated
+// A similar module lives at `sandbox/project-context.ts` for the generation
+// pipeline's refine seam. That one is not reused here, on purpose: it describes an app the PLATFORM generated
 // ("you built it", App Router URLs, Drizzle tables, the motion tier), and a
 // thread's workspace is whatever the user cloned. It also pastes what it finds
 // into the prompt bare — and what it finds is a tenant's file names.

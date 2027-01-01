@@ -85,8 +85,8 @@ const SEVERITY: Record<PostTurnCheck, 'error' | 'advisory'> = {
   'nested-form': 'error',
   'unguarded-action-result': 'error',
   'unicode-escape': 'advisory',
-  // HEURISTIC. v2 keys this off a plan the user confirmed, so a lost page
-  // is always a defect there. Vessel has no such plan: a turn that was ASKED to
+  // HEURISTIC. An earlier version keyed this off a plan the user confirmed, so
+  // a lost page was always a defect there. Vessel has no such plan: a turn that was ASKED to
   // remove or rename a page loses it on purpose. The check cannot tell, so it
   // only reports the routes and the caller — who has the prompt — decides.
   'page-regression': 'advisory',

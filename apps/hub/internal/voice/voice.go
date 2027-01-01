@@ -10,21 +10,20 @@
 // room", and that rule cannot be stated — let alone enforced — if voice
 // membership is inferred from workspace membership.
 //
-// v1 got this right and wrote down why (v1
-// src/sockets/voiceChatHandlers.js, `canSignal`, audit AUDIT-008): without the
+// The original design got this right and wrote down why: without the
 // check, any authenticated user can spam unsolicited WebRTC offers at any other
 // connected user. A browser that accepts an offer starts publishing microphone
 // audio, so an unchecked relay is a path to somebody else's microphone
 // negotiation, not just noise.
 //
-// TWO THINGS ARE DELIBERATELY DIFFERENT FROM THE SOURCE:
+// TWO THINGS ARE DELIBERATELY DIFFERENT FROM THE ORIGINAL DESIGN:
 //
-//   - A refused signal is ANSWERED, not silently dropped. v1 returned
+//   - A refused signal is ANSWERED, not silently dropped. The original design returned
 //     nothing for a bad target (and nothing at all for ICE, to avoid log flood),
 //     so a client whose peer had just hung up saw its offer vanish and could not
 //     tell that from a lost frame. Every refusal here is one `error` frame with a
 //     code the client can branch on, plus one log line.
-//   - The joiner is handed an ICE SERVER LIST. The source shipped a hardcoded
+//   - The joiner is handed an ICE SERVER LIST. The original design shipped a hardcoded
 //     STUN-only configuration in the frontend, which cannot work between two
 //     peers behind symmetric NAT; see ice.go.
 //
@@ -120,8 +119,8 @@ type room struct {
 // fan-out: an offer is addressed to one connection id, and internal/hub's bus
 // envelope can exclude a connection but not select one, so a relayed frame has
 // no way to reach the replica holding its target. With two hubs a call would
-// split silently into two half-calls. Single replica is the deployment today
-// (see .agent/logs.md T066); making voice cross-replica means adding a
+// split silently into two half-calls. Single replica is the deployment today;
+// making voice cross-replica means adding a
 // destination to the bus envelope, which is a change to internal/hub.
 type Registry struct {
 	mu    sync.Mutex
@@ -378,7 +377,7 @@ func (r *Registry) Relay(ctx context.Context, c *hub.Client, event string, in Si
 	if err != nil {
 		r.mu.Unlock()
 		r.flush(ctx, evicted)
-		// LOGGED, INCLUDING FOR ICE. The source dropped ICE silently on purpose,
+		// LOGGED, INCLUDING FOR ICE. The original design dropped ICE silently on purpose,
 		// because ICE chatter is high-volume and a log line per spam attempt is a
 		// log flood. It is logged here anyway: a relay that refuses without a
 		// trace is a bug nobody can diagnose from the outside, and the refusal

@@ -21,7 +21,7 @@ export const BASE_CLIENT_URL =
  * There is no `/api` prefix any more: Caddy routes `api.vessel.localhost` to the
  * API directly, so the paths written at each call site (`/auth/login`,
  * `/workspaces`, `/teams/:id`, `/workspaces/:id/heartbeat`) are the API's own
- * routes rather than routes-behind-a-prefix. The source platform pointed this
+ * routes rather than routes-behind-a-prefix. An earlier version pointed this
  * at `http://localhost:2000/api`.
  */
 export const API_BASE_URL =
@@ -72,7 +72,7 @@ export const NAME_MAX_LENGTH = 64;
  * `SITE_NAME` is the bare product name and not a tagline, because it is what the
  * browser tab shows and what the metadata template appends to every other title.
  * The old value was a nine-word tagline, which every page in the application then
- * carried in its tab. `.agent/logs.md` under T093 has it verbatim.
+ * carried in its tab.
  */
 export const SITE_NAME = BRAND_NAME;
 export const SITE_DESCRIPTION =

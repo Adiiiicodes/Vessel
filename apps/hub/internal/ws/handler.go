@@ -2,7 +2,7 @@
 // authentication, and the frame loop that turns bytes into hub operations.
 //
 // AUTH HAPPENS ONCE, AT THE HANDSHAKE, and never again per event
-// (docs/specs/socket-contract.md §1 rule 4). v1 re-resolved team
+// (docs/specs/socket-contract.md §1 rule 4). The original design re-resolved team
 // membership inside every handler — `ensureProjectContext`, `authorizeProject`,
 // on every cursor move — which is both why its handlers were 300 lines long and
 // why an authorization bug had four places to hide. Here the token is verified
@@ -530,7 +530,7 @@ func (h *Handler) handleJoin(ctx context.Context, c *hub.Client, env contract.En
 
 	res := h.Hub.Join(ctx, c, p.WorkspaceID)
 
-	// THE ROSTER GOES TO THE JOINER, WITH THE JOIN. v1's
+	// THE ROSTER GOES TO THE JOINER, WITH THE JOIN. The original
 	// `joined-project` carried the room name and nothing else, so a client that
 	// had just joined did not know who else was there and found out only when a
 	// peer next moved a cursor. `presence` here is the whole room including the

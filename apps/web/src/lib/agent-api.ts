@@ -19,7 +19,7 @@
  *
  * `runStatusIsLive` is the one piece of vocabulary that is NOT a guess:
  * `queued | running | succeeded | succeeded_with_warnings | failed | cancelled`
- * is `runs_status_check` from migration 0007, recorded in `.agent/memory.md`.
+ * is `runs_status_check` from migration 0007.
  */
 
 import type { AnswerEntry, TokenUsage } from '@vessel/contract';

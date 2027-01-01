@@ -337,7 +337,7 @@ export class VolumeService {
   /**
    * Stable, collision-free volume name for a workspace (ADR-0002).
    *
-   * `vsl-ws-` rather than the old `md-proj-`: this host also runs the
+   * `vsl-ws-` rather than the original `md-proj-`: this host also runs the
    * separate Microdolphin deployment, whose volumes carry the `md-` prefix. A
    * shared prefix means a prune or a prefix-matched sweep on either side can
    * take the other's workspaces — the same class of collision T019 removed for
@@ -754,8 +754,8 @@ export class VolumeService {
    * > answering `GET /` with a 200 whose every client chunk 404s — no hydration,
    * > no 3D, and every host-side probe still reporting the preview healthy.
    * > Measured on the first real generation: `workspace_dehydrated` 21:40:10,
-   * > `/app/.next` re-created 21:40:20, `main-app.js` 404 forever after (see
-   * > `.agent/logs.md` `## T106`). `assertNotLiveWorkspaceVolume` now REFUSES
+   * > `/app/.next` re-created 21:40:20, `main-app.js` 404 forever after (T106).
+   * > `assertNotLiveWorkspaceVolume` now REFUSES
    * > that shape, so the next missed call site throws instead of quietly
    * > breaking the preview it just finished building.
    *

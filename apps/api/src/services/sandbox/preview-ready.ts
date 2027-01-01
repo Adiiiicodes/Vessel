@@ -1,4 +1,4 @@
-// Real readiness of the web preview lane (ported from v2's preview-ready).
+// Real readiness of the web preview lane.
 //
 // `GET / < 500` — what `probePreviewPortHealthy` asks — is not evidence that a
 // preview works: a 404 passes it, a framework error overlay is served with a
@@ -9,7 +9,7 @@
 // Pure: `fetch` is injected, and the probe neither sleeps nor retries — the
 // ensure ladder (preview-ensure.ts) owns retrying.
 //
-// THE ADDRESS. v2 dials `127.0.0.1:<hostPort>`. A Vessel sandbox publishes
+// THE ADDRESS. An earlier version dialed `127.0.0.1:<hostPort>`. A Vessel sandbox publishes
 // no host port (ADR-0001), and from inside the API container that address is the
 // API itself — so the caller passes the container's bridge IP (`reachableHost`
 // / `getContainerEndpoints`) and the fixed in-container port.
@@ -46,7 +46,7 @@ export interface PreviewProbeOptions {
   route?: string;
 }
 
-/** A first request compiles the route in a dev server; 15 s is v2's production value. */
+/** A first request compiles the route in a dev server; 15 s is the earlier production value. */
 const PAGE_TIMEOUT_MS = 15_000;
 
 const defaultFetch: PreviewFetch = (url, init) => fetch(url, init);
@@ -215,8 +215,8 @@ const message = (e: unknown): string => (e instanceof Error ? e.message : String
  * HTML alone: requiring a Next path of a Vite app would fail every healthy
  * imported repo.
  *
- * SERVING BUT NOT JUDGED. v2 probed an entry route it had computed for an
- * app it had generated; here the workspace is any repo. A live server that
+ * SERVING BUT NOT JUDGED. An earlier version probed an entry route it had computed
+ * for an app it had generated; here the workspace is any repo. A live server that
  * answers `/` with JSON, a 404 (an app with only `/dashboard`), a 401 or a
  * redirect off this origin is healthy and simply has no document at this URL
  * to hold to the rule. Reading those as broken restarted and rebuilt a working

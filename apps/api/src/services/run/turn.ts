@@ -484,7 +484,7 @@ export async function runPlanTurn(
  * unused from this call site — P4 deletes them along with the Anton/Dax
  * containers and the docker-exec recovery path). Unlike the old path, a
  * connect failure here is NOT retried via docker-exec — that whole recovery
- * mechanism is intentionally not ported; an unreachable opencode endpoint is
+ * mechanism is intentionally dropped; an unreachable opencode endpoint is
  * reported as a clean failure of this run. An engine-reported failure is
  * returned as a value, NOT a throw, so allSettled semantics hold.
  */

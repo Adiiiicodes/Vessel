@@ -1,8 +1,8 @@
 /**
  * The agent asked a question, and somebody is here to answer it.
  *
- * WHY THIS EXISTS AT ALL. `docs/specs/stream-contract.md` § 6.5 quotes the
- * the vendored opencode enables the `question` tool, nothing on
+ * WHY THIS EXISTS AT ALL. `docs/specs/stream-contract.md` § 6.5 records it:
+ * opencode enables the `question` tool, nothing on
  * the host answered it, and a turn that asked one therefore ran to the
  * fifteen-minute tool ceiling every time — reported `running`, which is exactly
  * the state that suppresses the no-progress watchdog. T098 made the host answer

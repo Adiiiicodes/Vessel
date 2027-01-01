@@ -11,9 +11,9 @@ import (
 )
 
 // The `file:error` event, in one file because three handlers send it: the lock
-// events, the read events and the write events. It is the event v1's
+// events, the read events and the write events. It is the event the earlier
 // `file-error` became, and the difference is `code` — a stable string a client
-// can branch on, where the source had prose.
+// can branch on, where the earlier event had prose.
 
 // fileErrorPayload is the contract's `file:error`.
 //
@@ -29,7 +29,7 @@ type fileErrorPayload struct {
 }
 
 // `file:error` codes. Stable strings a client branches on — the field
-// v1's `file-error` did not have, so every failure arrived as prose and
+// the earlier `file-error` did not have, so every failure arrived as prose and
 // a UI could not tell "too big to open" from "you do not hold the lock".
 const (
 	codeNotFound    = "not_found"

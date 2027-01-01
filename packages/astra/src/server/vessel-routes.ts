@@ -1,10 +1,10 @@
-// Routes the Vessel workbench needs that core-services never called, so the clean-room harness never had them.
-// Kept in one file so a sync with the upstream harness touches `routes.ts` in two places only.
+// Routes the Vessel workbench needs that unattended generation never called, so the clean-room harness never had them.
+// Kept in one file so the core harness touches `routes.ts` in two places only.
 //
 //   POST /session/:id/prompt_async   start a turn and answer at once (an IDE turn outlives the request that began it)
 //   GET  /permission                 permission asks parked in this directory
 //   GET  /question                   questions parked in this directory
-//   POST /question/:requestID/reply  answer one (the upstream harness could only dismiss)
+//   POST /question/:requestID/reply  answer one (the core harness could only dismiss)
 //   GET  /session/:id/diff           what the session changed, per file (src/snapshot)
 //   POST /session/:id/revert         undo the files to how they were when a message arrived
 //   POST /session/:id/unrevert       redo

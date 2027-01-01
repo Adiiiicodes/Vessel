@@ -9,7 +9,7 @@
 // leaves the machine unredacted" is a property of the API's handler and not of
 // this relay. Re-implementing any of it here would be a second copy that
 // silently keeps the old behaviour the day the first one changes — which is
-// exactly how v1 ended up with a scrubber whose redaction only fired
+// exactly how an earlier version ended up with a scrubber whose redaction only fired
 // when the secret began at byte 0 of the file (T075a has the reproduction).
 //
 // WHAT IT DOES DO is the part that only the socket layer can: correlate a
@@ -107,7 +107,7 @@ type File struct {
 
 // Cursor is 1-based, Monaco's convention, and the column is load-bearing: the
 // API splices its `<CURSOR>` marker at the COLUMN, so a completion triggered
-// mid-line describes the editing position the user is actually in. codex's
+// mid-line describes the editing position the user is actually in. The earlier
 // window builder had no column at all and showed the model the whole line,
 // text to the right of the caret included.
 type Cursor struct {

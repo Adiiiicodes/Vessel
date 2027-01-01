@@ -79,7 +79,7 @@ const (
 	ClientWorkspaceResume = "workspace:resume"
 	ClientWorkspaceStatus = "workspace:status"
 
-	// The assistant (T075). NOT codex's `ai-suggest`/`ai-explain`/
+	// The assistant (T075). NOT the earlier `ai-suggest`/`ai-explain`/
 	// `ai-debug-error`, which socket-contract.md dropped: one event per feature
 	// with a differently-shaped payload each, no request id, and no way to
 	// cancel. One request event carrying a `kind` and a `requestId` replaces all

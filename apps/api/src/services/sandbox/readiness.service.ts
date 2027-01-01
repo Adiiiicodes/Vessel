@@ -8,7 +8,7 @@
 // The probe is `GET /config` on the agent — the same call the warm pool uses to
 // decide a container is serviceable. It used to be the retired engine's
 // `/health`, which the agent answers 403, so this reported "not ready" for every
-// healthy container (known defect #2, fixed in T009).
+// healthy container (fixed in T009).
 //
 // NOTE: "the agent is up" is not the same question as "my preview is serving".
 // A `verifyPreviewServing` helper used to live here and answer the second, but

@@ -90,7 +90,7 @@ const (
 
 	// DefaultCols / DefaultRows are the size a client that names none gets. The
 	// classic terminal, and the size every full-screen program renders at when
-	// nothing tells it otherwise — which is exactly what v1's tty-less
+	// nothing tells it otherwise — which is exactly what the original tty-less
 	// exec left every one of them at, permanently.
 	DefaultCols = 80
 	DefaultRows = 24
@@ -190,7 +190,7 @@ type Options struct {
 	MaxChunkBytes   int
 
 	// OnFallback is called the FIRST time the exec fallback is taken. main uses
-	// it to write the note .agent/memory.md asks for, because "the fallback is
+	// it to write an operator note, because "the fallback is
 	// active" is an operational fact about a deployment and not a log line to be
 	// found later.
 	OnFallback func(reason string)
@@ -488,7 +488,7 @@ func (m *Manager) Resize(ctx context.Context, workspaceID, terminalID, connectio
 // Kill acts on `terminal:kill`. OWNER ONLY.
 //
 // THE DEFAULT INTERRUPTS; IT DOES NOT DESTROY. The contract is explicit —
-// "`signal` omitted ⇒ SIGINT (the Ctrl+C the source's `terminal-kill` sent)" —
+// "`signal` omitted ⇒ SIGINT (the Ctrl+C the earlier `terminal-kill` sent)" —
 // so an omitted signal writes 0x03 into the pty and the terminal stays. That is
 // not a technicality: it is the difference between Ctrl-C on a runaway build and
 // losing the shell, the directory you were in, and the environment you set up.

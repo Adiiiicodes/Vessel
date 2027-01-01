@@ -1,6 +1,6 @@
 // Package hub owns rooms, fan-out and presence.
 //
-// A room IS a workspace. v1 keyed its Socket.io rooms on the string
+// A room IS a workspace. The original design keyed its Socket.io rooms on the string
 // `${teamId}-${projectId}`, which is why every handler in that service had to
 // carry a teamId it did not otherwise need and why leaving a room required
 // reconstructing a key from two fields. Here the key is the workspace id and
@@ -166,7 +166,7 @@ func (h *Hub) Unregister(ctx context.Context, c *Client, reason string) {
 
 // JoinResult is what the joiner needs to build its `workspace:joined` frame.
 type JoinResult struct {
-	// Presence includes the joiner. v1's `joined-project` did not carry
+	// Presence includes the joiner. The original `joined-project` did not carry
 	// a roster at all, so a client learned who else was present only when
 	// somebody moved; that is the defect this field closes.
 	Presence []Participant
@@ -176,7 +176,7 @@ type JoinResult struct {
 //
 // AUTHORISATION IS THE CALLER'S JOB and happens BEFORE this call — see
 // internal/ws. Membership is resolved once, at join, never per event: re-querying
-// on every frame is what made v1's handlers 300 lines long and gave an
+// on every frame is what made the original design's handlers 300 lines long and gave an
 // authorization bug four places to hide (socket-contract.md §1 rule 4).
 //
 // Joining a second workspace leaves the first with reason `switched-workspace`,

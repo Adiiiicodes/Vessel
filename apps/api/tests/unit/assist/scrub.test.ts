@@ -46,7 +46,7 @@ describe('scrubSecrets — provider-prefixed credentials', () => {
   });
 
   it('redacts an AWS key that does NOT start at offset 0', () => {
-    // The source's replacement callback was arity-broken for this pattern: with
+    // An earlier replacement callback was arity-broken for this pattern: with
     // a non-zero offset it returned `offset + wholeInput + [REDACTED] +
     // wholeInput`, i.e. it emitted the secret twice instead of removing it. This
     // test is that bug, pinned.

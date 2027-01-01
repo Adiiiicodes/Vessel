@@ -2,7 +2,7 @@
 //
 //   nested-form             a <form> lexically inside another <form>. The
 //                           browser drops the inner tag, so submitting the
-//                           inner operation submits the OUTER one (v2's
+//                           inner operation submits the OUTER one (a real
 //                           case: a stock adjustment overwrote the whole
 //                           product), and React reports a hydration error.
 //   unguarded-action-result `const r = await save(v); if (!r.ok) …` with
@@ -132,7 +132,7 @@ function visibleEscape(raw) {
   let m;
   while ((m = re.exec(raw))) {
     const c = parseInt(m[1], 16);
-    // Control characters and the two line separators are left alone, as v2's autofix leaves them.
+    // Control characters and the two line separators are left alone, as the autofix leaves them.
     if (c >= 0xa0 && c !== 0x2028 && c !== 0x2029) return { text: m[0], index: m.index };
   }
   return null;

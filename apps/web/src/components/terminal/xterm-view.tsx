@@ -1,7 +1,7 @@
 /**
  * A real terminal emulator, on the workspace pty.
  *
- * WHAT THIS REPLACES. The imported terminal was a list of React elements: every
+ * WHAT THIS REPLACES. The earlier terminal was a list of React elements: every
  * chunk of output became a `<div>` with a timestamp, and a regex
  * (`terminal/utils.ts`'s `sanitizeTerminalOutput`) tried to turn ANSI into
  * something that list could render. It kept SGR colours and it explicitly

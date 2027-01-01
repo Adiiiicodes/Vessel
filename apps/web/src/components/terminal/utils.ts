@@ -1,7 +1,7 @@
 /**
  * What is left of the terminal's text handling after xterm.js took the screen.
  *
- * `sanitizeTerminalOutput` was the imported terminal's ANSI handling: a
+ * `sanitizeTerminalOutput` was the earlier terminal's ANSI handling: a
  * character-by-character walk that kept SGR colour codes for a React renderer,
  * turned `\r`, `\x1b[K` and `\x1b[G` into "clear the current line" so npm's
  * spinner would overwrite, and DELETED every other CSI sequence. That last arm

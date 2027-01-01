@@ -191,7 +191,7 @@ describe('P2 — a failed resume always leaves the row resumable', () => {
 
 
 /**
- * KNOWN DEFECT — #1.
+ * DEFECT: the dead-container resume loop.
  *
  * `clearDeadContainerRef` wrote `container_id = NULL` into a column declared
  * `TEXT NOT NULL` back in migration 006. (Only `preview_port`'s NOT NULL was
@@ -203,8 +203,8 @@ describe('P2 — a failed resume always leaves the row resumable', () => {
  * Two independent guards, tested independently: the write now reports whether it
  * actually cleared, and the acquire path refuses to re-enter more than once.
  */
-describe('defect #1 — the dead-container resume loop terminates', () => {
-  /** A `db` that enforces the old `container_id NOT NULL` constraint. */
+describe('the dead-container resume loop terminates', () => {
+  /** A `db` that enforces the original `container_id NOT NULL` constraint. */
   function notNullDb(opts: { rejectSentinel?: boolean } = {}): {
     attempts: unknown[][];
     db: { query: (text: string, params?: unknown[]) => Promise<{ rows: never[]; rowCount: number }> };
@@ -245,7 +245,7 @@ describe('defect #1 — the dead-container resume loop terminates', () => {
     await expect(svc.clearDeadContainerRef('p1', 'dead')).resolves.toBe(true);
 
     // NULL first (the baseline schema makes the column nullable), '' as the
-    // fallback that works against the old constraint. Both are falsy, so
+    // fallback that works against the original constraint. Both are falsy, so
     // every `if (!row.container_id)` downstream reads them the same way.
     expect(attempts.map((a) => a[2])).toEqual([null, '']);
   });

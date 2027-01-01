@@ -338,8 +338,8 @@ describe('no two injected blocks contradict each other', () => {
    * THE NEGATIVE CONTROL, and the reason this file is worth its runtime.
    *
    * A checker that has never fired proves nothing. This is the scene block as it
-   * actually shipped before T106 — quoted from .agent/logs.md, which quotes the
-   * prompt the build model was really sent — fed to the same predicates. If a
+   * actually shipped before T106 — quoted from the prompt the build model was
+   * really sent — fed to the same predicates. If a
    * future edit softens the frozen-catalogue policy back to "a reference, not a
    * mandate", these are the strings it will produce, and the checker must say so.
    */

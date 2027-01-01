@@ -287,7 +287,7 @@ func TestTokenFrom(t *testing.T) {
 	}
 }
 
-// The join reply is the roster. This is the defect being closed: the
+// The join reply is the roster. This is the roster defect being closed: the
 // second client must see the first one in the payload it is handed, without
 // waiting for anybody to move.
 func TestJoinDeliversTheRosterAndAnnouncesToPeers(t *testing.T) {

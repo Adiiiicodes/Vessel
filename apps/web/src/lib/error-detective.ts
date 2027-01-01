@@ -6,7 +6,7 @@
  * already has a name for — `run_error`, `{ runId, code, message }` — and the
  * assistant that will answer this question is the turn stream in
  * `@vessel/contract/events/stream.ts`, not the legacy `ai-debug-error` socket
- * event the imported panel still speaks (`lib/ai-events.ts` says why that event
+ * event the legacy panel still speaks (`lib/ai-events.ts` says why that event
  * survives and when it dies).
  *
  * So the call site is typed against the contract NOW, while the transport under

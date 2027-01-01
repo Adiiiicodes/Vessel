@@ -43,8 +43,8 @@ type voiceIn struct {
 //
 // NOTHING HERE DECIDES WHO MAY SIGNAL WHOM. The room rule lives in
 // internal/voice, where the rooms are, and this function's whole job is to turn
-// a frame into a call and an error into the contract's `error` event. The source
-// spread the same rule across five handlers that each re-derived the room from
+// a frame into a call and an error into the contract's `error` event. The original
+// design spread the same rule across five handlers that each re-derived the room from
 // the socket, which is how three of them ended up checking it and two not.
 func (h *Handler) handleVoice(ctx context.Context, c *hub.Client, env contract.Envelope, log *slog.Logger) {
 	if h.Voice == nil {

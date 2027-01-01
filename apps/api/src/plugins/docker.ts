@@ -104,7 +104,7 @@ async function dockerPlugin(fastify: FastifyInstance): Promise<void> {
 
   fastify.decorate('docker', docker);
 
-  // NO onClose CONTAINER CLEANUP — deliberately. (known defect #5.)
+  // NO onClose CONTAINER CLEANUP — deliberately.
   //
   // This hook used to list every container labelled `runner=true` and
   // `stop()` + `remove({ force: true })` all of them. `onClose` fires on any

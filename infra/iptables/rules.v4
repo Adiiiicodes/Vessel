@@ -37,8 +37,8 @@
 -A MICRODOLPHIN_SANDBOX_EGRESS -p tcp -d 10.0.0.2 --dport 3128 -j ACCEPT
 -A MICRODOLPHIN_SANDBOX_EGRESS -p tcp -d 10.0.0.2 --dport 3129 -j ACCEPT
 
-# Allow callback to core-services host (host.docker.internal routing).
-# Replace 10.0.0.1 with the core-services IP at deploy time.
+# Allow callback to the platform API host (host.docker.internal routing).
+# Replace 10.0.0.1 with the platform API IP at deploy time.
 -A MICRODOLPHIN_SANDBOX_EGRESS -p tcp -d 10.0.0.1 --dport 3000 -j ACCEPT
 
 # Allow internal DNS lookups (must be the host's resolver IP).
@@ -48,7 +48,7 @@
 # Allow raw Postgres/TLS egress (5432) for `drizzle-kit push` schema migrations.
 # The generated app's RUNTIME database traffic uses the Neon serverless driver
 # over HTTPS/443 through Squid (domain-allowlisted in squid.conf), but
-# `drizzle-kit push` — run by core-services at preview boot to apply a web-db or
+# `drizzle-kit push` — run by the platform at preview boot to apply a web-db or
 # mobile-backend schema — speaks the raw Postgres wire protocol on 5432, which
 # Squid cannot proxy. Neon sits behind dynamic cloud IPs, so allow 5432 by PORT
 # (tighten to Neon's published CIDRs with -d if you have them). Without it, tables
