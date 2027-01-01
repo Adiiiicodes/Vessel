@@ -11,8 +11,10 @@ process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 const OUT = `${ROOT}docs/assets/raw-demo/take`;
 const EMAIL = 'alex@vessel.test';
 const PASSWORD = readFileSync(`${ROOT}docs/assets/raw-demo/demo-account-password.txt`, 'utf8').trim();
-const BRIEF = 'A pomodoro timer with start, pause and reset, in a clean, minimal design.';
-const FOLLOW_UP = 'Add a short break: when a focus session ends, start a 5-minute break automatically, and show whether it is focus or break time.';
+const BRIEF = process.env.BRIEF ?? "A sleek launch page for Nebula, a space tourism startup: a dark starry hero with the tagline 'Your first weekend in orbit', a glowing countdown to the next launch, and a Book your seat button. Keep each file short by splitting the page into small components.";
+const FOLLOW_UP = process.env.FOLLOW_UP ?? 'Add a pricing section below the hero with three flight cards, Suborbital, Orbital and Lunar flyby, with the Orbital card highlighted as most popular. Put it in its own component.';
+const TITLE = process.env.TITLE ?? 'Nebula';
+const PREVIEW_CLICK = new RegExp(process.env.PREVIEW_CLICK ?? 'book|orbital', 'i');
 const W = 1440, H = 900;
 
 mkdirSync(OUT, { recursive: true });
@@ -53,7 +55,7 @@ await pause(1200);
 await page.getByRole('tab', { name: 'From a brief' }).click();
 mark('dialog');
 await pause(800);
-await page.getByPlaceholder('Taken from the brief').pressSequentially('Focus timer', { delay: 50 });
+await page.getByPlaceholder('Taken from the brief').pressSequentially(TITLE, { delay: 50 });
 await page.locator('textarea').first().pressSequentially(BRIEF, { delay: 30 });
 await pause(1500);
 mark('create');
@@ -77,8 +79,11 @@ await pause(6000);
 // Preview: press Start and let it tick
 const frame = page.frameLocator('iframe').first();
 mark('preview_start_click');
-await frame.getByRole('button', { name: /start/i }).first().click({ timeout: 20000 }).catch((e) => console.log('start click:', e.message.split('\n')[0]));
-await pause(5000);
+await page.mouse.move(W - 240, 450);
+for (let i = 0; i < 8; i++) { await page.mouse.wheel(0, 300); await pause(450); }
+await pause(800);
+for (let i = 0; i < 8; i++) { await page.mouse.wheel(0, -300); await pause(200); }
+await pause(1200);
 
 // Editor: open the component the agent wrote
 await page.getByRole('button', { name: 'Explorer', exact: true }).click();
@@ -86,7 +91,7 @@ await pause(1200);
 mark('editor');
 await page.locator('[role=treeitem]').filter({ hasText: /^components$/ }).first().click().catch(() => {});
 await pause(1000);
-await page.locator('[role=treeitem]').filter({ hasText: /pomodoro|timer/i }).first().click().catch((e) => console.log('open file:', e.message.split('\n')[0]));
+await page.locator('[role=treeitem]').filter({ hasText: /\.tsx$/ }).first().click().catch((e) => console.log('open file:', e.message.split('\n')[0]));
 await pause(2500);
 await page.mouse.move(700, 350);
 for (let i = 0; i < 5; i++) { await page.mouse.wheel(0, 200); await pause(600); }
@@ -115,8 +120,11 @@ await pause(5000);
 await page.getByRole('button', { name: 'Reload preview' }).click().catch(() => {});
 await pause(6000);
 mark('preview_after');
-await frame.getByRole('button', { name: /start/i }).first().click({ timeout: 20000 }).catch((e) => console.log('start click 2:', e.message.split('\n')[0]));
-await pause(8000);
+// Show what the follow-up added: scroll the preview down to it.
+await page.mouse.move(W - 240, 450);
+for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, 320); await pause(500); }
+await frame.getByRole('button', { name: PREVIEW_CLICK }).first().hover({ timeout: 3000 }).catch(() => {});
+await pause(3500);
 mark('end');
 
 await page.screenshot({ path: `${OUT}/final.png` });

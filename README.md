@@ -12,7 +12,7 @@ teammates with shared cursors and presence.
 
 ![The Vessel dashboard](docs/assets/dashboard.png)
 
-**[Watch the demo (1:54, no audio)](docs/assets/vessel-demo.mp4)**: a brief becomes a running pomodoro app, then a follow-up adds a break mode.
+**[Watch the 48-second film](docs/assets/vessel-short.mp4)** for the gist, or **[the full narrated demo (2:45)](docs/assets/vessel-demo.mp4)**: a one-sentence brief becomes a space-tourism launch page, a follow-up adds pricing, and a teammate joins with live edits, a shared notepad and voice chat.
 
 ## What it does
 

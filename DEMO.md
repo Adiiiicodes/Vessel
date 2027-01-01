@@ -1,19 +1,40 @@
-# Demo video shot list
+# Demo videos
 
-**The finished cut is [`docs/assets/vessel-demo.mp4`](docs/assets/vessel-demo.mp4)**
-(1:54, 1920x1200, captions, no audio). It was recorded headless on the local
-stack and cut by script:
+Two cuts, both recorded headless on the local stack against one real workspace
+(the agent built the "Nebula" launch page from a one-sentence brief):
+
+- **[`docs/assets/vessel-short.mp4`](docs/assets/vessel-short.mp4)**: the
+  48-second film in the style of `docs/style_guide.md`, with music and a
+  Sarvam voiceover. Its HyperFrames project lives in `demo-video/short-film/`
+  (git-ignored, local only): `SPEC.md` is the shot list, `mix-soundtrack.sh`
+  mixes the music under the voice, and `npx hyperframes render` renders it.
+- **[`docs/assets/vessel-demo.mp4`](docs/assets/vessel-demo.mp4)**: the full
+  2:45 walkthrough with captions and a narration rendered locally by Kokoro.
+  It covers every shipped feature: templates, import and briefs, the agent,
+  the live preview, editor, search, source control, terminal, follow-ups,
+  teams, presence, file locks, live edits, the shared notepad and voice chat.
+
+Rebuild the full demo:
 
 ```bash
-node scripts/demo/record-take.mjs        # brief build + follow-up, about 10 min
-node scripts/demo/record-outro.mjs <workspace-id printed by the take>
-node scripts/demo/cut-video.mjs          # needs ffmpeg
+node scripts/demo/record-take.mjs          # brief build + follow-up, about 10 min
+node scripts/demo/record-features.mjs <workspace-id printed by the take>
+node scripts/demo/cut-video.mjs            # needs ffmpeg and Kokoro (below)
 ```
 
-Raw takes, scene marks and clips land in `docs/assets/raw-demo/`
+`record-take.mjs` defaults to the Nebula brief and follow-up in the cut;
+`BRIEF`, `FOLLOW_UP` and `TITLE` override them. `record-features.mjs` signs in a second
+demo account, `sam@vessel.test`, whose password it writes to the git-ignored
+`docs/assets/raw-demo/second-account-password.txt`. Narration needs Kokoro in
+`~/.cache/kokoro-onnx` (a venv with `kokoro-onnx` plus `kokoro-v1.0.onnx` and
+`voices-v1.0.bin`); `scripts/demo/say.py` renders the lines and caches them.
+
+Raw takes, scene marks, narration and clips land in `docs/assets/raw-demo/`
 (git-ignored). A take spends one build turn and one follow-up turn, about
-$0.10 of OpenRouter credit. The shot list below is for recording it by hand,
-for example with a voiceover.
+$0.15 of OpenRouter credit. Use a brief that routes to the blank template: the
+Motion & 3D template's stock `app/page.tsx` is larger than one agent response
+can rewrite, so a build there runs out of output before the page lands. The
+shot list below is for recording by hand, for example with your own voice.
 
 A 2-3 minute recording of one workspace going from a brief to a running app and
 then changing on a follow-up. Record everything at normal speed and cut the
