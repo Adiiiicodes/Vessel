@@ -1,5 +1,20 @@
 # Demo video shot list
 
+**The finished cut is [`docs/assets/vessel-demo.mp4`](docs/assets/vessel-demo.mp4)**
+(1:54, 1920x1200, captions, no audio). It was recorded headless on the local
+stack and cut by script:
+
+```bash
+node scripts/demo/record-take.mjs        # brief build + follow-up, about 10 min
+node scripts/demo/record-outro.mjs <workspace-id printed by the take>
+node scripts/demo/cut-video.mjs          # needs ffmpeg
+```
+
+Raw takes, scene marks and clips land in `docs/assets/raw-demo/`
+(git-ignored). A take spends one build turn and one follow-up turn, about
+$0.10 of OpenRouter credit. The shot list below is for recording it by hand,
+for example with a voiceover.
+
 A 2-3 minute recording of one workspace going from a brief to a running app and
 then changing on a follow-up. Record everything at normal speed and cut the
 waits in editing; the timings below are for the finished cut.
@@ -32,9 +47,9 @@ waits in editing; the timings below are for the finished cut.
   `docs/assets/raw-demo/demo-account-password.txt` (git-ignored), display
   name Alex Rivera, created on this machine's database for recordings. It
   exists nowhere else.
-- **Raw take.** `docs/assets/raw-demo/` (git-ignored, local only) holds an uncut headless recording of
-  this whole flow (brief, build turn, follow-up, preview), made with
-  Playwright on 2027-01-01. Use it as a reference or cut from it.
+- **Raw takes.** `docs/assets/raw-demo/` (git-ignored, local only) holds the
+  uncut headless recordings behind the finished cut, made with Playwright on
+  2027-01-01. Use them as a reference or cut from them.
 - **Rehearse the brief once** on a scratch workspace to confirm it routes to
   the `web-blank` template and builds.
 
@@ -63,8 +78,8 @@ Pause on the dashboard and the existing workspaces.
 ### New workspace from a brief (0:30-0:45)
 
 Create a workspace from a brief, for example: *"A pomodoro timer with start,
-pause and reset, a 25/5 minute cycle, and a count of finished sessions."* It
-routes to `web-blank`.
+pause and reset, in a clean, minimal design."* (the one in the finished cut).
+It routes to `web-blank`.
 
 > "I'll describe a small app in plain English. Vessel picks a starter
 > template and provisions a container for it."
@@ -103,9 +118,10 @@ Open a terminal and run `ls` or `cat package.json`.
 
 ### Follow-up change (1:55-2:25)
 
-Send a follow-up in the agent panel, for example: *"Add a long break of 15
-minutes after every fourth session, and show which phase we're in."* Watch it
-edit the file.
+Send a follow-up in the agent panel, for example: *"Add a short break: when a
+focus session ends, start a 5-minute break automatically, and show whether it
+is focus or break time."* (the one in the finished cut). Watch it edit the
+file.
 
 > "Follow-ups edit the existing project instead of starting over."
 
@@ -113,8 +129,9 @@ edit the file.
 
 ### Preview updates (2:25-2:40)
 
-Show the preview with the change, then end on the workbench with the agent
-panel, editor and preview all visible.
+A break only shows after 25 minutes, so show the change in the code instead:
+open the component, search it for `break`, then press Start in the preview.
+End on the workbench with the editor and preview both visible.
 
 > "That's Vessel: describe it, watch it get built, then keep working on it
 > yourself."

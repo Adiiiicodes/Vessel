@@ -12,7 +12,7 @@ teammates with shared cursors and presence.
 
 ![The Vessel dashboard](docs/assets/dashboard.png)
 
-Demo video: link to be added.
+**[Watch the demo (1:54, no audio)](docs/assets/vessel-demo.mp4)**: a brief becomes a running pomodoro app, then a follow-up adds a break mode.
 
 ## What it does
 
