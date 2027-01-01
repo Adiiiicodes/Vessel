@@ -36,9 +36,20 @@ export const NO_SCRIPT = '__ASTRA_NO_SCRIPT__';
 export const scriptCommand = (script: string): string =>
   `node -e "process.exit(require('./package.json').scripts?.['${script}']?0:1)" 2>/dev/null || { echo ${NO_SCRIPT}; exit 0; }; npm run ${script} --silent 2>&1`;
 
-/** host stages 1 and 2; the route probe (stage 3) needs the live dev server and stays host-side */
+/**
+ * Load the running app's home page in headless Chromium and refuse a page that
+ * throws, answers an error status, or renders blank: the defects a clean
+ * typecheck lets through. `page-probe.mjs --gate` owns the verdict (sandbox/base);
+ * where there is no probe, no browser or no dev server it prints NO_SCRIPT and the
+ * check is skipped, never failed.
+ */
+export const renderCommand = (port = 3000): string =>
+  `if [ -f "\${PAGE_PROBE_PATH:-}" ]; then node "$PAGE_PROBE_PATH" "http://127.0.0.1:${port}/" --gate 2>/dev/null; else echo ${NO_SCRIPT}; fi`;
+
+/** the compile, then the page in a real browser, then the production build */
 export const DEFAULT_CHECKS: VerifyCheck[] = [
   { name: 'typecheck', cmd: scriptCommand('typecheck'), timeoutMs: 120_000 },
+  { name: 'render', cmd: renderCommand(), timeoutMs: 90_000 },
   { name: 'build:verify', cmd: scriptCommand('build:verify'), timeoutMs: 300_000 },
 ];
 

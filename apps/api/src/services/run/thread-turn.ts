@@ -83,8 +83,12 @@ export type {
   TurnFrameWriter,
 } from './thread-turn.types.js';
 
-/** Narrows a write turn's in-turn verify gate to typecheck; see the push in `runThreadTurn`. */
-export const THREAD_VERIFY_PLAN = '<astra_verify_plan>{"v":1,"only":["typecheck"]}</astra_verify_plan>';
+/**
+ * Narrows a write turn's in-turn verify gate to the typecheck and the render
+ * check (the home page loaded in headless Chromium), skipping the production
+ * build; see the push in `runThreadTurn`.
+ */
+export const THREAD_VERIFY_PLAN = '<astra_verify_plan>{"v":1,"only":["typecheck","render"]}</astra_verify_plan>';
 
 /**
  * Drive one turn of a thread.

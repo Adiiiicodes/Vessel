@@ -40,10 +40,52 @@ describe('host gate diff', () => {
   const source = readFileSync(path.resolve(__dirname, '../../../../apps/api/src/services/sandbox/gates/script.gate.ts'), 'utf8');
 
   it('the default checks use the host gate\'s marker and command shape', () => {
-    expect(DEFAULT_CHECKS.map((c) => c.name)).toEqual(['typecheck', 'build:verify']);
-    for (const c of DEFAULT_CHECKS) expect(c.cmd).toContain(`npm run ${c.name} --silent 2>&1`);
+    expect(DEFAULT_CHECKS.map((c) => c.name)).toEqual(['typecheck', 'render', 'build:verify']);
+    for (const c of DEFAULT_CHECKS.filter((x) => x.name !== 'render')) expect(c.cmd).toContain(`npm run ${c.name} --silent 2>&1`);
     expect(source).toContain('npm run ${script} --silent 2>&1');
     expect(source).toContain(`export const NO_SCRIPT = '${NO_SCRIPT}'`);
+  });
+});
+
+describe('the render check', () => {
+  // The real command through the real shell, with a stand-in for page-probe.mjs.
+  const render = DEFAULT_CHECKS.find((c) => c.name === 'render')!;
+  const saved = process.env['PAGE_PROBE_PATH'];
+  afterEach(() => {
+    if (saved === undefined) delete process.env['PAGE_PROBE_PATH'];
+    else process.env['PAGE_PROBE_PATH'] = saved;
+  });
+  const fakeProbe = (body: string): string => {
+    const file = path.join(tmp(), 'page-probe.mjs');
+    writeFileSync(file, body);
+    return file;
+  };
+
+  it('is skipped, never failed, where the image has no probe', async () => {
+    process.env['PAGE_PROBE_PATH'] = path.join(tmp(), 'missing.mjs');
+    const r = await runCheck(render, tmp(), shellRunner, never);
+    expect(r).toMatchObject({ ok: true, skipped: 'no script' });
+  });
+
+  it('fails with the probe\'s error lines when the page does not render', async () => {
+    process.env['PAGE_PROBE_PATH'] = fakeProbe(
+      "if (!process.argv.includes('--gate') || !process.argv[2].startsWith('http://127.0.0.1:3000/')) process.exit(3);\n" +
+        "console.log('Render check failed: http://127.0.0.1:3000/ was loaded in a real browser (headless Chromium).');\n" +
+        "console.log('error: uncaught exception in the browser on /: TypeError: x is undefined (app/page.tsx:4)');\n" +
+        'process.exit(1);\n',
+    );
+    const r = await runCheck(render, tmp(), shellRunner, never);
+    expect(r.ok).toBe(false);
+    expect(r.skipped).toBeUndefined();
+    const packet = renderPacket(r, 4000);
+    expect(packet).toContain('`render`');
+    expect(packet).toContain('TypeError: x is undefined');
+    expect(packet).toContain('app/page.tsx');
+  });
+
+  it('passes when the probe says the page rendered', async () => {
+    process.env['PAGE_PROBE_PATH'] = fakeProbe("console.log('render: / ok (HTTP 200, 420 visible characters, 60 visible elements)');\n");
+    expect(await runCheck(render, tmp(), shellRunner, never)).toMatchObject({ ok: true, exit: 0 });
   });
 });
 

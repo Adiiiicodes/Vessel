@@ -177,11 +177,15 @@ is the plan, what departed from it, and what was verified live.
   Cost comes from a local price table, and the default DeepSeek models are
   pinned to specific OpenRouter upstreams (DeepSeek V4 Pro to SiliconFlow and
   DeepInfra fp8) so that table matches what is actually billed.
-- **Verify before stop.** The harness's `guard.verify` gate makes the agent
-  check its own work before it may end a turn, and hands any failure back to it
-  to fix. Thread turns run the typecheck only (about 45 s) and the API then
-  sweeps every page on the live dev server; the full production build stays on
-  the generation paths, where it once cost every small edit 3-5 minutes.
+- **Verify before stop, in a real browser.** The harness's `guard.verify` gate
+  makes the agent check its own work before it may end a turn, and hands any
+  failure back to it to fix. A build turn must pass the typecheck and then a
+  render check: the running app's home page is loaded in headless Chromium, and
+  a page that throws, answers an error status or renders blank fails the gate,
+  even though it compiles. After the turn the API sweeps every page on the live
+  dev server, and error findings drive one bounded repair pass under the same
+  spend cap. The full production build stays on the generation paths, where it
+  once cost every small edit 3-5 minutes.
 - **Turn lease.** A per-workspace lease keeps two thread turns from running in
   the same workspace at once, and a turn that loses its lease stops the way a
   cancel does instead of racing the new one.

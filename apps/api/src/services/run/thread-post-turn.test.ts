@@ -25,6 +25,7 @@ describe('after a turn that changed files', () => {
   it('captures the pages first, then checks the preview and the app, and reports both on the run', async () => {
     const h = harness(fakeAgent(HAPPY_TURN));
     const { port, calls } = postTurnPort({
+      repair: false,
       capturePages: async () => {
         // Before the agent is driven: a baseline read after it wrote is not one.
         expect(h.drivenSpecs).toHaveLength(0);
@@ -58,8 +59,7 @@ describe('after a turn that changed files', () => {
     expect(told).toBeGreaterThan(-1);
     expect(told).toBeLessThan(names.indexOf('run_complete'));
     expect(names).not.toContain('run_error');
-    // Off by default: the user is watching, so the platform does not spend a turn.
-    expect(THREAD_POST_TURN_REPAIR).toBe(false);
+    // Repair switched off for this turn: the findings are only reported.
     expect(h.drivenSpecs).toHaveLength(1);
   });
 
@@ -248,9 +248,12 @@ describe('the turn is durable BEFORE its post-turn phase', () => {
     h.input.onRunClosed = async () => {
       charged += 1;
     };
-    // What an API restart 60 s into the preview ladder would leave behind.
+    // What an API restart 60 s into the preview ladder would leave behind. (With
+    // the repair pass on, the charge waits for the repair, so this is the
+    // report-only path.)
     let atPhaseStart: Record<string, unknown> | undefined;
     h.deps.postTurn = postTurnPort({
+      repair: false,
       ensurePreview: async () => {
         atPhaseStart = {
           finished: [...h.finished],
@@ -374,9 +377,14 @@ describe('the post-turn repair turn', () => {
       callTs: new Date(0).toISOString(),
     }) as never;
 
-  it('OFF (the default): error findings are reported and nothing more is driven', async () => {
+  it('is ON by default', () => {
+    expect(THREAD_POST_TURN_REPAIR).toBe(true);
+  });
+
+  it('OFF (opted out): error findings are reported and nothing more is driven', async () => {
     const h = harness(fakeAgent(() => undefined));
     h.deps.postTurn = postTurnPort({
+      repair: false,
       runChecks: async () => ({ ran: ['page-sweep'], findings: [BROKEN_PAGE], skipped: [] }),
     }).port;
     h.deps.drive = scriptedDrive(h, driven());

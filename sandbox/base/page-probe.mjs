@@ -42,7 +42,19 @@
 // gate; a ~100-line hand-rolled client has no such dependency on Node's
 // experimental-feature surface.
 //
-// Usage: node page-probe.mjs <url> [--scroll 0,0.5,1] [--out /tmp/shots]
+// Usage: node page-probe.mjs <url> [--scroll 0,0.5,1] [--out /tmp/shots] [--smoke] [--gate]
+//
+//   --smoke  one fast look, for gates that run while a person waits: no canvas
+//            wait, scroll 0 only, no screenshots, a 60 s deadline. Records the
+//            page's own HTTP status and how much of it is visible.
+//   --gate   implies --smoke, and prints a verdict a build gate (and the model)
+//            can read instead of the JSON line: exit 1 with `error:` lines when
+//            the page threw, answered an error status or rendered blank; exit 0
+//            otherwise. When the page could not be looked at (no browser, no dev
+//            server), it prints the verify gate's skip marker and exits 0, so a
+//            platform problem is never handed to the model as its bug.
+//   --gate-verdict '<probe JSON>'  prints the gate verdict for a probe result
+//            without launching a browser (for tests).
 
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -163,6 +175,16 @@ const DEFAULT_OUT_DIR = '/tmp/page-probe-shots';
 let emitted = false;
 let latestResult = fatalResult('probe did not start');
 const startedAt = Date.now();
+const GATE = process.argv.includes('--gate') || process.argv.includes('--gate-verdict');
+const SMOKE = GATE || process.argv.includes('--smoke');
+const SMOKE_TIMEOUT_MS = 60_000;
+/** After the load event, how long a smoke look waits for client code that throws during hydration. */
+const SMOKE_HYDRATE_MS = 1_500;
+/** The verify gate's "could not run" marker (packages/astra/src/guard/verify.ts NO_SCRIPT). */
+const GATE_SKIP_MARKER = '__ASTRA_NO_SCRIPT__';
+/** Below both of these, a loaded page is blank: no text anyone can read, next to nothing drawn. */
+const BLANK_MAX_TEXT_CHARS = 10;
+const BLANK_MAX_ELEMENTS = 3;
 
 // THE BROWSER THIS SCRIPT SPAWNED, AND WHY IT IS A MODULE-LEVEL VARIABLE.
 //
@@ -214,10 +236,17 @@ function emitAndExit(resultObj) {
   const obj = resultObj || latestResult;
   obj.durationMs = Date.now() - startedAt;
   let line;
-  try {
-    line = JSON.stringify(obj);
-  } catch {
-    line = JSON.stringify(fatalResult('result was not JSON-serialisable'));
+  let exitCode = 0;
+  if (GATE) {
+    const verdict = gateVerdict(obj);
+    line = verdict.lines.join('\n');
+    exitCode = verdict.code;
+  } else {
+    try {
+      line = JSON.stringify(obj);
+    } catch {
+      line = JSON.stringify(fatalResult('result was not JSON-serialisable'));
+    }
   }
   // `process.exit()` does not wait for a pipe to drain; calling it right after
   // `.write()` can truncate the very line the caller depends on. The
@@ -226,11 +255,75 @@ function emitAndExit(resultObj) {
   // the case that callback never fires at all (a broken/closed pipe) — this
   // script must exit either way, never hang waiting on its own stdout.
   try {
-    process.stdout.write(line + '\n', () => process.exit(0));
+    process.stdout.write(line + '\n', () => process.exit(exitCode));
   } catch {
-    process.exit(0);
+    process.exit(exitCode);
   }
-  setTimeout(() => process.exit(0), 2000);
+  setTimeout(() => process.exit(exitCode), 2000);
+}
+
+/**
+ * The --gate verdict for one probe result: what a build gate must refuse, in
+ * words the model can act on. Only three things fail it, all of them defects of
+ * the page and not of the platform: an uncaught exception, an error status for
+ * the page itself, and a page that loaded but shows (almost) nothing. Console
+ * errors are listed but never fail it on their own: dev servers and libraries
+ * log them for things that are not broken.
+ */
+function gateVerdict(r) {
+  const where = (() => {
+    try {
+      return new URL(r.url).pathname || '/';
+    } catch {
+      return r.url || '/';
+    }
+  })();
+  // The probe never reached the page: not the page's fault, so not the model's.
+  if (!r.ok) {
+    return { code: 0, lines: [`${GATE_SKIP_MARKER} render check skipped: ${r.error || 'the page could not be loaded'}`] };
+  }
+  const entries = (r.console && Array.isArray(r.console.entries)) ? r.console.entries : [];
+  const status = r.navigation ? r.navigation.status : null;
+  const layout = r.layout || {};
+  const chars = typeof layout.visibleTextChars === 'number' ? layout.visibleTextChars : null;
+  const elements = typeof layout.visibleElements === 'number' ? layout.visibleElements : null;
+  const hasCanvas = Array.isArray(r.canvases) && r.canvases.length > 0;
+
+  const failures = [];
+  if (typeof status === 'number' && status >= 400) {
+    failures.push(`error: GET ${where} answered HTTP ${status}.`);
+  }
+  for (const e of entries.filter((x) => x.type === 'exception').slice(0, 5)) {
+    failures.push(`error: uncaught exception in the browser on ${where}: ${e.text}`);
+  }
+  // A 3D scene can be a whole page with no text; only call it blank without one.
+  if (!hasCanvas && chars !== null && elements !== null && chars < BLANK_MAX_TEXT_CHARS && elements < BLANK_MAX_ELEMENTS) {
+    failures.push(
+      `error: ${where} rendered a blank page in the browser (${chars} visible characters, ${elements} visible elements), ` +
+        'although it typechecks. Something throws or returns nothing during render or hydration.',
+    );
+  }
+  const consoleErrors = entries.filter((x) => x.type === 'error').slice(0, 5).map((e) => `  console: ${e.text}`);
+
+  if (failures.length > 0) {
+    return {
+      code: 1,
+      lines: [
+        `Render check failed: ${r.url} was loaded in a real browser (headless Chromium).`,
+        ...failures,
+        ...(consoleErrors.length > 0 ? ['Browser console at the time:', ...consoleErrors] : []),
+        'Open the page and the components it renders, fix the cause, then finish.',
+      ],
+    };
+  }
+  // Nothing failed, but the page was never measured either: that is not a pass.
+  if (chars === null) {
+    return { code: 0, lines: [`${GATE_SKIP_MARKER} render check skipped: ${r.error || `${where} did not finish loading in time`}`] };
+  }
+  return {
+    code: 0,
+    lines: [`render: ${where} ok (HTTP ${status ?? '?'}, ${chars ?? '?'} visible characters, ${elements ?? '?'} visible elements)`],
+  };
 }
 
 function fatalResult(message) {
@@ -250,6 +343,7 @@ function fatalResult(message) {
       viewportHeight: null,
       hasVisibleText: null,
       visibleTextChars: null,
+      visibleElements: null,
       horizontalOverflowElements: null,
     },
     screenshots: [],
@@ -323,6 +417,8 @@ function parseArgs(argv) {
     } else if (a === '--out' && argv[i + 1] !== undefined) {
       out = argv[i + 1];
       i++;
+    } else if (a === '--gate-verdict' && argv[i + 1] !== undefined) {
+      i++; // its JSON argument is read by the --gate-verdict branch at the bottom
     } else if (!a.startsWith('--')) {
       positional.push(a);
     }
@@ -996,6 +1092,7 @@ const LAYOUT_SCRIPT = `(() => {
     const clientWidth = html ? html.clientWidth : viewportWidth;
 
     let visibleTextChars = 0;
+    let visibleElements = 0;
     let overflowCount = 0;
     let scanned = 0;
     const MAX_SCAN = ${MAX_LAYOUT_ELEMENTS_SCANNED};
@@ -1015,6 +1112,7 @@ const LAYOUT_SCRIPT = `(() => {
         const trimmed = ownText.trim();
         const rect = node.getBoundingClientRect();
         if (trimmed.length > 0 && rect.width > 0 && rect.height > 0) visibleTextChars += trimmed.length;
+        if (rect.width > 0 && rect.height > 0 && node !== doc.body && node !== doc.documentElement) visibleElements++;
         if (rect.right > clientWidth + 1 && rect.width > 0) overflowCount++;
       }
       node = walker.nextNode();
@@ -1040,6 +1138,7 @@ const LAYOUT_SCRIPT = `(() => {
       scrollHeight, viewportWidth, viewportHeight,
       hasVisibleText: visibleTextChars > 10,
       visibleTextChars,
+      visibleElements,
       horizontalOverflowElements: overflowCount,
       canvases,
       webgl,
@@ -1110,6 +1209,23 @@ async function waitForCanvas(cdp, timeoutMs) {
 
 // ── main ──────────────────────────────────────────────────────────────────
 async function main() {
+  const verdictArg = process.argv.indexOf('--gate-verdict');
+  if (verdictArg !== -1) {
+    let given;
+    try {
+      given = JSON.parse(process.argv[verdictArg + 1] || '');
+    } catch {
+      given = fatalResult('--gate-verdict needs a probe result as JSON');
+    }
+    emitAndExit(given);
+    return;
+  }
+  if (SMOKE) {
+    setTimeout(() => {
+      latestResult.error = latestResult.error || 'smoke deadline exceeded before the probe finished';
+      emitAndExit(latestResult);
+    }, SMOKE_TIMEOUT_MS).unref();
+  }
   const { url, scroll, out } = parseArgs(process.argv.slice(2));
   if (!url) {
     emitAndExit(fatalResult('usage: node page-probe.mjs <url> [--scroll 0,0.5,1] [--out /tmp/shots]'));
@@ -1190,6 +1306,10 @@ async function main() {
       });
     });
     cdp.on('Network.responseReceived', (p) => {
+      // The first document response is the page itself (iframes come later).
+      if (p.type === 'Document' && result.navigation.status === null && p.response && typeof p.response.status === 'number') {
+        result.navigation.status = p.response.status;
+      }
       const r = requestsById.get(p.requestId);
       if (!r) return;
       const status = p.response && typeof p.response.status === 'number' ? p.response.status : null;
@@ -1221,11 +1341,14 @@ async function main() {
     await sleep(SETTLE_MS);
     // See CANVAS_MOUNT_TIMEOUT_MS: a lazily-mounted scene is not on the page yet
     // at this point, and scroll 0 is the only step where a hero canvas is in the
-    // viewport, so sampling now would permanently miss it.
-    await waitForCanvas(cdp, CANVAS_MOUNT_TIMEOUT_MS);
+    // viewport, so sampling now would permanently miss it. A smoke look is not
+    // judging canvases, so it does not pay for that wait; it gives a client that
+    // throws during hydration a moment to do so instead.
+    if (SMOKE) await sleep(SMOKE_HYDRATE_MS);
+    else await waitForCanvas(cdp, CANVAS_MOUNT_TIMEOUT_MS);
 
     const decodedByFraction = [];
-    for (const fraction of scroll) {
+    for (const fraction of SMOKE ? [0] : scroll) {
       try {
         await cdp.send('Runtime.evaluate', { expression: scrollScript(fraction) }).catch(() => {});
         await sleep(SCROLL_SETTLE_MS);
@@ -1266,6 +1389,7 @@ async function main() {
             // there yet at scroll=0.
             hasVisibleText: Boolean(result.layout.hasVisibleText) || Boolean(val.hasVisibleText),
             visibleTextChars: Math.max(result.layout.visibleTextChars || 0, numOrNull(val.visibleTextChars) || 0),
+            visibleElements: Math.max(result.layout.visibleElements || 0, numOrNull(val.visibleElements) || 0),
             horizontalOverflowElements: Math.max(
               result.layout.horizontalOverflowElements || 0,
               numOrNull(val.horizontalOverflowElements) || 0,
@@ -1285,9 +1409,9 @@ async function main() {
           if (Array.isArray(val.canvases)) mergeCanvasRects(result.canvases, val.canvases, fraction);
         }
 
-        const shot = await cdp
-          .send('Page.captureScreenshot', { format: 'png' }, SCREENSHOT_TIMEOUT_MS)
-          .catch(() => null);
+        const shot = SMOKE
+          ? null
+          : await cdp.send('Page.captureScreenshot', { format: 'png' }, SCREENSHOT_TIMEOUT_MS).catch(() => null);
         if (shot && typeof shot.data === 'string') {
           const buf = Buffer.from(shot.data, 'base64');
           if (buf.length <= MAX_SCREENSHOT_BYTES) {

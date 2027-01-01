@@ -397,21 +397,20 @@ export function renderThreadPrompt(input: {
 /**
  * Does the platform follow failed post-turn checks with a repair turn of its own?
  *
- * OFF. An earlier version did this unconditionally, because its generation had
- * nobody watching: a gate that failed either got repaired by the platform or shipped
- * broken. An IDE turn has the user in front of the panel. They can see the
- * finding, they may have asked for exactly the thing a heuristic flags (a page
- * removed on purpose), and a repair turn spends their credits and edits their
- * files without having been asked. So the default is to REPORT.
+ * ON. A turn that leaves the app broken should not end on a report the user has
+ * to act on: a completed file-changing turn with error-severity findings (or a
+ * preview the ladder could not bring back) drives ONE more turn in the same
+ * session with those findings as its prompt, inside the same run, under what is
+ * left of the same spend cap, never when the turn is already winding down. The
+ * repair turn is not itself repaired: the checks run once more afterwards and
+ * whatever they find is only reported.
  *
- * Turning it on makes a completed file-changing turn with error-severity
- * findings (or a preview the ladder could not bring back) drive ONE more turn
- * in the same session with those findings as its prompt — inside the same run,
- * under what is left of the same spend cap, never when the turn is already
- * winding down. The repair turn is not itself repaired: the checks run once
- * more afterwards and whatever they find is only reported.
+ * What it will NOT chase: only error-severity findings are handed over
+ * (`postTurnProblems`), so the heuristics that can be wrong about intent, like
+ * `page-regression` flagging a page removed on purpose, stay advisory and
+ * reported. It was off while that line had not been drawn.
  */
-export const THREAD_POST_TURN_REPAIR = false;
+export const THREAD_POST_TURN_REPAIR = true;
 
 /**
  * The ceiling on the whole post-turn phase — preview ladder and checks together.
