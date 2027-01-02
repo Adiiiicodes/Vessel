@@ -117,6 +117,9 @@ func (h *Handler) runFileRead(ctx context.Context, c *hub.Client, workspaceID st
 	case contract.ClientFileRead:
 		var p struct {
 			Path string `json:"path"`
+			// Fresh asks the buffer to look at the disk first: the browser sets
+			// it when the agent reports having changed a file that is open.
+			Fresh bool `json:"fresh"`
 		}
 		if err := json.Unmarshal(env.Payload, &p); err != nil || p.Path == "" {
 			h.Hub.SendTo(ctx, c, hub.ErrorFrame(hub.CodeInvalidPayload, "path is required", env.Event, false))
@@ -130,6 +133,13 @@ func (h *Handler) runFileRead(ctx context.Context, c *hub.Client, workspaceID st
 		// Answering this from the container instead is how B opens a file and
 		// watches A's unsaved work not be there.
 		if h.Docs != nil {
+			if p.Fresh {
+				// Best effort: a failed look leaves the buffer as the answer,
+				// which is what the read returned before `fresh` existed.
+				if err := h.Docs.Refresh(ctx, workspaceID, p.Path); err != nil {
+					log.Warn("file:read fresh check failed", "err", err, "workspace_id", workspaceID, "path", p.Path)
+				}
+			}
 			snap, err := h.Docs.Read(ctx, workspaceID, p.Path, c.ID)
 			if err != nil {
 				log.Warn("file:read failed", "err", err, "workspace_id", workspaceID, "path", p.Path)

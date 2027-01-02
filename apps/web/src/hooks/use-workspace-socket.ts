@@ -62,6 +62,7 @@ import {
   type IncomingEventName,
   type Socket,
 } from '@/lib/socket';
+import { useAgentStore } from '@/stores/agent';
 import { useWorkspaceStore } from '@/stores/workspace';
 
 /**
@@ -259,12 +260,21 @@ function buildHandlers(onNotRunning: () => void): Registration[] {
       ServerEvents.FileWritten,
       (data: FileWrittenPayload) => {
         const s = store();
-        s.setFileRevision(data.path, data.revision);
-        s.markFileDirty(data.path, false);
         // `file:written` is a BROADCAST — everyone in the workspace gets it.
         // Only the person who pressed Ctrl+S wants to be told about it.
         if (data.writtenBy.userId === s.self?.userId) {
+          s.setFileRevision(data.path, data.revision);
+          s.markFileDirty(data.path, false);
           toast.success(`Saved ${data.path.split('/').pop() ?? data.path}`);
+          return;
+        }
+        // SOMEBODY ELSE'S WRITE: the revision and the clean flag come with the
+        // bytes (`file:content`), not before them. Taking the revision early let
+        // the editor stamp keystrokes on the OLD text with the NEW revision.
+        // And an editor with unsaved text keeps it: the banner offers a reload.
+        const open = s.openFiles[data.path];
+        if (open?.dirty) {
+          useAgentStore.getState().markStale(data.path, '');
           return;
         }
 
@@ -282,16 +292,11 @@ function buildHandlers(onNotRunning: () => void): Registration[] {
         // the cost is one read per SAVE per observer — bounded by how often
         // people press Ctrl+S, not by how fast they type.
         //
-        // A DIRTY buffer is still safe: `setFileContent` writes the store's
-        // copy, and the editor's content-sync effect refuses to overwrite a file
-        // with unsaved changes. The observer keeps their edits and their tab
-        // stops lying about the rest of the file.
-        //
         // This is not live collaborative editing and is not a substitute for it
         // — `file:change` is answered `not_implemented` by the hub, so a
         // KEYSTROKE still reaches nobody. It is save-granularity sync, which is
         // what this deployment can actually do today.
-        if (s.openFiles[data.path]) {
+        if (open) {
           s.socket?.emit(ClientEvents.FileRead, { path: data.path });
         }
       },

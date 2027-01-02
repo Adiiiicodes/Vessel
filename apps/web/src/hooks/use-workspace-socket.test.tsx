@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ServerEvents, type WorkspaceJoinedPayload } from '@vessel/contract';
 
 import { createFakeSocket, type FakeSocket } from '@/test/fake-socket';
+import { useAgentStore } from '@/stores/agent';
 import { useWorkspaceStore } from '@/stores/workspace';
 
 const harness = vi.hoisted(() => ({
@@ -259,6 +260,43 @@ describe('inbound frames', () => {
 
     expect(fake.emitted.filter((e) => e.event === 'file:read')).toEqual([
       { event: 'file:read', payload: { path: 'src/main.ts' } },
+    ]);
+  });
+
+  it('keeps unsaved text when somebody else writes the file, and waits for the bytes before the revision', async () => {
+    // An outside write (the agent, another person) must not revert the typist:
+    // the editor keeps its text and the banner offers a reload. And a CLEAN
+    // editor must not take the new revision before the new text arrives, or it
+    // stamps keystrokes on the old text with it.
+    await mount();
+    const fake = harness.socket!;
+    act(() => fake.dispatch(ServerEvents.WorkspaceJoined, joined()));
+    act(() => {
+      const s = useWorkspaceStore.getState();
+      s.openFile('src/dirty.ts');
+      s.setFileContent('src/dirty.ts', 'mine', 1);
+      s.markFileDirty('src/dirty.ts', true);
+      s.openFile('src/clean.ts');
+      s.setFileContent('src/clean.ts', 'old', 1);
+    });
+
+    for (const p of ['src/dirty.ts', 'src/clean.ts']) {
+      act(() =>
+        fake.dispatch(ServerEvents.FileWritten, {
+          path: p,
+          size: 3,
+          revision: 7,
+          writtenBy: { userId: '', username: 'outside the editor' },
+        }),
+      );
+    }
+
+    const files = useWorkspaceStore.getState().openFiles;
+    expect(files['src/dirty.ts'].dirty).toBe(true);
+    expect(useAgentStore.getState().stale['src/dirty.ts']).toBeDefined();
+    expect(files['src/clean.ts'].revision).toBe(1);
+    expect(fake.emitted.filter((e) => e.event === 'file:read')).toEqual([
+      { event: 'file:read', payload: { path: 'src/clean.ts' } },
     ]);
   });
 

@@ -34,6 +34,7 @@ import (
 	"vessel/apps/hub/internal/bus"
 	"vessel/apps/hub/internal/collab"
 	"vessel/apps/hub/internal/config"
+	"vessel/apps/hub/internal/contract"
 	"vessel/apps/hub/internal/doc"
 	"vessel/apps/hub/internal/engine"
 	"vessel/apps/hub/internal/fs"
@@ -337,6 +338,20 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		Debounce:      cfg.DocDebounce,
 		TouchInterval: cfg.LockTouchInterval,
 		Log:           log,
+		// A file rewritten outside the editor (the agent, a terminal) and adopted
+		// by its buffer: tell the room the way a save does. The author is nobody
+		// in the room, so every client with the file open re-reads it.
+		// Revision 0 on purpose: an editor that took the adopted revision before
+		// its re-read arrived would stamp old-text keystrokes with it, and the hub
+		// would accept them. 0 matches nothing, so they conflict and rebase.
+		OnOutsideChange: func(workspaceID, path string, size, _ int64) {
+			h.Broadcast(context.Background(), workspaceID, hub.MustFrame(contract.ServerFileWritten, struct {
+				Path      string       `json:"path"`
+				Size      int64        `json:"size"`
+				Revision  int64        `json:"revision"`
+				WrittenBy hub.ActorRef `json:"writtenBy"`
+			}{Path: path, Size: size, Revision: 0, WrittenBy: hub.ActorRef{Username: "outside the editor"}}), "")
+		},
 	})
 	log.Info("collaboration relay ready",
 		"cursor_throttle", cfg.CursorThrottle.String(),

@@ -264,7 +264,9 @@ function requestRefresh(path: string): void {
     at: Date.now(),
     viewStates: captureViewStates(path),
   });
-  store.socket?.emit(ClientEvents.FileRead, { path });
+  // `fresh`: the hub's buffer for an open file does not see the agent's writes
+  // by itself, so ask it to look at the disk before it answers.
+  store.socket?.emit(ClientEvents.FileRead, { path, fresh: true });
 }
 
 /**
@@ -405,7 +407,7 @@ export function AgentChangeBanner({ path }: { path: string | null }) {
       className="flex shrink-0 items-center gap-2 border-b border-vessel-line bg-vessel-warn/10 px-3 py-1.5 text-xs text-vessel-warn"
     >
       <span className="min-w-0 flex-1 truncate">
-        The agent changed this file on disk. Your unsaved edits are still here.
+        This file changed on disk. Your unsaved edits are still here.
       </span>
       <button
         type="button"

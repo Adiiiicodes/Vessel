@@ -433,6 +433,13 @@ export interface FileTreeRequestPayload {
 
 export interface FileReadPayload {
   path: string;
+  /**
+   * Check the disk before answering from the hub's buffer. Sent after the agent
+   * reports changing a file that is open, so the reply is the agent's bytes.
+   * A buffer whose file was rewritten outside the editor adopts the new bytes
+   * and the room gets `file:written`.
+   */
+  fresh?: boolean;
 }
 
 /** Full-content save. `encoding` omitted ⇒ `utf8`. */

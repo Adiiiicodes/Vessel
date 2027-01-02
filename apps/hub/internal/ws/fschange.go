@@ -48,6 +48,7 @@ import (
 // which calls, and testing that should not need a docker daemon.
 type DocStore interface {
 	Read(ctx context.Context, workspaceID, path, connID string) (doc.Snapshot, error)
+	Refresh(ctx context.Context, workspaceID, path string) error
 	Apply(ctx context.Context, workspaceID, path, connID string, base int64, edits []doc.Edit) (doc.Result, doc.Snapshot, error)
 	Save(ctx context.Context, workspaceID, path, content, encoding string) (*fs.WriteResult, error)
 	Close(ctx context.Context, workspaceID, path, connID string)

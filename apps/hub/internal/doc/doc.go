@@ -25,6 +25,15 @@
 //   - A DEBOUNCED PERSIST, 750 ms after the last change, which is what makes the
 //     bytes on disk follow the typing without waiting for Ctrl+S.
 //
+// WRITES FROM OUTSIDE THE EDITOR. The agent writes inside the container, and so
+// do a terminal's `sed` and `git checkout`; none of them go through this buffer.
+// So the buffer remembers the bytes it last saw on disk, and before it writes
+// (and on a `fresh` read) it looks again: disk that no longer matches means
+// somebody else wrote the file, and THE OUTSIDE WRITE WINS. The buffer adopts it
+// at a new revision, drops whatever it had not yet persisted, and the room is
+// told (OnOutsideChange) so every open editor re-reads, instead of the persist
+// silently putting the old text back over somebody's change.
+//
 // WHAT ORDERS THE EDITS. The revision, and one rule: a change is applied only if
 // the revision it claims to be based on is one this connection could actually be
 // holding. `seen` records, per connection, the last revision this hub SENT that
@@ -117,6 +126,11 @@ type Options struct {
 	// read path refuses to open is not a file this one agrees to hold.
 	MaxBytes int64
 	Log      *slog.Logger
+	// OnOutsideChange is told when a buffer found its file rewritten outside
+	// the editor and adopted the new bytes (see the package comment), so the
+	// room can be asked to re-read. Called with the buffer's write lock held (not
+	// the store's), so it must not block or call back into the Store. Optional.
+	OnOutsideChange func(workspaceID, path string, size, revision int64)
 }
 
 // Store holds one buffer per open (workspace, path).
@@ -126,6 +140,7 @@ type Store struct {
 	touchInterval time.Duration
 	maxBytes      int64
 	log           *slog.Logger
+	onOutside     func(workspaceID, path string, size, revision int64)
 
 	mu   sync.Mutex
 	docs map[string]*document
@@ -169,6 +184,14 @@ type document struct {
 
 	content  string
 	revision int64
+	// disk is the bytes this buffer last saw in the container: what it loaded,
+	// or what it last wrote or saved. Disk that no longer matches it was written
+	// by somebody outside the editor.
+	disk string
+	// diskUnknown: a write of ours failed, possibly halfway (`cat >` truncates
+	// first), so disk no longer says what is in the container. Differing from it
+	// proves nothing then; the next write repairs the file and clears this.
+	diskUnknown bool
 
 	// seen is the last revision each connection was SENT for this path. See the
 	// package comment: it is the only thing a client's own claimed revision is
@@ -208,6 +231,7 @@ func New(o Options) *Store {
 		touchInterval: o.TouchInterval,
 		maxBytes:      o.MaxBytes,
 		log:           o.Log,
+		onOutside:     o.OnOutsideChange,
 		docs:          map[string]*document{},
 		loading:       map[string]*loadFlight{},
 	}
@@ -394,11 +418,19 @@ func (s *Store) Save(ctx context.Context, workspaceID, rawPath, content, encodin
 
 	res, err := s.files.WriteFile(ctx, workspaceID, rel, content, encoding)
 	if err != nil {
+		s.mu.Lock()
+		d.diskUnknown = true
+		s.mu.Unlock()
 		return nil, err
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Whatever happens to the buffer below, these are now the bytes on disk.
+	if encoding == "" || encoding == "utf8" {
+		d.disk = content
+		d.diskUnknown = false
+	}
 	// SOMEBODY TYPED WHILE THE SAVE WAS IN FLIGHT. Three seconds is a lot of
 	// keystrokes, and adopting the saved bytes now would throw away every one of
 	// them — the buffer, which is what every other client is reading, would go
@@ -592,12 +624,25 @@ func (s *Store) write(ctx context.Context, d *document, content string, revision
 
 	c, cancel := context.WithTimeout(ctx, persistTimeout)
 	defer cancel()
+	// LOOK BEFORE WRITING. If the file changed outside the editor since this
+	// buffer last saw it (the agent, a terminal), writing now would put the old
+	// text back over that change. The outside write wins instead.
+	// ponytail: read-then-write, so a write landing in the gap between the two
+	// still loses; closing it needs a compare-and-swap inside the container.
+	if adopted, err := s.adoptOutsideChange(c, d); err != nil || adopted {
+		return err
+	}
 	if _, err := s.files.OverwriteFile(c, d.workspaceID, d.path, content); err != nil {
+		s.mu.Lock()
+		d.diskUnknown = true
+		s.mu.Unlock()
 		return err
 	}
 
 	s.mu.Lock()
 	s.writes++
+	d.disk = content
+	d.diskUnknown = false
 	if d.revision == revision {
 		d.dirty = false
 	}
@@ -605,6 +650,119 @@ func (s *Store) write(ctx context.Context, d *document, content string, revision
 	s.log.Debug("buffer persisted", "workspace_id", d.workspaceID, "path", d.path,
 		"revision", revision, "bytes", len(content))
 	return nil
+}
+
+// Refresh checks an open file for a write made outside the editor, now rather
+// than at the next persist. It answers `file:read` with `fresh: true`, which the
+// browser sends when the agent reports having changed a file that is open, so
+// the reply is the agent's bytes and not the buffer's older copy. A path with
+// no buffer needs nothing: its next read comes from the container anyway.
+func (s *Store) Refresh(ctx context.Context, workspaceID, rawPath string) error {
+	rel, _, err := fs.CleanFilePath(rawPath)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	d := s.docs[key(workspaceID, rel)]
+	s.mu.Unlock()
+	if d == nil {
+		return nil
+	}
+	d.wmu.Lock()
+	defer d.wmu.Unlock()
+	_, err = s.adoptOutsideChange(ctx, d)
+	return err
+}
+
+// adoptOutsideChange reads the file and, if it no longer matches what this
+// buffer last saw on disk, makes the disk the buffer: new content, a new
+// revision (so any edit based on the old text is refused and rebased), nothing
+// left to persist, and the room told. Caller holds d.wmu.
+//
+// WHAT IS LOST is whatever the buffer had not persisted yet: at most the typing
+// since the last pause, against a write that somebody made on purpose. The
+// browser still holds that text, and an editor with unsaved changes says the
+// file changed on disk rather than replacing it.
+// ponytail: last writer wins; a three-way merge (buffer, old disk, new disk) is
+// the upgrade if losing a second of typing ever matters.
+func (s *Store) adoptOutsideChange(ctx context.Context, d *document) (bool, error) {
+	s.mu.Lock()
+	unknown := d.diskUnknown
+	s.mu.Unlock()
+	if unknown {
+		// Our own failed write may be what changed it. Let this write repair it.
+		return false, nil
+	}
+	cur, err := s.files.ReadFile(ctx, d.workspaceID, d.path)
+	var tooLarge *fs.TooLargeError
+	switch {
+	case errors.Is(err, fs.ErrNotFound):
+		// Deleted outside the editor. Writing recreates it, which is what a
+		// save has always done; a delete through the IDE forgets the buffer.
+		return false, nil
+	case errors.As(err, &tooLarge) || errors.Is(err, fs.ErrIsDirectory):
+		s.drop(d, 0)
+		return true, nil
+	case err != nil:
+		return false, err
+	}
+	s.mu.Lock()
+	if cur.Encoding == "utf8" && (cur.Content == d.disk || cur.Content == d.content) {
+		// Unchanged, or changed to exactly what the buffer holds: nothing to tell.
+		d.disk = cur.Content
+		s.mu.Unlock()
+		return false, nil
+	}
+	if cur.Encoding != "utf8" || int64(len(cur.Content)) > s.maxBytes {
+		s.mu.Unlock()
+		s.drop(d, cur.Size)
+		return true, nil
+	}
+	if d.timer != nil {
+		d.timer.Stop()
+		d.timer = nil
+	}
+	dropped := d.dirty
+	d.content = cur.Content
+	d.disk = cur.Content
+	d.revision++
+	d.dirty = false
+	// EVERY BASELINE MOVES. An edit stamped with a revision from before this
+	// point was made against text that no longer exists; applied here, its
+	// positions would land in the wrong places in the new text. Refused instead,
+	// with the new text to rebase on, until the client re-reads (which the room
+	// is about to be asked to do).
+	for c := range d.seen {
+		d.seen[c] = d.revision
+	}
+	revision, size := d.revision, int64(len(d.content))
+	s.mu.Unlock()
+	s.log.Info("file changed outside the editor; the buffer adopted it",
+		"workspace_id", d.workspaceID, "path", d.path, "revision", revision, "dropped_unsaved", dropped)
+	s.outside(d, size, revision)
+	return true, nil
+}
+
+// drop forgets a buffer whose file became something it cannot hold (binary, too
+// large, a directory); the next read comes straight from the container.
+func (s *Store) drop(d *document, size int64) {
+	s.mu.Lock()
+	if d.timer != nil {
+		d.timer.Stop()
+		d.timer = nil
+	}
+	if s.docs[key(d.workspaceID, d.path)] == d {
+		delete(s.docs, key(d.workspaceID, d.path))
+	}
+	d.dirty = false
+	s.mu.Unlock()
+	s.outside(d, size, 0)
+}
+
+func (s *Store) outside(d *document, size, revision int64) {
+	if s.onOutside != nil {
+		s.onOutside(d.workspaceID, d.path, size, revision)
+	}
 }
 
 // loadFlight is one container read that other callers may wait on instead of
@@ -735,6 +893,7 @@ func (s *Store) fill(ctx context.Context, fl *loadFlight, k, workspaceID, rel st
 		// the counter is the hub's, and a persist that changes the mtime must
 		// not move a number clients are basing edits on.
 		revision:  raw.Revision,
+		disk:      raw.Content,
 		seen:      map[string]int64{},
 		lastTouch: map[string]time.Time{},
 	}
