@@ -28,6 +28,13 @@ export interface FakeModel {
   setEOL(): void;
   getValueLengthInRange(): number;
   onDidChangeContent(): { dispose(): void };
+  getLineCount(): number;
+  getLineMaxColumn(line: number): number;
+  /** Plain substring search, multi-line queries included. */
+  findMatches(
+    query: string,
+    ...rest: unknown[]
+  ): { range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number } }[];
 }
 
 export interface FakeViewState {
@@ -100,6 +107,19 @@ export function createFakeMonaco(): FakeMonaco {
       setEOL: () => {},
       getValueLengthInRange: () => 0,
       onDidChangeContent: () => ({ dispose: () => {} }),
+      getLineCount: () => model.value.split('\n').length,
+      getLineMaxColumn: (line: number) => (model.value.split('\n')[line - 1] ?? '').length + 1,
+      findMatches: (query: string) => {
+        const at = model.value.indexOf(query);
+        if (at < 0) return [];
+        const pos = (offset: number) => {
+          const before = model.value.slice(0, offset).split('\n');
+          return { line: before.length, column: before[before.length - 1].length + 1 };
+        };
+        const s = pos(at);
+        const e = pos(at + query.length);
+        return [{ range: { startLineNumber: s.line, startColumn: s.column, endLineNumber: e.line, endColumn: e.column } }];
+      },
     };
     models.set(uri.toString(), model);
     created.push(model);

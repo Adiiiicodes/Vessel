@@ -112,6 +112,9 @@ const (
 	ServerCursorUpdate    = "cursor:update"
 	ServerSelectionUpdate = "selection:update"
 	ServerTypingUpdate    = "typing:update"
+	// ServerAgentCursor is published by the API onto the room bus; the hub only
+	// relays it (see bus.Channel), so nothing here builds one.
+	ServerAgentCursor = "agent:cursor"
 
 	ServerFileOpened   = "file:opened"
 	ServerFileClosed   = "file:closed"
@@ -264,6 +267,7 @@ var ServerEvents = []string{
 	ServerCursorUpdate,
 	ServerSelectionUpdate,
 	ServerTypingUpdate,
+	ServerAgentCursor,
 	ServerFileOpened,
 	ServerFileClosed,
 	ServerFileLocked,

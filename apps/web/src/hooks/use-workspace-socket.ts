@@ -24,6 +24,7 @@ import { toast } from 'sonner';
 import {
   ClientEvents,
   ServerEvents,
+  type AgentCursorPayload,
   type CommandResultPayload,
   type FileChangedPayload,
   type FileContentPayload,
@@ -239,6 +240,11 @@ function buildHandlers(onNotRunning: () => void): Registration[] {
       },
     ],
 
+    [
+      // Where an agent is working, published by the API for the whole room.
+      ServerEvents.AgentCursor,
+      (data: AgentCursorPayload) => store().setAgentCursor(data),
+    ],
     // ── file contents ──
     [
       ServerEvents.FileContent,

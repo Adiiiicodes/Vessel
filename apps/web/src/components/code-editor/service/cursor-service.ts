@@ -57,6 +57,7 @@ const isLineInViewport = (
  * @param cleanupTimeoutsRef Cleanup timeouts reference
  * @param followUserId Optional ID of user being followed
  * @param userNames Map of user IDs to usernames
+ * @param colors Fixed caret colours; otherwise derived from the user id
  */
 export const updateCursor = (
   userID: string,
@@ -69,6 +70,7 @@ export const updateCursor = (
   cleanupTimeoutsRef: RefObject<Record<string, NodeJS.Timeout>>,
   followUserId?: string,
   userNames?: Map<string, string>,
+  colors?: { backgroundColor: string; color: string },
 ): void => {
   const editor = editorInstanceRef.current;
   const monacoInstance = monacoInstanceRef.current;
@@ -88,7 +90,7 @@ export const updateCursor = (
   // Clean up previous decoration
   cursorDecorationsRef.current[userID]?.clear();
 
-  const { backgroundColor, color } = generateColor(userID);
+  const { backgroundColor, color } = colors ?? generateColor(userID);
   const isFirstLine = cursor[0] === 1;
 
   const decorations: monaco.editor.IModelDeltaDecoration[] = [];

@@ -53,9 +53,11 @@ import type { Cursor } from '@/types/operation';
 import { detectLanguage } from '@/lib/language';
 import {
   primaryGroupFor,
+  selectAgentCursors,
   selectOpenFiles,
   selectOpenOrder,
   useWorkspaceStore,
+  type AgentCursor,
   type CursorPosition,
   type GroupId,
 } from '@/stores/workspace';
@@ -72,6 +74,12 @@ import {
 } from './model-registry';
 import * as editorService from './service/editor-service';
 import { updateCursor, removeCursor } from './service/cursor-service';
+import {
+  AGENT_CARET_COLORS,
+  agentCursorKey,
+  agentCursorLabel,
+  locateAgentCursor,
+} from './agent-cursor';
 
 interface CodeEditorProps {
   /** Which editor group this instance is. Scopes the view state and the wire. */
@@ -138,6 +146,14 @@ const CodeEditor = memo(function CodeEditor({
   const groupIdRef = useRef<GroupId>(groupId);
   groupIdRef.current = groupId;
 
+  const agentCursors = useWorkspaceStore(selectAgentCursors);
+  /** key → what was last drawn for it: a keystroke must not redraw (and
+   *  re-animate) a caret that has not moved, and a move whose text has since
+   *  been replaced keeps its place instead of jumping to line 1. */
+  const agentDrawnRef = useRef<
+    Map<string, { signature: string; at: Cursor; move: AgentCursor }>
+  >(new Map());
+  const agentModelRef = useRef<monaco.editor.ITextModel | null>(null);
   const openFiles = useWorkspaceStore(selectOpenFiles);
   const openOrder = useWorkspaceStore(selectOpenOrder);
   const activePath = currentFile ?? null;
@@ -252,6 +268,63 @@ const CodeEditor = memo(function CodeEditor({
     model.setValue(file.content);
     skipUpdateRef.current = false;
   }, [activePath, file]);
+
+  /**
+   * The agent's caret (`agent:cursor`), drawn with the same machinery as a
+   * teammate's. After the two effects above, so the model is attached and up to
+   * date. Re-resolved when the text changes, because an `edit`'s caret is found
+   * by text and the agent's own write moves it.
+   */
+  useEffect(() => {
+    const drawn = agentDrawnRef.current;
+    // THIS editor's decorations only. `removeCursor` also deletes matching DOM
+    // document-wide, which would take the same run's caret out of the other
+    // split group without that group knowing to redraw it.
+    const clear = (key: string) => {
+      cursorDecorationsRef.current[key]?.clear();
+      delete cursorDecorationsRef.current[key];
+      drawn.delete(key);
+    };
+    const attached = editorState && activePath && attachedPathRef.current === activePath;
+    const showing = attached ? editorState.getModel() : null;
+    if (showing !== agentModelRef.current) {
+      for (const key of [...drawn.keys()]) clear(key);
+      agentModelRef.current = showing;
+    }
+    if (!showing) return;
+
+    const { self, participants } = useWorkspaceStore.getState();
+    const wanted = new Set<string>();
+    for (const c of Object.values(agentCursors)) {
+      if (c.path !== activePath) continue;
+      const key = agentCursorKey(c.runId);
+      const before = drawn.get(key);
+      const at = locateAgentCursor(showing, c, before?.move === c ? before.at : null);
+      const label = agentCursorLabel(c.startedBy, self?.userId, participants);
+      const signature = `${at.join(',')}|${label}`;
+      wanted.add(key);
+      // A reload (`setValue`) destroys every decoration on the model, so an
+      // unchanged signature is not enough: the caret must still be there.
+      const gone = cursorDecorationsRef.current[key]?.getRanges().length === 0;
+      if (before?.signature === signature && !gone) continue;
+      userNamesRef.current.set(key, label);
+      updateCursor(
+        key,
+        at,
+        editorInstanceRef,
+        monacoInstanceRef,
+        cursorDecorationsRef,
+        cleanupTimeoutsRef,
+        undefined,
+        userNamesRef.current,
+        AGENT_CARET_COLORS,
+      );
+      drawn.set(key, { signature, at, move: c });
+    }
+    for (const key of [...drawn.keys()]) {
+      if (!wanted.has(key)) clear(key);
+    }
+  }, [editorState, activePath, file, agentCursors]);
 
   /** Dispose the model of anything no group has open any more. */
   useEffect(() => {

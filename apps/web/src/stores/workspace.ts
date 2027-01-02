@@ -47,6 +47,7 @@ import { create } from 'zustand';
 
 import type {
   ActorRef,
+  AgentCursorPayload,
   FileLock,
   FileNode,
   Presence,
@@ -173,6 +174,27 @@ export interface RemoteCursor {
   selection: Selection | null;
 }
 
+/**
+ * Where a running agent is working (`agent:cursor`), keyed by run. `line` and
+ * `find` are what the tool said; the editor resolves them against the file.
+ */
+export interface AgentCursor {
+  runId: string;
+  startedBy: string;
+  path: string;
+  activity: 'read' | 'edit' | 'write';
+  line: number | null;
+  find: string | null;
+}
+
+/**
+ * An agent caret with no news for this long is dropped. The run's end clears it
+ * normally; this is for the API process that died before saying so. Long
+ * enough for a slow model to think between two tool calls.
+ */
+export const AGENT_CURSOR_SILENCE_MS = 120_000;
+const agentCursorTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
 /** Where the local caret is. Fed by Monaco, read by the status bar. */
 export interface CursorPosition {
   line: number;
@@ -207,6 +229,7 @@ export interface WorkspaceStore {
   participants: Presence[];
   locks: Record<string, FileLock>;
   cursors: Record<string, RemoteCursor>;
+  agentCursors: Record<string, AgentCursor>;
 
   // ── files ──
   openFiles: Record<string, OpenFile>;
@@ -327,6 +350,8 @@ export interface WorkspaceStore {
   setRemoteCursor(cursor: RemoteCursor): void;
   setRemoteSelection(connectionId: string, selection: Selection | null): void;
   dropRemoteCursors(userId: string): void;
+  /** Apply one `agent:cursor` frame: move the run's caret, or drop it. */
+  setAgentCursor(payload: AgentCursorPayload): void;
 
   // ── actions: terminals ──
   ensureTerminal(id: string, name?: string): void;
@@ -371,6 +396,7 @@ const initialState = {
   participants: [] as Presence[],
   locks: {} as Record<string, FileLock>,
   cursors: {} as Record<string, RemoteCursor>,
+  agentCursors: {} as Record<string, AgentCursor>,
 
   openFiles: {} as Record<string, OpenFile>,
   openOrder: [] as string[],
@@ -1104,6 +1130,35 @@ export const useWorkspaceStore = create<WorkspaceStore>()((set, get) => ({
       ),
     })),
 
+  setAgentCursor: (p) => {
+    clearTimeout(agentCursorTimers.get(p.runId));
+    agentCursorTimers.delete(p.runId);
+    if (!p.active || !p.path) {
+      set((state) => {
+        if (!state.agentCursors[p.runId]) return state;
+        const { [p.runId]: _gone, ...rest } = state.agentCursors;
+        return { agentCursors: rest };
+      });
+      return;
+    }
+    const cursor: AgentCursor = {
+      runId: p.runId,
+      startedBy: p.startedBy,
+      path: p.path,
+      activity: p.activity ?? 'read',
+      line: p.line ?? null,
+      find: p.find ?? null,
+    };
+    set((state) => ({ agentCursors: { ...state.agentCursors, [p.runId]: cursor } }));
+    agentCursorTimers.set(
+      p.runId,
+      setTimeout(
+        () => get().setAgentCursor({ runId: p.runId, startedBy: p.startedBy, active: false }),
+        AGENT_CURSOR_SILENCE_MS,
+      ),
+    );
+  },
+
   // ── terminals ─────────────────────────────────────────────────────────────
 
   ensureTerminal: (id, name) =>
@@ -1271,6 +1326,7 @@ export const selectActiveGroupId = (s: WorkspaceStore) => s.activeGroupId;
 export const selectCursorPosition = (s: WorkspaceStore) => s.cursorPosition;
 export const selectContainerState = (s: WorkspaceStore) => s.containerState;
 export const selectCursors = (s: WorkspaceStore) => s.cursors;
+export const selectAgentCursors = (s: WorkspaceStore) => s.agentCursors;
 export const selectMonaco = (s: WorkspaceStore) => s.monaco;
 export const selectEditor = (s: WorkspaceStore) => s.editor;
 export const selectProject = (s: WorkspaceStore) => s.project;

@@ -301,6 +301,8 @@ export const ServerEvents = {
   CursorUpdate: 'cursor:update',
   SelectionUpdate: 'selection:update',
   TypingUpdate: 'typing:update',
+  /** Where the coding agent is working. Published by the API, relayed by the hub. */
+  AgentCursor: 'agent:cursor',
 
   // File locking
   FileOpened: 'file:opened',
@@ -700,6 +702,27 @@ export interface CursorUpdateBroadcastPayload {
   connectionId: string;
   path: string;
   position: Position;
+}
+
+/**
+ * Where a running agent is reading or editing, for everybody in the room.
+ *
+ * The API publishes it straight onto the hub's room bus as the run's tool calls
+ * happen, so it reaches every member whether or not the person who started the
+ * run still has a tab open. `active: false` is the run ending: drop the caret.
+ */
+export interface AgentCursorPayload {
+  runId: string;
+  /** The user who started the run. */
+  startedBy: string;
+  active: boolean;
+  /** Workspace-relative path. Absent when `active` is false. */
+  path?: string;
+  activity?: 'read' | 'edit' | 'write';
+  /** 1-based line, when the tool said where (a `read` with an offset). */
+  line?: number;
+  /** Text to find in the file when it did not (the first line an `edit` replaces). */
+  find?: string;
 }
 
 export interface SelectionUpdateBroadcastPayload {
@@ -1368,6 +1391,7 @@ export type ServerPayloads = {
   'cursor:update': CursorUpdateBroadcastPayload;
   'selection:update': SelectionUpdateBroadcastPayload;
   'typing:update': TypingUpdateBroadcastPayload;
+  'agent:cursor': AgentCursorPayload;
   'file:opened': FileOpenedPayload;
   'file:closed': FileClosedPayload;
   'file:locked': FileLockedPayload;

@@ -62,6 +62,7 @@ import {
 import { runThreadTurn, THREAD_WORK_DIR } from '../../run/thread-turn.js';
 import { capturePagesBeforeTurn, runPostTurnChecks } from '../../run/post-turn-checks.js';
 import { ensurePreviewAfterTurn } from '../../run/preview.js';
+import { withAgentCursor } from '../../run/agent-cursor.js';
 import {
   userRejectionFeedback,
   type PermissionReply,
@@ -786,7 +787,14 @@ export async function threadRoutes(fastify: FastifyInstance): Promise<void> {
           prompt,
           intent,
           platform: 'web',
-          writer,
+          // Also tells the room where the agent is working (agent-cursor.ts).
+          writer: withAgentCursor(writer, {
+            redis: fastify.redis,
+            workspaceId,
+            runId,
+            userId: request.userId!,
+            log: fastify.log,
+          }),
           // The turn owns the lease from here and releases it on every exit.
           lease,
           // A turn with a post-turn phase closes its row before the phase;

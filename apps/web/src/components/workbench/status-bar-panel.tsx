@@ -14,10 +14,13 @@
 
 'use client';
 
-import { StatusBar } from '@/components/status-bar';
+import { agentCursorLabel } from '@/components/code-editor/agent-cursor';
+import { StatusBar, type AgentWhere } from '@/components/status-bar';
+import { useFileLocks } from '@/hooks/use-file-locks';
 import { useRenderCount } from '@/hooks/use-render-count';
 import {
   selectActiveLanguage,
+  selectAgentCursors,
   selectActivePath,
   selectConnection,
   selectContainerState,
@@ -33,6 +36,21 @@ export function StatusBarPanel() {
   const activePath = useWorkspaceStore(selectActivePath);
   const language = useWorkspaceStore(selectActiveLanguage);
   const cursorPosition = useWorkspaceStore(selectCursorPosition);
+  const agentCursors = useWorkspaceStore(selectAgentCursors);
+  const { openFile } = useFileLocks();
+
+  // The most recent run to move, so a file you do not have open still says
+  // where the agent is. ponytail: one chip; a list if parallel runs get common.
+  const latest = Object.values(agentCursors).at(-1);
+  let agent: AgentWhere | null = null;
+  if (latest) {
+    const { self, participants } = useWorkspaceStore.getState();
+    agent = {
+      label: agentCursorLabel(latest.startedBy, self?.userId, participants),
+      activity: latest.activity,
+      path: latest.path,
+    };
+  }
 
   return (
     <StatusBar
@@ -41,6 +59,8 @@ export function StatusBarPanel() {
       currentFile={activePath}
       language={language}
       cursorPosition={cursorPosition}
+      agent={agent}
+      onOpenAgentFile={openFile}
     />
   );
 }

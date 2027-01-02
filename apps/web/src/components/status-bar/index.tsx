@@ -22,10 +22,23 @@
 
 import { memo } from 'react';
 
-import { Circle, FileCode, Languages, Wifi, WifiOff } from 'lucide-react';
+import { Bot, Circle, FileCode, Languages, Wifi, WifiOff } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import type { ConnectionState, CursorPosition } from '@/stores/workspace';
+
+/** Where an agent is working, for the chip. */
+export interface AgentWhere {
+  label: string;
+  activity: 'read' | 'edit' | 'write';
+  path: string;
+}
+
+const AGENT_VERB: Record<AgentWhere['activity'], string> = {
+  read: 'reading',
+  edit: 'editing',
+  write: 'writing',
+};
 
 interface StatusBarProps {
   connection: ConnectionState;
@@ -36,6 +49,9 @@ interface StatusBarProps {
   /** Monaco language id of that file — `plaintext`, never blank. */
   language: string;
   cursorPosition: CursorPosition;
+  /** A running agent's position, or null when none is working. */
+  agent?: AgentWhere | null;
+  onOpenAgentFile?: (path: string) => void;
   className?: string;
 }
 
@@ -104,6 +120,8 @@ const StatusBar = memo(function StatusBar({
   currentFile,
   language,
   cursorPosition,
+  agent,
+  onOpenAgentFile,
   className,
 }: StatusBarProps) {
   const Signal = connection === 'connected' ? Wifi : WifiOff;
@@ -156,6 +174,22 @@ const StatusBar = memo(function StatusBar({
             </>
           )}
         </div>
+
+        {agent && (
+          <button
+            type="button"
+            data-testid="status-agent"
+            onClick={() => onOpenAgentFile?.(agent.path)}
+            title={`Open ${agent.path}`}
+            className="flex min-w-0 items-center gap-x-1.5 rounded px-1.5 hover:bg-vessel-on-field/10"
+          >
+            <Bot className="size-3 shrink-0" aria-hidden="true" />
+            <span className="truncate">
+              {agent.label} · {AGENT_VERB[agent.activity]}{' '}
+              <span className="text-vessel-on-field">{agent.path.split('/').pop()}</span>
+            </span>
+          </button>
+        )}
 
         {/* Right: the language, WITH ITS VALUE, and the caret. */}
         <div className="flex items-center gap-x-3">

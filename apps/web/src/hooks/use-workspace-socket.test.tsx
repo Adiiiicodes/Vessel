@@ -300,6 +300,24 @@ describe('inbound frames', () => {
     ]);
   });
 
+  it("puts the agent's caret in the store, and takes it out when the run ends", async () => {
+    await mount();
+    const fake = harness.socket!;
+    act(() => fake.dispatch(ServerEvents.WorkspaceJoined, joined()));
+
+    act(() =>
+      fake.dispatch(ServerEvents.AgentCursor, {
+        runId: 'r1', startedBy: 'u2', active: true, path: 'src/a.ts', activity: 'edit', find: 'x',
+      }),
+    );
+    expect(useWorkspaceStore.getState().agentCursors.r1).toEqual({
+      runId: 'r1', startedBy: 'u2', path: 'src/a.ts', activity: 'edit', line: null, find: 'x',
+    });
+
+    act(() => fake.dispatch(ServerEvents.AgentCursor, { runId: 'r1', startedBy: 'u2', active: false }));
+    expect(useWorkspaceStore.getState().agentCursors).toEqual({});
+  });
+
   it('does not chase a file nobody here has open', async () => {
     // The broadcast reaches everyone in the workspace. A client that re-read
     // every path anybody saved would turn one person's `pnpm format` into a
